@@ -22,6 +22,12 @@
   raises `graphlib.CycleError` on a cyclic node set, where a run used to, and `Plan`
   carries `waiting_on` and `successors` in place of `dependencies`. A node's code up to
   its first `await` now runs inside the spawn rather than on the next loop iteration.
+- **`without-http`**: the client reads a large response body with about a third less
+  CPU, measured on 1 MiB bodies over loopback by `just bench-client`. It reads 256 KiB
+  at a time, up from 64 KiB, with the connection's stream reader buffering up to twice
+  that before pausing the socket (asyncio's default paused it four times per megabyte),
+  and it takes each body chunk from h11 with 3.15's `bytearray.take_bytes` rather than
+  copying it.
 - **`without-http`**, **`without-asgi`**: both require `brotli>=1.2.1`, up from
   `>=1.1`. Brotli 1.2.1 fixes an out-of-bounds write in the decoder
   ([PYSEC-2026-4322](https://nvd.nist.gov/vuln/detail/CVE-2026-111497)), which
