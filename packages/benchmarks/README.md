@@ -77,9 +77,8 @@ The Python side comes from `uv`. The vegeta *binary* is managed by
 mise install        # vegeta (load generator)
 ```
 
-`--profile` needs Python 3.15, where Tachyon lives; profiling on older Pythons
-isn't supported. Run the profiled sweep, and `just hotspots` on its results, with
-`UV_PYTHON=3.15`. Because the harness launches the server *under* Tachyon (rather
+`--profile` needs Python 3.15, where Tachyon lives, which is the interpreter
+`.python-version` pins; profiling under 3.14 isn't supported. Because the harness launches the server *under* Tachyon (rather
 than attaching to a running PID), `--profile` needs no `ptrace` relaxation. Each
 profiled rate leaves a `.tachyon` (Tachyon's binary profile) and a
 `.flamegraph.html` replayed from it. Any of Tachyon's other formats replays from
@@ -97,8 +96,8 @@ uv run python -m benchmarks.harness without --endpoint list
 uv run python -m benchmarks.harness without --endpoint list --server uvicorn
 
 # The FastAPI peer, the write path, custom rates, and a saturation ceiling,
-# with a flamegraph of the server (profiling needs Python 3.15).
-UV_PYTHON=3.15 uv run python -m benchmarks.harness fastapi --endpoint create \
+# with a flamegraph of the server.
+uv run python -m benchmarks.harness fastapi --endpoint create \
     --rate 2000 --rate 8000 --saturate 40000 --profile
 
 # The same list endpoint over HTTP/2 cleartext instead of HTTP/1.1.
@@ -127,8 +126,17 @@ rate coexists rather than overwrites. Each run leaves a `.bin` (raw vegeta) and
 shares none of the above machinery. The thing under test is a pure function from
 data to a string, so there is no server, no socket, and no load generator: the
 only honest way to time one is to call it many times in a tight loop and take the
-best result. Run it with `just bench-render` (add `--phases`, `--scaling`, or
-`--profile`).
+best result. Run it with `just bench-render` (add `--phases` or `--scaling`, and
+`--workload` to run fewer than all four).
+
+`--profile RENDERER` samples that renderer on each selected workload with Tachyon,
+the same way the load harness samples a server: the renderer loops in its own
+process (`benchmarks.render.loop`) launched under the sampler, so nothing
+instruments the calls and a function called once per element is not charged for
+being called. Each profile prints self-time by package and by frame, and leaves a
+`render-{workload}-{renderer}-prof.tachyon` and flamegraph in `results/`, where
+`just hotspots` finds them too. The collector appears as `gc` and
+dataclass-generated code as `generated code`, so neither hides in `stdlib:other`.
 
 The methodology that matters here is different too:
 

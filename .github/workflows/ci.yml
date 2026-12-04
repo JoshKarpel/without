@@ -28,7 +28,7 @@ jobs:
       - name: Set up toolchain
         uses: ./.github/actions/setup
         with:
-          python-version: "3.14"
+          python-version: "3.15"
       - name: Run pre-commit checks
         run: uv run pre-commit run --all-files --show-diff-on-failure --color=always
 
@@ -125,7 +125,7 @@ jobs:
       - name: Set up toolchain
         uses: ./.github/actions/setup
         with:
-          python-version: "3.14"
+          python-version: "3.15"
 
       - name: Build the documentation site
         run: just docs-build

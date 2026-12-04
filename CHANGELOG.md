@@ -9,6 +9,11 @@
 
 ### Changed
 
+- **`without-html`**: building an element is about a third cheaper, which makes
+  rendering a tree built from scratch about 10-15% faster. `Element` and `VoidElement`
+  stay frozen, slotted dataclasses with the same fields, equality, and hashing; they
+  now write their own `__init__`, storing each field through its slot rather than
+  through `object.__setattr__`.
 - **`without-streams`**: `tee` requires `buffer`, which defaulted to `1`. A buffer
   shallower than the bursts a source delivers between yields to the event loop caps
   the `tee`'s throughput by how often the program yields, so a program logging a

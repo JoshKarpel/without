@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
@@ -8,6 +9,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from string import ascii_letters
 from types import GeneratorType
+from types import MemberDescriptorType
 from typing import Protocol
 
 from markupsafe import Markup
@@ -327,24 +329,44 @@ def raw_text_of(tag: str, children: Node) -> tuple[Child, ...]:
     return content
 
 
+def slot_setter(cls: type, name: str) -> Callable[[object, object], None]:
+    """
+    The raw store for slot `name` on `cls`, which bypasses `cls.__setattr__`.
+
+    A frozen dataclass's `__setattr__` refuses every write, its own `__init__`'s included,
+    so something has to go around it; this is the narrowest way round, writing the one
+    slot and nothing else.
+    """
+    descriptor = vars(cls)[name]
+    if not isinstance(descriptor, MemberDescriptorType):
+        raise TypeError(f"{cls.__name__}.{name} is not a slot")
+    return descriptor.__set__
+
+
 # `frozen=True, slots=True` on both element types, which is the expensive combination and
 # is kept deliberately. Construction is where a tree renderer spends about half its time,
-# and `frozen` roughly triples it (79 ns unfrozen against 245 frozen for three fields),
-# because the generated `__init__` routes every field through `object.__setattr__` rather
-# than a plain store. The workarounds were measured and none of them help here:
+# and the `__init__` `frozen` generates roughly triples it (88 ns unfrozen against 244
+# frozen for three fields, on 3.15), because it routes every field through
+# `object.__setattr__`, a generic attribute lookup and call per field, rather than a
+# plain store. So each type writes its own `__init__`, which the dataclass then leaves in
+# place, and stores each field through its slot's member descriptor, bound once below the
+# class: 159 ns, with `frozen`, `slots`, and the generated `__eq__` and `__hash__` intact.
+# The signature has to match the fields', since `dataclasses.replace` calls it.
+#
+# The other workarounds were measured and lose:
 #
 # - Caching `object.__setattr__` in a default argument, a closure, or a module global, the
 #   way attrs does for slotted classes, is *slower* than the stdlib's generated `__init__`
 #   (291-301 ns), because the extra parameter costs more at the call than the saved lookup
 #   returns. attrs' own documentation says the same of its version.
-# - attrs' genuinely fast path, writing straight into `self.__dict__`, needs a dict class
-#   and so gives up `slots`. It does win on construction (168 ns), but an element then
-#   costs 247 bytes instead of 142, and since collection is what bends this package's
-#   scaling curve, the trade inverts exactly where it matters: measured per element on a
-#   table build, 508 ns against 579 at 1,000 rows, but 1,225 against 721 at 30,000.
-#
-# So the choice is binary: pay for immutability at runtime, or drop `frozen` and rely on
-# the type checker. It stays on, because these are values.
+# - attrs' fast path, writing straight into `self.__dict__`, needs a dict class and so
+#   gives up `slots`. An element then costs 247 bytes instead of 142, and since collection
+#   is what bends this package's scaling curve, the trade inverts exactly where it
+#   matters: measured per element on a table build, 508 ns against 579 at 1,000 rows, but
+#   1,225 against 721 at 30,000.
+# - Skipping `__init__` from the constructors, with `object.__new__` and the same slot
+#   stores inline, is no faster than calling the hand-written `__init__` (190 ns against
+#   184), since CPython specializes a class call that enters a Python `__init__`.
 @dataclass(frozen=True, slots=True)
 class VoidElement:
     """
@@ -358,6 +380,10 @@ class VoidElement:
     tag: str
     attributes: tuple[Attribute, ...] = ()
 
+    def __init__(self, tag: str, attributes: tuple[Attribute, ...] = ()) -> None:
+        set_void_tag(self, tag)
+        set_void_attributes(self, attributes)
+
     def with_attributes(self, *, cls: ClassNames = None, attrs: Attributes | None = None) -> VoidElement:
         """
         A new element with `cls` and `attrs` laid over this one's attributes.
@@ -366,6 +392,10 @@ class VoidElement:
         described there.
         """
         return VoidElement(self.tag, merged_attributes(self.attributes, cls, attrs))
+
+
+set_void_tag = slot_setter(VoidElement, "tag")
+set_void_attributes = slot_setter(VoidElement, "attributes")
 
 
 @dataclass(frozen=True, slots=True)
@@ -384,6 +414,11 @@ class Element:
     tag: str
     attributes: tuple[Attribute, ...] = ()
     children: tuple[Child, ...] = ()
+
+    def __init__(self, tag: str, attributes: tuple[Attribute, ...] = (), children: tuple[Child, ...] = ()) -> None:
+        set_element_tag(self, tag)
+        set_element_attributes(self, attributes)
+        set_element_children(self, children)
 
     def with_attributes(self, *, cls: ClassNames = None, attrs: Attributes | None = None) -> Element:
         """
@@ -419,6 +454,11 @@ class Element:
         if self.tag in RAW_TEXT_TAGS:
             return Element(self.tag, self.attributes, raw_text_of(self.tag, children))
         return Element(self.tag, self.attributes, children_of(children))
+
+
+set_element_tag = slot_setter(Element, "tag")
+set_element_attributes = slot_setter(Element, "attributes")
+set_element_children = slot_setter(Element, "children")
 
 
 # The `isinstance` arguments `children_of` uses, bound once instead of built into a fresh

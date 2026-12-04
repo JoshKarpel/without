@@ -33,7 +33,7 @@ jobs:
       - name: Set up toolchain
         uses: ./.github/actions/setup
         with:
-          python-version: "3.14"
+          python-version: "3.15"
 
       - name: Build the documentation site
         run: just docs-build

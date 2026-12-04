@@ -45,6 +45,22 @@ _TOP_LEVEL = {
     "pydantic_core": "pydantic-core",
     "pydantic": "pydantic",
     "integration": "integration(domain)",
+    "without_html": "without-html",
+    "htpy": "htpy",
+    "jinja2": "jinja2",
+    "markupsafe": "markupsafe",
+    "benchmarks": "benchmarks",
+}
+
+# Frames whose "file" is not a path. Tachyon samples the collector as a `<GC>` frame
+# in file `~`. Code compiled from a string at runtime (a dataclass's generated
+# `__init__`, a Jinja template made with `from_string`) reports the pseudo-filename it
+# was compiled under, so it would otherwise fall into `stdlib:other` beside genuine
+# interpreter internals and hide what it costs.
+_PSEUDO_FILES = {
+    "~": "gc",
+    "<string>": "generated code",
+    "<template>": "jinja2(template)",
 }
 
 
@@ -57,6 +73,8 @@ def package(file: str) -> str:
     `without/`) cannot be read as a top-level module. Frames without such a
     marker are interpreter internals or the stdlib.
     """
+    if (pseudo := _PSEUDO_FILES.get(file)) is not None:
+        return pseudo
     path = file.replace("\\", "/")
     for marker in ("/site-packages/", "/src/"):
         index = path.find(marker)
