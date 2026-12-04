@@ -2,13 +2,10 @@
 
 ## Unreleased
 
-### Added
-
-- Every package supports Python 3.15, and CI tests it alongside 3.14 on Linux, macOS,
-  and Windows.
-
 ### Changed
 
+- Every package requires Python 3.15, up from 3.14, and CI tests it on Linux, macOS,
+  and Windows.
 - **`without-streams`**: `tee` requires `buffer`, which defaulted to `1`. A buffer
   shallower than the bursts a source delivers between yields to the event loop caps
   the `tee`'s throughput by how often the program yields, so a program logging a

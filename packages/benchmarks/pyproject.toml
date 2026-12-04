@@ -15,7 +15,7 @@ authors = [
 # family the publish workflow globs, and this classifier makes PyPI reject an
 # upload if it ever slips through.
 classifiers = ["Private :: Do Not Upload"]
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = [
     # The without stack under test, plus the shared todo core the peer shells reuse.
     "integration",

@@ -7,7 +7,7 @@ license = "MIT"
 authors = [
     { name = "Josh Karpel", email = "josh.karpel@gmail.com" },
 ]
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = [
     "without-async",
     "without-streams",

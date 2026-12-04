@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.14"
+# requires-python = ">=3.15"
 # ///
 """
 Reserve PyPI projects with empty `0.0.0` placeholder releases.

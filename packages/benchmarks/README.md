@@ -78,8 +78,7 @@ The Python side comes from `uv`. The vegeta *binary* is managed by
 mise install        # vegeta (load generator)
 ```
 
-`--profile` needs Python 3.15, where Tachyon lives, which is the interpreter
-`.python-version` pins; profiling under 3.14 isn't supported. Because the harness launches the server *under* Tachyon (rather
+Because the harness launches the server *under* Tachyon (rather
 than attaching to a running PID), `--profile` needs no `ptrace` relaxation. Each
 profiled rate leaves a `.tachyon` (Tachyon's binary profile) and a
 `.flamegraph.html` replayed from it. Any of Tachyon's other formats replays from

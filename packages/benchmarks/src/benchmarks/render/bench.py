@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -20,7 +19,7 @@ from benchmarks.render.workloads import table_without
 from benchmarks.render.workloads import workloads
 from benchmarks.timing import measure
 
-# Tachyon, the stdlib sampling profiler (Python 3.15+), run as this interpreter's module.
+# Tachyon, the stdlib sampling profiler, run as this interpreter's module.
 TACHYON = (sys.executable, "-m", "profiling.sampling")
 
 # An in-process CPU benchmark, which is a different shape from this package's whole-stack
@@ -188,15 +187,13 @@ def main() -> None:
         "--profile",
         action="append",
         metavar="RENDERER",
-        help="sample this renderer on each workload with Tachyon (Python 3.15+); repeat for several",
+        help="sample this renderer on each workload with Tachyon; repeat for several",
     )
     parser.add_argument("--profile-seconds", type=float, default=5.0, help="seconds to sample each profiled renderer")
     parser.add_argument("--sampling-rate", type=int, default=10_000, help="Tachyon samples per second")
     parser.add_argument("--top", type=int, default=12, help="packages and frames to show per profile")
     parser.add_argument("--results", type=Path, default=Path(__file__).parent.parent.parent.parent / "results")
     arguments = parser.parse_args()
-    if arguments.profile and importlib.util.find_spec("profiling.sampling") is None:
-        parser.error("--profile needs Tachyon, which ships with Python 3.15")
 
     sizes = {
         "rows": arguments.rows,

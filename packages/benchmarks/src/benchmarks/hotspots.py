@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import subprocess
 import sys
@@ -189,8 +188,6 @@ def main() -> None:
     parser.add_argument("--results", type=Path, default=Path(__file__).parent.parent.parent / "results")
     parser.add_argument("--top", type=int, default=12, help="how many packages and frames to show per profile")
     args = parser.parse_args()
-    if importlib.util.find_spec("profiling.sampling") is None:
-        parser.error("replaying a Tachyon profile needs Python 3.15: rerun with UV_PYTHON=3.15")
 
     profiles = args.profiles or sorted(args.results.glob("*-prof.tachyon"))
     if not profiles:
