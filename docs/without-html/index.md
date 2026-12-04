@@ -352,18 +352,19 @@ would take the whole row as it found it.
 ## What it costs
 
 Measured by `just bench-render`, which times every renderer over the same workloads and
-fails unless they all produce byte-identical output. Numbers are from one machine on
-CPython 3.15 and will not be yours; the ratios travel better than the absolutes.
+fails unless they all produce byte-identical output. Numbers are from one machine and
+will not be yours; the ratios travel better than the absolutes.
 
 | | 1,000-row table | 200-card page | ns per element |
 |---|---|---|---|
-| hand-written f-strings | 0.91 ms | 0.16 ms | ~175-195 |
-| Jinja2 | 1.89 ms | 0.28 ms | ~345-380 |
-| `without-html` | 3.75 ms | 0.78 ms | ~640-960 |
-| htpy | 20.8 ms | 5.78 ms | ~3,800-7,100 |
+| hand-written f-strings | 0.91 ms | 0.15 ms | ~185 |
+| Jinja2 | 1.73 ms | 0.27 ms | ~340 |
+| `without-html` | 3.91 ms | 0.85 ms | ~720-1,050 |
+| htpy | 18.6 ms | 5.49 ms | ~3,600-6,800 |
 
 So a node tree costs about four times what writing the string by hand does on table-shaped
-markup and five on an attribute-heavy page, and two to three times a compiled template. For a console page rendered in single-digit milliseconds against a database query
+markup and five and a half on an attribute-heavy page, and two to three times a compiled
+template. For a console page rendered in single-digit milliseconds against a database query
 and a network round trip, that disappears. But it is worth being exact about where the cost
 goes and what it is for, because the obvious answer is wrong.
 
@@ -375,9 +376,9 @@ building the tree.
 
 | | 1,000-row table |
 |---|---|
-| `without-html`, build the tree | 2.12 ms |
-| `without-html`, render the built tree | 1.44 ms |
-| Jinja2, render a compiled template | 1.89 ms |
+| `without-html`, build the tree | 2.58 ms |
+| `without-html`, render the built tree | 1.48 ms |
+| Jinja2, render a compiled template | 1.72 ms |
 
 From `just bench-render --phases`, which times the halves separately, so they do not sum to
 the table above.
@@ -418,7 +419,7 @@ the milliseconds it costs to stand there.
 ### Properties worth knowing when the page gets large
 
 - **Cost is linear in elements, and the collector is what bends it.** Across the sweep
-  `just bench-render --scaling` runs, per-element cost climbs about 40% from 100 to 10,000
+  `just bench-render --scaling` runs, per-element cost climbs about 30% from 100 to 10,000
   rows, and about half that with `--gc-off`, because a growing live tree is a growing thing
   to scan. A long-running server is the workload the default thresholds suit least, so we
   recommend tuning the collector at startup with

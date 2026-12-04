@@ -7,11 +7,10 @@ from without_html import Element
 from without_html import VoidElement
 from without_html import div
 from without_html import img
-from without_html.nodes import slot_setter
 
 # Elements are values: frozen, compared and hashed by content, so a subtree can key a
-# cache. The element types write their own `__init__` to make construction cheap, and
-# these pin that it still produces the value the dataclass declares.
+# cache. These pin that contract, so a change to how the element types are declared
+# (a faster `__init__`, say) cannot quietly give it up.
 
 
 @pytest.mark.parametrize(
@@ -45,11 +44,6 @@ def test_elements_built_separately_from_the_same_content_are_equal_and_hash_alik
     second = div(cls="card", children=[img(attrs={"src": "/a.png"}), "caption"])
     assert first == second
     assert hash(first) == hash(second)
-
-
-def test_a_slot_setter_refuses_a_name_that_is_not_a_slot() -> None:
-    with pytest.raises(TypeError, match=r"Element\.with_children is not a slot"):
-        slot_setter(Element, "with_children")
 
 
 def test_dataclasses_replace_builds_a_changed_copy() -> None:
