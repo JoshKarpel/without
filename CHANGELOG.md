@@ -16,6 +16,15 @@
   on every frame and `capture` dropped most of its records. The docstring says how to
   size it: cover the largest burst, or match the bounded queue upstream. Pass
   `buffer=1` to keep the old behavior.
+- **`without-dag`**: scheduling a node costs about a fifth to a half of what it did,
+  measured on chain, wide, and lattice graphs of no-op nodes by `just bench-dag`. Each
+  node now starts eagerly, so one that finishes without suspending is handled inline
+  instead of through the event loop, and a run unlocks keys by
+  counting down dependency counts that `Plan.of` computes once, instead of building a
+  `graphlib.TopologicalSorter` and checking it for cycles on every run. So `Plan.of`
+  raises `graphlib.CycleError` on a cyclic node set, where a run used to, and `Plan`
+  carries `waiting_on` and `successors` in place of `dependencies`. A node's code up to
+  its first `await` now runs inside the spawn rather than on the next loop iteration.
 - **`without-http`**, **`without-asgi`**: both require `brotli>=1.2.1`, up from
   `>=1.1`. Brotli 1.2.1 fixes an out-of-bounds write in the decoder
   ([PYSEC-2026-4322](https://nvd.nist.gov/vuln/detail/CVE-2026-111497)), which
