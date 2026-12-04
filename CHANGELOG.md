@@ -21,6 +21,14 @@
   ([PYSEC-2026-4322](https://nvd.nist.gov/vuln/detail/CVE-2026-111497)), which
   `without-http`'s client runs on every brotli-encoded response body it reads.
 
+### Fixed
+
+- **`without-http`**: the server no longer logs an unretrieved `RuntimeError` when a client
+  resets the connection after an early response, before the server closes it, on uvloop.
+  The lingering close half-closed the connection without checking that it was still open;
+  asyncio ignores a half-close on a closed transport, but uvloop raises
+  ([MagicStack/uvloop#506](https://github.com/MagicStack/uvloop/issues/506)).
+
 ## 0.0.10
 
 ### Added
