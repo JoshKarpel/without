@@ -211,6 +211,26 @@ alias b := bench
 bench-render *args:
     uv run python -m benchmarks.render.bench {{ args }}
 
+[doc('Benchmark framework cost in-process (no server) against Starlette, Litestar, FastAPI, and raw ASGI')]
+bench-asgi *args:
+    uv run python -m benchmarks.asgi.bench {{ args }}
+
+[doc('Benchmark the HTTP client against httpx, aiohttp, niquests, and raw asyncio streams')]
+bench-client *args:
+    uv run python -m benchmarks.client.bench {{ args }}
+
+[doc('Benchmark per-stage stream cost against async generators, queues, anyio, and aiostream')]
+bench-streams *args:
+    uv run python -m benchmarks.streams.bench {{ args }}
+
+[doc('Benchmark DAG scheduling overhead and makespan against hand-written schedulers')]
+bench-dag *args:
+    uv run python -m benchmarks.dag.bench {{ args }}
+
+[doc('Benchmark structured logging against stdlib, structlog, and loguru')]
+bench-logs *args:
+    uv run python -m benchmarks.logs.bench {{ args }}
+
 [doc('Plot latency + throughput vs rate from the vegeta results in results/')]
 plot *args:
     mise exec -- uv run python -m benchmarks.plot {{ args }}

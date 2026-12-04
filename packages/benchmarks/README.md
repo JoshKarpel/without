@@ -4,7 +4,8 @@ Not a real package, and never published: like `integration`, the name sits
 outside the `without*` family the publish workflow globs, and a `Private :: Do
 Not Upload` classifier makes PyPI reject it as a backstop. It is where the
 whole stack is put under load and compared, apples-to-apples, against a peer
-framework.
+framework, and where single packages are timed in process against the libraries
+a project would otherwise reach for.
 
 ## What it measures, and why the shape
 
@@ -173,3 +174,56 @@ cell that has results. `just hotspots` reads the `--profile` runs and prints eac
 saturated server's self-time by package and by frame, so a flamegraph is not the
 only way to read a profile. (For the uvloop-backed servers the loop is C, so its
 socket I/O surfaces as `asyncio.Runner.run` rather than as a pure-Python hotspot.)
+
+## The other in-process benchmarks
+
+Five more benchmarks share the rendering benchmark's shape and its methodology,
+which lives in `benchmarks.timing`:
+contenders are checked to agree before anything is timed,
+the minimum of many batches is reported with the median's spread beside it,
+the collector stays on (`--gc-off` where it matters),
+and each table has a floor written without any library.
+Each is a subpackage whose `contenders` module (the contenders and the agreement
+check) is tested in the normal suite at a size that costs nothing, and whose
+`bench` module times and prints.
+None runs in CI: timings from a shared runner mean little, so run them by hand on
+a quiet machine (check `uptime` first), with `--help` for each one's knobs.
+
+- **`just bench-asgi`**:
+  framework cost with no server.
+  Each app's ASGI callable is called directly with a prebuilt scope,
+  inside its lifespan,
+  so only routing, extraction, the handler, and encoding run.
+  The contenders are the todo app in without-web (as written, and cut to the
+  peers' three routes with no middleware),
+  Starlette, Litestar, and FastAPI over the same core,
+  against a hand-written ASGI callable.
+  Agreement is on each endpoint's status and parsed JSON body.
+- **`just bench-client`**:
+  keep-alive GETs from without-http, httpx, aiohttp, and niquests,
+  against raw asyncio stream connections,
+  hitting a canned-response server in its own process.
+  It reports requests per second and client CPU per request with one request in
+  flight and with many, and bytes per second on a 1 MiB body.
+  The server's CPU per request is printed beside the client's,
+  so a run limited by the server is visible.
+- **`just bench-streams`**:
+  the cost of moving one item across one stage boundary,
+  through stages that each add one.
+  without-streams and aiostream are pull chains, like the async-generator floor;
+  `asyncio.Queue` and anyio memory object streams are push chains, a task per stage.
+  A second table sweeps `tee`'s `buffer`.
+- **`just bench-dag`**:
+  per-node scheduling overhead on chain, wide, and lattice graphs of no-op nodes,
+  and the makespan of a lattice of seeded sleeps against its critical path.
+  without-dag is compared with tasks that await their dependencies' tasks,
+  `graphlib` with `asyncio.wait`, a `gather` per topological level,
+  and plain sequential awaits as the floor.
+- **`just bench-logs`**:
+  one JSON line per call, rendered into memory,
+  from without-logging, stdlib `logging` with a JSON formatter, structlog,
+  and loguru, against a hand-built `json.dumps` line.
+  without-logging is timed until its queue has drained,
+  so the cost of a line is counted wherever it is paid.
+  A second table times calls below the threshold.
+  Agreement is on the parsed lines, less the timestamp and the case of the level.

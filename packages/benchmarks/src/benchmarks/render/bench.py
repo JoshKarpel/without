@@ -1,15 +1,10 @@
 from __future__ import annotations
 
 import argparse
-import gc
 import importlib.util
-import statistics
 import subprocess
 import sys
-import time
-from collections.abc import Callable
 from collections.abc import Sequence
-from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
@@ -23,6 +18,7 @@ from benchmarks.render.workloads import table_tree_htpy
 from benchmarks.render.workloads import table_tree_without
 from benchmarks.render.workloads import table_without
 from benchmarks.render.workloads import workloads
+from benchmarks.timing import measure
 
 # Tachyon, the stdlib sampling profiler (Python 3.15+), run as this interpreter's module.
 TACHYON = (sys.executable, "-m", "profiling.sampling")
@@ -33,57 +29,11 @@ TACHYON = (sys.executable, "-m", "profiling.sampling")
 # the only honest way to time one is to call it many times in a tight loop and take the
 # best result.
 #
-# Three decisions carry the methodology:
-#
-# - **Byte-identical output is checked before timing.** Four renderers that disagree about
-#   their output are not comparable at any speed, so `compare` fails rather than reports.
-# - **The minimum sample, not the mean.** Noise on a machine that is also doing other
-#   things is one-sided: it can only make a run slower. The minimum of many repeats is
-#   therefore the closest estimate of the true cost, and the spread is reported beside it
-#   so a run polluted by something else is visible rather than silently averaged in.
-# - **The garbage collector stays on.** `timeit` disables it, which is right for comparing
-#   unrelated snippets and wrong here: building a tree allocates thousands of objects, so
-#   collection is part of what the approach costs. `--gc-off` measures the other way, and
-#   the difference is itself a result.
-
-
-@dataclass(frozen=True, slots=True)
-class Timing:
-    """The distribution of per-call times for one renderer, in nanoseconds."""
-
-    samples: tuple[float, ...]
-
-    @property
-    def best(self) -> float:
-        return min(self.samples)
-
-    @property
-    def median(self) -> float:
-        return statistics.median(self.samples)
-
-    @property
-    def spread(self) -> float:
-        """How far the median sits above the best, as a fraction: a noise indicator."""
-        return (self.median - self.best) / self.best
-
-
-def measure(call: Callable[[], object], *, number: int, repeat: int, collect: bool = True) -> Timing:
-    """Time `call` over `repeat` batches of `number` calls, returning per-call nanoseconds."""
-    call()  # warm up: first-call imports, memoized tag markup, template globals
-    samples = []
-    was_enabled = gc.isenabled()
-    if not collect:
-        gc.disable()
-    try:
-        for _ in range(repeat):
-            start = time.perf_counter_ns()
-            for _ in range(number):
-                call()
-            samples.append((time.perf_counter_ns() - start) / number)
-    finally:
-        if was_enabled:
-            gc.enable()
-    return Timing(tuple(samples))
+# It times with `benchmarks.timing`'s shared discipline (best of many batches, collector
+# on). What is specific to rendering is the agreement check: output is compared byte for
+# byte, and a mismatch is reported at the byte where two renderers diverge. Collection
+# matters more here than in most places, since building a tree allocates thousands of
+# objects; `--gc-off` measures the other way, and the difference is itself a result.
 
 
 def agreed_output(workload: Workload) -> str:

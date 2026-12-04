@@ -5,7 +5,7 @@ build-backend = "uv_build"
 [project]
 name = "benchmarks"
 version = "0.0.0"
-description = "Whole-stack load benchmarks: the without stack vs framework peers over the same core, driven by an external load generator."
+description = "Benchmarks of the without stack against its peers: whole-stack load runs, and in-process runs of single packages."
 readme = "README.md"
 license = "MIT"
 authors = [
@@ -22,6 +22,10 @@ dependencies = [
     "without-async",
     "without-http",
     "without-asgi",
+    "without-streams",
+    "without-dag",
+    "without-logging",
+    "without-html",
     # The peer stack: FastAPI over the *same* core, served by uvicorn as deployed
     # (uvloop + httptools), so the delta is framework + server, not domain logic.
     "fastapi>=0.141.1",
@@ -35,8 +39,25 @@ dependencies = [
     "matplotlib>=3.9",
     # Reads the server process's CPU time to report utilization per rate.
     "psutil>=5.9",
+    # The peers each in-process benchmark compares against, one group per benchmark.
+    # Rendering: the node-tree and template-engine contenders beside without-html.
     "htpy>=26.5.1",
     "jinja2>=3.1.6",
+    # Framework cost (`benchmarks.asgi`): the ASGI frameworks beside without-web.
+    # Starlette also arrives with FastAPI, but its shell imports it directly.
+    "starlette>=1.8.0",
+    "litestar>=2.25.0",
+    # HTTP clients (`benchmarks.client`) beside without-http's.
+    "httpx>=0.28",
+    "aiohttp>=3.14.5",
+    "niquests>=3.21.3",
+    # Stream stages (`benchmarks.streams`): anyio's memory object streams and the
+    # async-iterator combinator library.
+    "anyio>=4.15.1",
+    "aiostream>=0.8.2",
+    # Logging (`benchmarks.logs`): the structured loggers beside without-logging.
+    "structlog>=26.1.0",
+    "loguru>=0.8.0",
 ]
 
 [tool.uv.sources]
@@ -44,3 +65,7 @@ integration = { workspace = true }
 without-async = { workspace = true }
 without-http = { workspace = true }
 without-asgi = { workspace = true }
+without-streams = { workspace = true }
+without-dag = { workspace = true }
+without-logging = { workspace = true }
+without-html = { workspace = true }
