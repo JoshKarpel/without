@@ -29,9 +29,24 @@ def narrow_pair(item: object) -> tuple[bytes, bytes]:
 
 
 def narrow_headers(value: object) -> RawHeaders:
+    """
+    Narrow a server's header list to `RawHeaders`, raising `TypeError` on any malformed pair.
+
+    Every request and response start crosses this, once per header, so a pair already
+    shaped as a `(bytes, bytes)` tuple (what servers send) is checked inline and kept
+    as the same immutable value; anything else goes through `narrow_pair`, which
+    converts a two-item list and names what is wrong with the rest.
+    """
     if not isinstance(value, Iterable):
         raise TypeError(f"expected an iterable of bytes pairs, got {type(value).__name__}")
-    return tuple(narrow_pair(item) for item in value)
+    return tuple(
+        [
+            item
+            if type(item) is tuple and len(item) == 2 and type(item[0]) is bytes and type(item[1]) is bytes
+            else narrow_pair(item)
+            for item in value
+        ]
+    )
 
 
 @dataclass(frozen=True, slots=True)
