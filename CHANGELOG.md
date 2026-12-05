@@ -28,6 +28,13 @@
   that before pausing the socket (asyncio's default paused it four times per megabyte),
   and it takes each body chunk from h11 with 3.15's `bytearray.take_bytes` rather than
   copying it.
+- **`without-asgi`**: parsing an HTTP scope takes about a third less time, and its
+  headers less than half as long for a typical ten-header request. A header pair that
+  arrives as a `(bytes, bytes)` tuple, as servers send them, is kept as the same value
+  rather than rebuilt, and every scope carrying the same ASGI version pair shares one
+  `Asgi` value.
+- **`without-web`**: a buffered endpoint's response events reach the outbound stream
+  through one fewer async generator.
 - **`without-http`**, **`without-asgi`**: both require `brotli>=1.2.1`, up from
   `>=1.1`. Brotli 1.2.1 fixes an out-of-bounds write in the decoder
   ([PYSEC-2026-4322](https://nvd.nist.gov/vuln/detail/CVE-2026-111497)), which
