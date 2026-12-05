@@ -239,14 +239,14 @@ async def test_evaluate_cancels_in_flight_nodes_when_cancelled() -> None:
     assert cancelled.is_set()
 
 
-async def test_evaluate_raises_cycle_error_on_a_cyclic_graph() -> None:
+def test_compiling_a_cyclic_graph_raises_cycle_error() -> None:
     nodes = [
         Node("a", ("b",), returning(1)),
         Node("b", ("a",), returning(2)),
     ]
 
     with pytest.raises(CycleError):
-        await evaluate(Plan.of(nodes), "a", inputs={}, limit=2)
+        Plan.of(nodes)
 
 
 async def test_evaluate_rejects_a_nonpositive_limit() -> None:

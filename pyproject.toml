@@ -7,7 +7,7 @@ license = "MIT"
 authors = [
     { name = "Josh Karpel", email = "josh.karpel@gmail.com" },
 ]
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = [
     "without-async",
     "without-streams",
@@ -171,15 +171,17 @@ omit = [
     # than unit-tested, per functional-core/imperative-shell: the process-launch and
     # orchestration modules (they spawn the server, vegeta, and Tachyon as
     # subprocesses), the run-by-hand result-analysis CLIs (plot, hotspots), which
-    # read `results/` and render/print, and the render benchmark, which times in
-    # process and prints its own tables. Their pure cores (hotspots' frame
-    # classifier, the render benchmark's `measure` and `agreed_output`) are still
+    # read `results/` and render/print, and each in-process benchmark's `bench.py`,
+    # which times its contenders and prints the tables (plus the client benchmark's
+    # server entry point). Their cores (hotspots' frame classifier, each benchmark's
+    # contenders and agreement check, the shared timing helpers) are still
     # unit-tested directly; only the CLI shell is uncovered.
     "*/benchmarks/todos/servers.py",
     "*/benchmarks/harness.py",
     "*/benchmarks/plot.py",
     "*/benchmarks/hotspots.py",
-    "*/benchmarks/render/bench.py",
+    "*/benchmarks/*/bench.py",
+    "*/benchmarks/client/server.py",
     # The store-backed half of the durable-workflow toy and the tests that drive it,
     # omitted only when the run *cannot* cover them. Coverage substitutes `${VAR-default}` from
     # the environment as it reads this file, and the `test` recipe sets

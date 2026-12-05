@@ -34,6 +34,14 @@ from benchmarks.hotspots import self_time
         ("/usr/lib/python3.14/asyncio/selector_events.py", "stdlib:asyncio"),
         ("/usr/lib/python3.14/json/encoder.py", "stdlib:json"),
         ("<frozen importlib._bootstrap>", "stdlib:other"),
+        # The render contenders, first-party and installed.
+        ("/home/j/without/packages/without_html/src/without_html/render.py", "without-html"),
+        ("/home/j/without/.venv/lib/python3.15/site-packages/htpy/_rendering.py", "htpy"),
+        ("/home/j/without/.venv/lib/python3.15/site-packages/markupsafe/__init__.py", "markupsafe"),
+        # Pseudo-files: the collector, and code compiled from a string at runtime.
+        ("~", "gc"),
+        ("<string>", "generated code"),
+        ("<template>", "jinja2(template)"),
         # An unmapped installed package keeps its top-level name so it is legible.
         ("/home/j/without/.venv/lib/python3.14/site-packages/anyio/_backends/_asyncio.py", "other:anyio"),
     ],

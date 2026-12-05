@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pytest
 from benchmarks.render.bench import agreed_output
-from benchmarks.render.bench import measure
 from benchmarks.render.workloads import Workload
 from benchmarks.render.workloads import workloads
 
@@ -34,10 +33,3 @@ def test_a_disagreeing_renderer_stops_the_run() -> None:
     )
     with pytest.raises(SystemExit, match="disagrees with"):
         agreed_output(broken)
-
-
-def test_measure_reports_one_sample_per_batch() -> None:
-    timing = measure(lambda: None, number=2, repeat=3)
-
-    assert len(timing.samples) == 3
-    assert timing.best <= timing.median

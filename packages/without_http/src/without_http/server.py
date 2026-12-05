@@ -424,8 +424,13 @@ async def _lingering_close(reader: asyncio.StreamReader, writer: asyncio.StreamW
     Half-closing needs a duplex transport; TLS cannot half-close, so over TLS we
     skip the `FIN` and rely on the bounded drain alone (as nginx notes, the signal
     cannot reach a client behind a TLS-terminating proxy in any case).
+
+    A peer that already reset the connection has closed the transport under us, and
+    there is nothing left to half-close. asyncio treats `write_eof` on a closed
+    transport as a no-op but uvloop raises `RuntimeError` (MagicStack/uvloop#506), so
+    the half-close is skipped on a closing transport rather than relying on either.
     """
-    if writer.can_write_eof():
+    if writer.can_write_eof() and not writer.is_closing():
         with suppress(OSError):
             writer.write_eof()
     with suppress(OSError, TimeoutError):

@@ -1148,5 +1148,12 @@ async def _reply(
 ) -> AsyncIterator[Outbound]:
     body = await read_body(inputs)
     head = BufferedRequest.buffered(scope=match.scope, path_params=match.params, body=body)
-    async for event in _emit(fn(state, *_extract_all(extractors, head))):
+    result = fn(state, *_extract_all(extractors, head))
+    # `_emit`'s relay, inlined: each event otherwise crosses one more async generator
+    reply: Reply = await result if isinstance(result, Awaitable) else result
+    if isinstance(reply, Response):
+        for event in encode_response(reply):
+            yield event
+        return
+    async for event in reply:
         yield event

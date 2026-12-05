@@ -2,13 +2,10 @@
 
 ## Unreleased
 
-### Added
-
-- Every package supports Python 3.15, and CI tests it alongside 3.14 on Linux, macOS,
-  and Windows.
-
 ### Changed
 
+- Every package requires Python 3.15, up from 3.14, and CI tests it on Linux, macOS,
+  and Windows.
 - **`without-streams`**: `tee` requires `buffer`, which defaulted to `1`. A buffer
   shallower than the bursts a source delivers between yields to the event loop caps
   the `tee`'s throughput by how often the program yields, so a program logging a
@@ -16,10 +13,40 @@
   on every frame and `capture` dropped most of its records. The docstring says how to
   size it: cover the largest burst, or match the bounded queue upstream. Pass
   `buffer=1` to keep the old behavior.
+- **`without-dag`**: scheduling a node costs about a fifth to a half of what it did,
+  measured on chain, wide, and lattice graphs of no-op nodes by `just bench-dag`. Each
+  node now starts eagerly, so one that finishes without suspending is handled inline
+  instead of through the event loop, and a run unlocks keys by
+  counting down dependency counts that `Plan.of` computes once, instead of building a
+  `graphlib.TopologicalSorter` and checking it for cycles on every run. So `Plan.of`
+  raises `graphlib.CycleError` on a cyclic node set, where a run used to, and `Plan`
+  carries `waiting_on` and `successors` in place of `dependencies`. A node's code up to
+  its first `await` now runs inside the spawn rather than on the next loop iteration.
+- **`without-http`**: the client reads a large response body with about a third less
+  CPU, measured on 1 MiB bodies over loopback by `just bench-client`. It reads 256 KiB
+  at a time, up from 64 KiB, with the connection's stream reader buffering up to twice
+  that before pausing the socket (asyncio's default paused it four times per megabyte),
+  and it takes each body chunk from h11 with 3.15's `bytearray.take_bytes` rather than
+  copying it.
+- **`without-asgi`**: parsing an HTTP scope takes about a third less time, and its
+  headers less than half as long for a typical ten-header request. A header pair that
+  arrives as a `(bytes, bytes)` tuple, as servers send them, is kept as the same value
+  rather than rebuilt, and every scope carrying the same ASGI version pair shares one
+  `Asgi` value.
+- **`without-web`**: a buffered endpoint's response events reach the outbound stream
+  through one fewer async generator.
 - **`without-http`**, **`without-asgi`**: both require `brotli>=1.2.1`, up from
   `>=1.1`. Brotli 1.2.1 fixes an out-of-bounds write in the decoder
   ([PYSEC-2026-4322](https://nvd.nist.gov/vuln/detail/CVE-2026-111497)), which
   `without-http`'s client runs on every brotli-encoded response body it reads.
+
+### Fixed
+
+- **`without-http`**: the server no longer logs an unretrieved `RuntimeError` when a client
+  resets the connection after an early response, before the server closes it, on uvloop.
+  The lingering close half-closed the connection without checking that it was still open;
+  asyncio ignores a half-close on a closed transport, but uvloop raises
+  ([MagicStack/uvloop#506](https://github.com/MagicStack/uvloop/issues/506)).
 
 ## 0.0.10
 
