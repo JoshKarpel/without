@@ -1072,9 +1072,11 @@ async def _emit(result: Returned) -> AsyncIterator[Outbound]:
     """
     Relay a handler's result to the outbound stream, however it was produced.
 
-    The single output path shared by buffered- and streamed-input endpoints, so
-    the output mode is decided by what the handler returns, not by how its input
-    was read. Handlers are always async, so there are two shapes: an
+    The output path for streamed-input endpoints and static assets, so the output
+    mode is decided by what the handler returns, not by how its input was read.
+    Buffered-input endpoints run the same relay inlined in `_reply`, which saves
+    each event one async-generator hop, so a change here belongs there too.
+    Handlers are always async, so there are two shapes: an
     `Awaitable[Reply]` (an `async def` resolving to a `Response` or a stream) is
     awaited, then its `Reply` is relayed; an `AsyncIterator[Outbound]` (an
     `async def ... yield` handler) is relayed event by event. A `Response` is

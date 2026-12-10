@@ -56,7 +56,7 @@ async def makespan(shape: Shape, *, seed: int, low: float, high: float, repeat: 
     print(f"  {'contender':<22}{'best':>10}{'vs critical path':>18}")
     for name, run in runs.items():
         if name == FLOOR:
-            continue  # the sum of every sleep: known without running it, and slow to run
+            continue  # the sum of every sleep: known without timing it, and slow to repeat
         timing = await measure_async(run, number=1, repeat=repeat)
         print(f"  {name:<22}{format_duration(timing.best):>10}{timing.best / (critical * 1e9):>17.2f}x")
 

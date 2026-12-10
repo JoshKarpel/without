@@ -341,7 +341,7 @@ async def test_drive_keeps_filling_past_a_node_whose_result_is_supplied() -> Non
 
 async def test_drive_ends_when_every_node_is_already_supplied() -> None:
     # The whole graph restored from a checkpoint: nothing runs, so no completion is
-    # ever queued and the run must end on the sorter alone rather than wait for one.
+    # ever queued and the run must end on its own rather than wait for one.
     nodes = [
         Node("head", ("in",), returning("head-value")),
         Node("tail", ("head",), returning("tail-value")),

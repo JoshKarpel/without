@@ -86,6 +86,8 @@ def main() -> None:
     parser.add_argument("--repeat", type=int, default=7, help="timed batches per contender")
     parser.add_argument("--gc-off", action="store_true", help="measure with the collector disabled")
     arguments = parser.parse_args()
+    if min(arguments.stages) < 1:
+        parser.error("--stages takes counts of at least 1")
     print(f"garbage collection {'off' if arguments.gc_off else 'on'}, best of {arguments.repeat} batches")
     asyncio.run(run(arguments))
 

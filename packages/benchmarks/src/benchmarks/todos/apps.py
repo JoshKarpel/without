@@ -44,13 +44,15 @@ from without_asgi import make_asgi_app
 from without_web import Router
 from without_web import catching
 
-# The two application frameworks under test, each a shell over the *same* todo
-# core, so a benchmark measures framework + server overhead, not domain logic:
-# `without_todos` is the without-web app (via `integration`), `fastapi_todos` is
-# the idiomatic FastAPI equivalent. Both parse the same `NewTodo`, fold the same
-# immutable `TodoList`, and render the same shape; neither persists past the
-# request (the create path echoes the would-be todo), matching `integration`'s
-# echo stance so both frameworks do identical work per request.
+# The application frameworks under test, each a shell over the *same* todo core,
+# so a benchmark measures framework (+ server) overhead, not domain logic:
+# `without_todos` is the without-web app (via `integration`), `without_lean_todos`
+# its cut to the peers' feature set, `fastapi_todos`, `starlette_todos`, and
+# `litestar_todos` the idiomatic peer equivalents, and `raw_todos` the
+# no-framework floor. All parse the same `NewTodo`, fold the same immutable
+# `TodoList`, and render the same shape; none persists past the request (the
+# create path echoes the would-be todo), matching `integration`'s echo stance so
+# every app does identical work per request.
 
 
 def seed() -> TodoList:
