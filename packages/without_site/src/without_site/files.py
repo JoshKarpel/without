@@ -12,7 +12,6 @@ from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
-from pathlib import PurePosixPath
 
 from without_site.paths import is_page
 from without_site.paths import segments_of
@@ -65,7 +64,7 @@ class Hashed:
 
 def hashed(path: str, content: bytes) -> Hashed:
     """
-    `content` at `path` with a fingerprint of its bytes before the last suffix:
+    `content` at `path` with a fingerprint of its bytes in the file's name:
     `/style.css` becomes `/style.3f9a1c0b7d2e.css`.
 
     ```python
@@ -78,13 +77,38 @@ def hashed(path: str, content: bytes) -> Hashed:
     forever (`without_asgi.IMMUTABLE_CACHE_CONTROL`), and a page that links to it is
     built after it, with the final URL in hand. A page is not fingerprinted, since its
     URL is the one people link to, so a path ending in `/` raises.
+
+    The fingerprint goes before the suffixes a host reads the file's type from (see
+    `fingerprinted`), so the fingerprinted file is served as the original would be.
     """
     if is_page(path):
         raise ValueError(f"a page's URL is not fingerprinted: {path!r}")
     segments_of(path)
-    name = PurePosixPath(path)
+    directory, _, name = path.rpartition("/")
     fingerprint = sha256(content).hexdigest()[:FINGERPRINT_LENGTH]
-    return Hashed(str(name.with_name(f"{name.stem}.{fingerprint}{name.suffix}")), content)
+    return Hashed(f"{directory}/{fingerprinted(name, fingerprint)}", content)
+
+
+def fingerprinted(name: str, fingerprint: str) -> str:
+    """
+    `name` with `fingerprint` inserted before the suffixes that name its media type and
+    content coding.
+
+    `mimetypes` reads a name from the end: a content coding first (`.gz`, `.br`), then the
+    media type from the suffix before it. So the fingerprint goes before both, giving
+    `bundle.3f9a.tar.gz` rather than `bundle.tar.3f9a.gz`, which names no media type at
+    all, and `jquery-3.7.1.min.3f9a.js` rather than splitting the version number, as
+    inserting before the *first* suffix would. A name with no suffix, or a dotfile, has
+    the fingerprint appended.
+    """
+    stem, dot, suffix = name.rpartition(".")
+    if not dot or not stem:
+        return f"{name}.{fingerprint}"
+    if f".{suffix}" in mimetypes.encodings_map:
+        inner_stem, inner_dot, inner_suffix = stem.rpartition(".")
+        if inner_dot and inner_stem:
+            return f"{inner_stem}.{fingerprint}.{inner_suffix}.{suffix}"
+    return f"{stem}.{fingerprint}.{suffix}"
 
 
 def check_media_types(paths: Iterable[str]) -> None:

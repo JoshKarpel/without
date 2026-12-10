@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import mimetypes
 import re
 from hashlib import sha256
 
@@ -39,11 +40,28 @@ def test_a_hashed_path_carries_a_fingerprint_before_its_suffix() -> None:
 
 
 @pytest.mark.parametrize(
-    ("path", "pattern"),
-    [("/app.min.js", r"/app\.min\.[0-9a-f]{12}\.js"), ("/LICENSE", r"/LICENSE\.[0-9a-f]{12}")],
+    ("path", "fingerprinted"),
+    [
+        ("/app.min.js", "/app.min.{}.js"),
+        ("/vendor/jquery-3.7.1.min.js", "/vendor/jquery-3.7.1.min.{}.js"),
+        ("/bundle.tar.gz", "/bundle.{}.tar.gz"),
+        ("/data.json.br", "/data.{}.json.br"),
+        ("/logo.svgz", "/logo.{}.svgz"),
+        ("/archive.gz", "/archive.{}.gz"),
+        ("/LICENSE", "/LICENSE.{}"),
+        ("/.well-known/security.txt", "/.well-known/security.{}.txt"),
+        ("/.htaccess", "/.htaccess.{}"),
+    ],
 )
-def test_the_fingerprint_goes_before_the_last_suffix_only(path: str, pattern: str) -> None:
-    assert re.fullmatch(pattern, hashed(path, b"x").path)
+def test_the_fingerprint_goes_before_the_suffixes_naming_the_type_and_coding(path: str, fingerprinted: str) -> None:
+    fingerprint = sha256(b"x").hexdigest()[:FINGERPRINT_LENGTH]
+
+    assert hashed(path, b"x").path == fingerprinted.format(fingerprint)
+
+
+@pytest.mark.parametrize("path", ["/bundle.tar.gz", "/data.json.br", "/logo.svgz", "/vendor/jquery-3.7.1.min.js"])
+def test_a_fingerprinted_file_is_served_as_its_original_would_be(path: str) -> None:
+    assert mimetypes.guess_file_type(hashed(path, b"x").path) == mimetypes.guess_file_type(path)
 
 
 def test_a_hashed_file_keeps_its_bytes() -> None:

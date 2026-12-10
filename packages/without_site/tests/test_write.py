@@ -24,6 +24,19 @@ class FailingSite(dict[str, bytes]):
         return super().__getitem__(path)
 
 
+class WatchedSite(dict[str, bytes]):
+    """A site that records what sits beside the output directory each time a page is built."""
+
+    def __init__(self, files: dict[str, bytes], watched: Path) -> None:
+        super().__init__(files)
+        self.watched = watched
+        self.seen: list[list[str]] = []
+
+    def __getitem__(self, path: str) -> bytes:
+        self.seen.append(sorted(entry.name for entry in self.watched.iterdir()))
+        return super().__getitem__(path)
+
+
 def test_each_path_is_written_to_the_file_its_layout_names(tmp_path: Path) -> None:
     write({"/": b"home", "/posts/a/": b"post", "/css/style.css": b"css"}, tmp_path / "public")
 
@@ -49,6 +62,15 @@ def test_nothing_is_left_beside_the_directory(tmp_path: Path) -> None:
     write({"/": b"new"}, tmp_path / "public")
 
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["public"]
+
+
+def test_the_site_is_built_away_from_the_directorys_parent(tmp_path: Path) -> None:
+    write({"/": b"previous"}, tmp_path / "public")
+    site = WatchedSite({"/": b"home", "/about/": b"about"}, watched=tmp_path)
+
+    write(site, tmp_path / "public")
+
+    assert site.seen == [["public"], ["public"]]
 
 
 def test_a_build_that_fails_partway_leaves_the_previous_site(tmp_path: Path) -> None:

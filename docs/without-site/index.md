@@ -91,12 +91,17 @@ It merges any values, so pages held as trees merge the same way as encoded files
 
 ## A fingerprinted asset is a value
 
-`hashed` puts a fingerprint of a file's bytes into its path, before the last suffix:
+`hashed` puts a fingerprint of a file's bytes into its path:
 
 ```python
 style = hashed("/style.css", Path("style.css").read_bytes())
 style.path  # "/style.3f9a1c0b7d2e.css"
 ```
+
+The fingerprint goes before the suffixes a host reads the file's type from: the media
+type's suffix, and a content coding's after it when there is one. So `/bundle.tar.gz`
+becomes `/bundle.3f9a1c0b7d2e.tar.gz` and is still served as a gzipped tar, and a dotted
+version stays whole (`/jquery-3.7.1.min.3f9a1c0b7d2e.js`).
 
 The path changes exactly when the bytes do, so a host can tell browsers to keep the file
 forever (`without_asgi.IMMUTABLE_CACHE_CONTROL`). The layout takes `style.path` as an
@@ -150,9 +155,10 @@ with another convention takes a function of your own from a URL path to a relati
 Everything that could fail is decided before a byte is written. A key that could land
 outside the directory (`..`, an empty or `.` segment, a backslash) raises, and so do two
 keys that land on one file (`/a/` and `/a/index.html`) or on a file and a directory (`/a`
-and `/a/b`). The files are then written into a new directory beside `directory`, which
-takes its place once every file is written, so a build that fails partway leaves the
-previous site where it was rather than half of a new one.
+and `/a/b`). The files are then written into a temporary directory (under `TMPDIR`), which
+takes `directory`'s place once every file is written, so a build that fails partway leaves
+the previous site where it was rather than half of a new one, and leaves nothing beside it
+in a repository's working tree.
 
 Whatever `directory` held before is deleted, so point it at a build's output and nothing
 else. It refuses a directory that holds the working directory, the likeliest way to point
