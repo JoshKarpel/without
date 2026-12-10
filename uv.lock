@@ -34,6 +34,7 @@ members = [
     "without-http",
     "without-logging",
     "without-markdown",
+    "without-site",
     "without-streams",
     "without-web",
     "without-workspace",
@@ -2818,6 +2819,17 @@ requires-dist = [
 ]
 
 [[package]]
+name = "without-site"
+version = "0.0.0"
+source = { editable = "packages/without_site" }
+dependencies = [
+    { name = "without-html" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "without-html", editable = "packages/without_html" }]
+
+[[package]]
 name = "without-streams"
 version = "0.0.0"
 source = { editable = "packages/without_streams" }
@@ -2862,6 +2874,7 @@ dependencies = [
     { name = "without-http" },
     { name = "without-logging" },
     { name = "without-markdown" },
+    { name = "without-site" },
     { name = "without-streams" },
     { name = "without-web" },
 ]
@@ -2911,6 +2924,7 @@ requires-dist = [
     { name = "without-http", editable = "packages/without_http" },
     { name = "without-logging", editable = "packages/without_logging" },
     { name = "without-markdown", editable = "packages/without_markdown" },
+    { name = "without-site", editable = "packages/without_site" },
     { name = "without-streams", editable = "packages/without_streams" },
     { name = "without-web", editable = "packages/without_web" },
 ]

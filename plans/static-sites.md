@@ -346,6 +346,9 @@ every example that wants one knows its answer earlier.
   The author checks the files a browser will fetch and leaves those out.
   It writes into a temporary directory and swaps it into place,
   so a failed build never leaves half a site behind.
+  Since it replaces the directory wholesale,
+  it refuses one that holds the working directory,
+  the likeliest way to point it at a project by mistake.
 - **`develop(site, watch=...)`** is the dev server.
   It calls `site()` in a worker thread (`asyncio.to_thread`),
   so serving and the reload stream keep running during a rebuild,
@@ -558,7 +561,7 @@ A site that wants minified or pretty-printed HTML changes it in one place.
 ```python
 from without_site import hashed
 
-style = hashed("/style.css", Path("style.css").read_bytes())  # style.path == "/style.3f9a1c.css"
+style = hashed("/style.css", Path("style.css").read_bytes())  # style.path == "/style.3f9a1c0b7d2e.css"
 
 
 def layout(page_title: str, content: Node, style: str) -> Element:
@@ -868,11 +871,11 @@ which the cache allows because a change to Python code restarts the dev process.
 ### Searching the built site: a search index
 
 ```python
-from without_html import attribute, elements, text_of
+from without_html import attribute, elements_in, text_of
 
 
 def search_entry(path: str, page: Element) -> dict[str, object]:
-    found = tuple(elements(page))  # every element, depth first
+    found = tuple(elements_in(page))  # every element, depth first
     return {
         "url": path,
         "title": next((text_of(e) for e in found if e.tag == "h1"), path),
@@ -1084,13 +1087,16 @@ and `develop` does not have to change.
   It becomes a package of its own only if it grows into one.
 - **Reading a tree is `without-html`'s job.**
   The search index and link check need
-  `elements(node)`, `attribute(element, name)`, and `text_of(node)`,
+  `elements_in(node)`, `attribute(element, name)`, and `text_of(node)`,
   and only `without-html` knows the stored form they have to read:
   attribute values are escaped when an element is built,
   while text children are kept raw and escaped when rendered.
   `dict(element.attributes)["href"]` therefore returns `&amp;` where the link has `&`,
   so an unescaping `attribute` has to live beside the code that escaped it.
   Reading is not the transforming the without-html guide leaves to the layers above.
+  The walk is `elements_in` rather than `elements`,
+  because `without_html.elements` is the module the constructors are generated into,
+  and importing it rebinds that name on the package.
 - **The API reference generator starts as code in this repository's docs build**,
   in the place `docs/hooks.py` holds today,
   and becomes a package depending on `without-site` and `without-markdown`
@@ -1148,10 +1154,10 @@ Deferred until a consumer or a measurement asks for them:
 
 Markdown to a written directory, end to end, for one small site.
 
-- [ ] `without-html`: `elements`, `attribute`, and `text_of` for reading a tree
+- [x] `without-html`: `elements_in`, `attribute`, and `text_of` for reading a tree
 - [x] `without-markdown`: a converter over markdown-it-py with per-node functions,
   escaped raw HTML by default, and front matter returned as text
-- [ ] `without-site`: `write` with the URL-to-file mapping as an argument,
+- [x] `without-site`: `write` with the URL-to-file mapping as an argument,
   `disjoint`, `hashed`, `check_links`, and `check_media_types`, with tests on the pure functions
 - [ ] An `integration` example site: posts, an index, and tag pages,
   written as a `site()` function in parse, build, and encode phases

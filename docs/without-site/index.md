@@ -1,0 +1,174 @@
+# without-site
+
+A static site as a mapping from URL paths to bytes. Your own script builds that mapping,
+and this package writes it to a directory, merges the pieces it is built from,
+fingerprints its assets, and checks its links. See the
+[`without_site` API reference](reference.md) for the full surface.
+
+```python
+from pathlib import Path
+
+from without_html import DOCTYPE, Element, body, h1, head, html, link, render, title
+from without_site import check_links, check_media_types, disjoint, hashed, write
+
+
+def build_home(style: str) -> Element:
+    return html(
+        children=[
+            head(children=[title(children="Hello"), link(attrs={"rel": "stylesheet", "href": style})]),
+            body(children=h1(children="Hello")),
+        ]
+    )
+
+
+def site() -> dict[str, bytes]:
+    style = hashed("/style.css", Path("style.css").read_bytes())
+    pages = {"/": build_home(style.path)}
+    files = disjoint(
+        {path: render([DOCTYPE, page]).encode() for path, page in pages.items()},
+        {style.path: style.content},
+    )
+    check_links(pages, known=files.keys())
+    check_media_types(files)
+    return files
+
+
+write(site(), Path("public"))
+```
+
+It depends on [`without-html`](../without-html/index.md) and on nothing else in the
+workspace, and it never sees markdown: a site built from markdown converts it with
+[`without-markdown`](../without-markdown/index.md) in the author's own script, and a site
+built from Python alone installs no markdown parser.
+
+## A site is a mapping from paths to bytes
+
+That mapping is the whole contract. Its keys are URL paths as a browser asks for them,
+percent-decoding undone (`/`, `/posts/café/`, `/style.css`), and a path ending in `/` is an
+HTML page. A file carries no media type of its own: the path's extension names it, which is
+how a static host decides each file's `content-type` and how
+[`without-asgi`'s `inventory`](../without-asgi/index.md) does, so a separate field would be
+a second copy of the same fact.
+
+There is no site object. The script holds its pages as trees, its posts as whatever type it
+parsed them into, and its files as a dictionary, and each step of the build is a function it
+calls on them. A function belongs in this package when it takes or returns a site, meaning
+a mapping from URL paths to bytes or to trees.
+
+## A build parses, builds, and encodes
+
+A build script falls into three phases. They are a convention, not types the package
+defines, and a site with no markdown skips the first:
+
+- **Parse** turns inputs into typed data: a markdown file into a `Post` with its front
+  matter in typed fields, a Python module into a description of its API.
+- **Build** turns typed data into rich values: a `without-html` `Element` for a page, an
+  `xml.etree.ElementTree.Element` for a feed, a Pillow image for a social card.
+- **Encode** turns each rich value into bytes, by the call that suits it: `render` with a
+  doctype for a page, `ElementTree.tostring` for XML, the image library's `save` for an
+  image.
+
+Checks that read the whole site, such as `check_links`, run once every path is known, over
+the trees the script still holds.
+
+Caching is the script's too. A parse or build function that takes everything it reads as
+arguments can be wrapped in `functools.lru_cache`, so a process that builds the site again
+(after an edit, say) rebuilds only what changed. Its arguments have to be hashable, which a
+`without-html` tree already is.
+
+## Merging says whether a repeat is a bug
+
+`a | b` keeps `b`'s value for a path both hold. Sometimes that is the intent (a hand-written
+page replacing a generated one), and sometimes it is a bug (two posts with the same slug).
+`disjoint` is the merge for the second case: it raises naming every path that appears in
+more than one mapping, so each merge in a build says which it means.
+
+```python
+files = disjoint(pages, assets, {"/feed.xml": feed})
+```
+
+It merges any values, so pages held as trees merge the same way as encoded files.
+
+## A fingerprinted asset is a value
+
+`hashed` puts a fingerprint of a file's bytes into its path, before the last suffix:
+
+```python
+style = hashed("/style.css", Path("style.css").read_bytes())
+style.path  # "/style.3f9a1c0b7d2e.css"
+```
+
+The path changes exactly when the bytes do, so a host can tell browsers to keep the file
+forever (`without_asgi.IMMUTABLE_CACHE_CONTROL`). The layout takes `style.path` as an
+argument, the way a `without-web` handler links to a route with `url_for`, so the URL is
+known where the page is built rather than found and replaced in every page afterwards. The
+`Hashed` value keeps the bytes with the path, so the file written is the one the
+fingerprint was computed from; if it is never added to the files, the link check fails.
+
+## Checking a site
+
+`check_links(pages, known=files.keys())` raises `BrokenLinksError` naming every internal
+link that does not resolve. It reads each page's tree for the attributes a browser follows
+or fetches (`href` on links, `src` and `srcset` on images and media, `poster`, and the
+rest), so a stylesheet, an image, or a script that was never added to the files fails here
+rather than in a browser.
+
+- A link is internal when it names no scheme and no host; external links are not fetched.
+- A relative link resolves against the page it is on, its query is ignored, and it is
+  percent-decoded before the lookup, since the site's keys are decoded paths.
+- A `#fragment` on a link to a page in `pages` must match an element's `id`, or an
+  `<a name>`, on that page. `#top` needs no element, as in a browser. A fragment on a link
+  to a file that is not a page is not checked.
+- A trailing slash matters: `/posts/a` and `/posts/a/` are different paths, and a link to
+  the first does not resolve to the second.
+
+The links are on the error's `links` as `BrokenLink` values, so a tool can show them
+without parsing the message. Links inside `Markup`, such as raw HTML a markdown converter
+passed through, are not read: the tree holds a string there, not elements.
+
+`check_media_types(files)` raises naming every file whose extension names no media type,
+using the same `mimetypes.guess_file_type` `inventory` serves by. A host sends such a file
+as `application/octet-stream`, and a browser downloads what was meant to be shown. It is a
+check rather than a refusal in `write`, because some such files are deliberate: a host
+reads `/CNAME` or `/_redirects` as configuration rather than serving it. Check the files a
+browser fetches, then add those.
+
+## Writing replaces the directory
+
+`write(files, directory)` replaces `directory` with a tree holding exactly `files`. How a
+page's URL becomes a file depends on the host, so it is an argument:
+
+```python
+write(files, Path("public"))  # directory_index: /posts/a/ -> posts/a/index.html
+write(files, Path("public"), file_for=html_suffix)  # /posts/a/ -> posts/a.html
+```
+
+Under either, `/` is `index.html` and any other file is written at its own path. A host
+with another convention takes a function of your own from a URL path to a relative
+`PurePosixPath`.
+
+Everything that could fail is decided before a byte is written. A key that could land
+outside the directory (`..`, an empty or `.` segment, a backslash) raises, and so do two
+keys that land on one file (`/a/` and `/a/index.html`) or on a file and a directory (`/a`
+and `/a/b`). The files are then written into a new directory beside `directory`, which
+takes its place once every file is written, so a build that fails partway leaves the
+previous site where it was rather than half of a new one.
+
+Whatever `directory` held before is deleted, so point it at a build's output and nothing
+else. It refuses a directory that holds the working directory, the likeliest way to point
+it somewhere else by mistake. That guard is against a typo, not against a script set on
+deleting something; nothing else checks what the directory held.
+
+## What this deliberately does not do
+
+- **No site object, resource type, or dependency graph.** The script holds the site, and
+  its call order is the graph: a page linking to a fingerprinted stylesheet is built after
+  the stylesheet is hashed.
+- **No hooks, events, or plugin registry.** Every step is a function the author calls, in
+  the author's script.
+- **No template language or theme.** Pages are Python functions returning trees, and a
+  theme is a package of such functions plus its CSS and JavaScript as a mapping of bytes.
+- **No configuration file and no mandated directory layout.** The site is a Python program,
+  and where its sources live is the program's business.
+- **No asset pipeline.** CSS and JavaScript come from the tools that already build them; the
+  script calls them and hashes what they produce.

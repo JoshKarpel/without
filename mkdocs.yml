@@ -119,6 +119,9 @@ nav:
   - without-markdown:
       - without-markdown/index.md
       - Reference: without-markdown/reference.md
+  - without-site:
+      - without-site/index.md
+      - Reference: without-site/reference.md
   - without-dag:
       - without-dag/index.md
       - Reference: without-dag/reference.md

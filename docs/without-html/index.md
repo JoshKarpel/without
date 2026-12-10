@@ -241,6 +241,29 @@ are one attribute to a parser.
 `cls` at its default means "not mentioned", so no change to attributes can drop an
 element's classes by omission; `cls=""` is how you remove them.
 
+## Reading a tree
+
+`elements_in`, `attribute`, and `text_of` read a tree you already have: a link checker
+collecting `href`s, a search index collecting headings and text, a test asserting on
+shape rather than on markup.
+
+```python
+found = list(elements_in(page))  # every element, each before its children
+hrefs = [attribute(e, "href") for e in found if e.tag == "a"]  # "/search?q=a&b", as given
+headings = [text_of(e) for e in found if e.tag in ("h2", "h3")]  # "The render function"
+```
+
+They live here rather than with the code that calls them because only this package knows
+the stored form they undo. An attribute value is escaped when the element is built, so
+reading the field gives `&amp;` where the link has `&`; `attribute` returns the value as it
+was given, a bare attribute as `""` the way the DOM's `getAttribute` does, and the classes
+under `"class"`. `text_of` concatenates the text in document order, the way the DOM's
+`textContent` does: a string child is its own text, and `Markup` is parsed for the text a
+browser would show.
+
+`Markup` is opaque to `elements_in`: the tree holds a string there, so elements written
+inside it are not found, and anything reading a tree for links or ids does not see them.
+
 ## Answering a request
 
 `render` returns a string and stops there. Pairing it with a content type is

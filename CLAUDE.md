@@ -36,7 +36,8 @@ aiohttp, niquests, and the ASGI servers split into `without-http/cookies.md`,
 the comparison against argparse, click, and typer in
 `without-cli/alternatives.md`),
 HTML as values (`without-html/index.md`), markdown into those trees
-(`without-markdown/index.md`), the
+(`without-markdown/index.md`), a static site as a mapping of paths to bytes
+(`without-site/index.md`), the
 config sources (`without-env/index.md`, `without-configmap/index.md`), the DAG
 executor (`without-dag/index.md`), and durable workflows
 (`without-durability/index.md`, with the store interface in
