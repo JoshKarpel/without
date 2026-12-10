@@ -12,7 +12,7 @@ from without_markdown import RAW_HTML, RENDERERS, converter
 
 
 def fence(node, children):  # a mermaid block, decided where it is parsed
-    if node.info == "mermaid":
+    if node.info.strip() == "mermaid":
         return pre(cls="mermaid", children=node.content)
     return RENDERERS["fence"](node, children)
 

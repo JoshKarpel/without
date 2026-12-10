@@ -60,7 +60,7 @@ from without_markdown import RENDERERS, converter
 
 
 def fence(node, children):
-    if node.info == "mermaid":
+    if node.info.strip() == "mermaid":
         return pre(cls="mermaid", children=node.content)
     return RENDERERS["fence"](node, children)
 
@@ -172,14 +172,23 @@ render(convert("{#intro .lead}\nHello").body)
 # '<p class="lead" id="intro">Hello</p>'
 ```
 
+Passing a plugin's attributes through means a plugin like `attrs_plugin` hands the
+markdown's author every attribute: an `onerror` on an image, or an `href` that replaces
+the link target markdown-it validated (`[l](/x){href="javascript:alert(1)"}`). Enable
+such a plugin only in a converter for trusted markdown, the same line `RAW_HTML` draws.
+
 ## Where the defaults depart from markdown-it
 
 - **An image's `alt` keeps inline code.** markdown-it drops a code span from an `alt`, so
   ``![the `render` function](...)`` describes "the function"; the default keeps it.
 - **Footnote ids are per document.** Footnotes are numbered from one in each document, and
   their ids (`fn1`, `fnref1`) are too, so two documents placed on one page link into each
-  other's notes. A page that holds several gives the four footnote renderers an id prefix
-  of its own.
+  other's notes. A page that holds several gives the three footnote renderers that write
+  ids (`footnote_ref`, `footnote`, and `footnote_anchor`) a prefix of its own.
+- **Render-time parser options have no effect.** markdown-it reads `breaks`,
+  `langPrefix`, `xhtmlOut`, and `highlight` only in its own HTML renderer, which the
+  converter does not use, so setting them on the parser changes nothing. A softbreak that
+  should become `<br>` is a `softbreak` renderer of your own.
 
 ## Nesting is bounded
 

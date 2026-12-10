@@ -63,7 +63,9 @@ def gfm() -> MarkdownIt:
 
     A function rather than a shared instance, because a `MarkdownIt` is mutable:
     `.enable()`, `.use()`, and its `options` change it in place, so one held at module
-    level would let any caller change what every other converter parses. Configure the
+    level would let any caller change what every other converter parses. Options that
+    only markdown-it's own HTML renderer reads (`breaks`, `langPrefix`, `xhtmlOut`,
+    `highlight`) have no effect here, since the renderers decide the HTML. Configure the
     one this returns and pass it to `converter`:
 
     ```python

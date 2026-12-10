@@ -6,10 +6,10 @@ from types import MappingProxyType
 
 from markdown_it.common.utils import unescapeAll
 from markdown_it.tree import SyntaxTreeNode
-from markupsafe import Markup
 from without_html import AttributeValue
 from without_html import Child
 from without_html import ElementConstructor
+from without_html import Markup
 from without_html import Node
 from without_html import a
 from without_html import blockquote
@@ -224,6 +224,17 @@ def html_as_text(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
     return node.content
 
 
+def html_block_as_text(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
+    """
+    A raw HTML block shown as text, in a paragraph of its own.
+
+    Bare text would run into whatever sits beside it, since a browser collapses the
+    block's newlines; markdown-it with raw HTML disabled writes each block as a
+    paragraph, and this matches it.
+    """
+    return p(children=node.content.rstrip("\n"))
+
+
 def html_verbatim(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
     """Raw HTML in the markdown, passed through unescaped, for markdown its site's author wrote."""
     return Markup(node.content)
@@ -306,7 +317,7 @@ RENDERERS: Mapping[str, Renderer] = MappingProxyType(
         "fence": fence,
         "code_block": code_block,
         "hr": thematic_break,
-        "html_block": html_as_text,
+        "html_block": html_block_as_text,
         "table": carrying_attributes(table),
         "thead": carrying_attributes(thead),
         "tbody": carrying_attributes(tbody),

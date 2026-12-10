@@ -70,6 +70,12 @@ def test_raw_html_is_escaped_by_default() -> None:
     assert "inline &lt;img src=x onerror=alert(2)&gt;" in html
 
 
+def test_each_escaped_html_block_is_a_paragraph_of_its_own() -> None:
+    assert rendered("<div>a</div>\n\n<div>\nb\n</div>") == (
+        "<p>&lt;div&gt;a&lt;/div&gt;</p><p>&lt;div&gt;\nb\n&lt;/div&gt;</p>"
+    )
+
+
 def test_raw_html_passes_through_with_the_raw_html_renderers() -> None:
     html = rendered('<div class="note">\n\nblock\n\n</div>\n\ninline <b>bold</b>', {**RENDERERS, **RAW_HTML})
 
@@ -93,7 +99,7 @@ def test_a_merged_renderer_replaces_the_default_for_its_node_type() -> None:
 
 def test_a_renderer_can_delegate_to_the_default_for_cases_it_does_not_handle() -> None:
     def fence(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
-        if node.info == "mermaid":
+        if node.info.strip() == "mermaid":
             return pre(cls="mermaid", children=node.content)
         return RENDERERS["fence"](node, children)
 
