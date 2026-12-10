@@ -968,7 +968,9 @@ Two consumers, chosen to pull in different directions:
   It needs guides from markdown, an API reference from Python,
   the package graph from `pyproject.toml` files, navigation, mermaid,
   code highlighting, and search.
-  Replacing mkdocs is a large target, so it is the second consumer, not the first.
+  Replacing mkdocs is a large target, so it is the second consumer, not the first,
+  and it waits for a theme to exist:
+  either a third party's, or a plain one this repository accepts writing for itself.
 - **A small hand-written site, such as a blog.**
   It needs markdown posts with frontmatter, an index, tag pages, and a feed,
   and it exercises collections and pagination,
@@ -987,7 +989,23 @@ Two consumers, chosen to pull in different directions:
 - **No whole-site element rewrite.**
   Each piece of HTML is made where its answer is known;
   see [Insert where you know](#insert-where-you-know-search-only-when-searching-is-the-point).
-- **No theme system.** A theme is a layout function and a stylesheet.
+- **No theme, and no theme system.**
+  What mkdocs-material mostly offers is its theme:
+  the responsive layout, the navigation and table of contents,
+  instant navigation, the search interface, and the colour toggle,
+  which are CSS and JavaScript this repository has no particular insight into.
+  A theme on `without-site` belongs in a third party's package,
+  the way Material is a third party's package on mkdocs.
+  It needs no mechanism from `without-site`:
+  a theme is layout functions (page, navigation, table of contents, header, footer)
+  and a function returning its CSS and JavaScript as a path-keyed mapping of bytes,
+  which the author merges with `disjoint`
+  and whose hashed paths the author passes to the layout.
+  Overriding part of a theme, which Material does with template blocks,
+  is calling the theme's smaller functions and replacing one,
+  so the guide's advice to theme authors is to expose those pieces separately
+  rather than one function that builds the whole page.
+  Build-time features a theme offers, such as social cards, are functions the author calls.
 - **No configuration file.** The site is a Python program,
   so there is no configuration language to grow conditionals and loops.
 - **No mandated directory layout.** A loader that walks a content directory is
@@ -1097,6 +1115,11 @@ Deferred until a consumer or a measurement asks for them:
   a second source for the same contract.
   It depends on `without-http`, so it would not live in `without-site`.
 - **A generic `paginate`**, once a second site wants one.
+- **A shared page shape for themes**
+  (a page's title, table of contents, and place in the navigation),
+  so content can move between themes,
+  once two themes exist and agree on one.
+  The first theme discovers it; `without-site` adopts what they share.
 - **Serving from memory**, by teaching `without-asgi`'s `Asset` to hold bytes,
   if writing the dev build to disk shows up as a cost.
 
