@@ -206,7 +206,7 @@ async def drive(
                 # and every key it drained was either marked done or spawned, so no key is
                 # still waiting on one that could finish. That holds at the end of every
                 # run, and early in one whose checkpoint covers a graph's last nodes.
-                break
+                return
             if interval is not None and loop.time() - paused_at >= interval:
                 await asyncio.sleep(0)
                 paused_at = loop.time()

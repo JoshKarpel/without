@@ -219,8 +219,8 @@ real server.
 
 `typing.cast(T, x)` returns `x` without looking at `T`, so the `cast(None, x)` mutant is
 equivalent wherever a cast appears: `without-durability`'s `run_durably`
-(`cast(Out, checkpoint[run.output])`) and both arms of `without-durability-redis`'s
-`read_entries`. A `# pragma: no mutate` is the wrong answer here, because it would also blind
+(`cast(Out, checkpoint[run.output])`), `without-dag`'s `CompiledGraph.__call__`, and both arms
+of `without-durability-redis`'s `read_entries`. A `# pragma: no mutate` is the wrong answer here, because it would also blind
 the *other* mutation of the same line, which is the value expression and a real change.
 
 ### Conjunctions an earlier guard makes redundant

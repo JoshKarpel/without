@@ -111,6 +111,60 @@ async def test_stream_yields_each_node_result_under_the_key_it_was_given() -> No
     assert collected[negated.key] == -5
 
 
+@pytest.mark.parametrize(("limit", "expected_peak"), [(1, 1), (None, 2)])
+async def test_a_built_graph_runs_at_most_limit_nodes_at_once(limit: int | None, expected_peak: int) -> None:
+    graph, (number,) = Graph.of(int)
+    active = 0
+    peak = 0
+
+    async def track(value: int) -> int:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)  # suspend, so a sibling allowed to start alongside does
+        active -= 1
+        return value
+
+    async def add(left: int, right: int) -> int:
+        return left + right
+
+    total = graph.node("total", add, graph.node("left", track, number), graph.node("right", track, number))
+    run = graph.build(output=total, limit=limit)
+
+    called = await run(3)
+    called_peak, peak = peak, 0
+    streamed = [key async for key, _ in run.stream(3)]
+
+    assert (called, called_peak, sorted(streamed), peak) == (
+        6,
+        expected_peak,
+        ["left", "right", "total"],
+        expected_peak,
+    )
+
+
+async def test_build_keeps_the_recorded_nodes_in_order() -> None:
+    graph, (number,) = Graph.of(int)
+    doubled = graph.node("doubled", double, number)
+    quadrupled = graph.node("quadrupled", double, doubled)
+
+    run = graph.build(output=quadrupled)
+
+    assert [(node.key, node.dependencies) for node in run.nodes] == [
+        ("doubled", (number.key,)),
+        ("quadrupled", ("doubled",)),
+    ]
+
+
+@pytest.mark.parametrize("values", [(), (1, 2)])
+async def test_a_built_graph_rejects_a_value_count_unlike_its_inputs(values: tuple[int, ...]) -> None:
+    graph, (number,) = Graph.of(int)
+    run = graph.build(output=graph.node("doubled", double, number))
+
+    with pytest.raises(ValueError, match=r"^zip\(\) argument 2 is (shorter|longer) than argument 1$"):
+        await run(*values)
+
+
 async def test_build_defaults_to_unbounded_concurrency() -> None:
     graph, (number,) = Graph.of(int)
 

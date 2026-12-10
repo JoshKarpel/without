@@ -241,6 +241,22 @@ async def test_evaluate_cancels_in_flight_nodes_when_cancelled() -> None:
     assert cancelled.is_set()
 
 
+def test_plan_of_records_each_keys_wait_count_dependents_and_consumers() -> None:
+    nodes = [
+        Node("left", ("in",), returning("left-value")),
+        Node("right", ("in",), returning("right-value")),
+        Node("tip", ("left", "right"), returning("tip-value")),
+    ]
+
+    plan = Plan.of(nodes)
+
+    assert (plan.waiting_on, plan.successors, plan.consumers) == (
+        {"left": 1, "in": 0, "right": 1, "tip": 2},
+        {"left": ("tip",), "in": ("left", "right"), "right": ("tip",), "tip": ()},
+        {"in": 2, "left": 1, "right": 1},
+    )
+
+
 def test_compiling_a_cyclic_graph_raises_cycle_error() -> None:
     nodes = [
         Node("a", ("b",), returning(1)),
@@ -416,6 +432,29 @@ async def test_drive_keeps_filling_past_a_node_whose_result_is_supplied() -> Non
     release.set()
 
     assert await run == {"first": "worked", "second": "worked"}
+
+
+async def test_drive_releases_the_dependencies_of_a_node_whose_result_is_supplied() -> None:
+    # `middle` is supplied, so it never runs, but it is still the last consumer of
+    # `head`'s result; a resumed run must drop that result once `middle` is passed,
+    # not pin it for the rest of the run.
+    witness: list[weakref.ref[Sentinel]] = []
+
+    async def produce(args: tuple[object, ...]) -> object:
+        value = Sentinel()
+        witness.append(weakref.ref(value))
+        return value
+
+    nodes = [
+        Node("head", ("in",), produce),
+        Node("middle", ("head",), returning("recomputed")),
+        Node("tail", ("middle",), returning("tail-value")),
+    ]
+
+    async for key, _ in drive(Plan.of(nodes), inputs={"in": None, "middle": "middle-value"}, limit=4):
+        if key == "tail":
+            gc.collect()
+            assert witness[0]() is None, "head's result was not released after the supplied middle passed it"
 
 
 async def test_drive_ends_when_every_node_is_already_supplied() -> None:
