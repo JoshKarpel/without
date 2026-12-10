@@ -282,6 +282,20 @@ and why a table of paths passed to a cached function needs a hashable form.
 A change to a function's code is not in any key,
 so `develop` restarts the process when a `.py` file changes.
 
+The library ships no helper that caches a file's contents until it changes.
+Rereading the sources is cheap next to parsing them:
+across this repository's markdown (52 files, 760 kB, with the OS page cache warm),
+reading every file took 0.7 ms and parsing it with markdown-it took 212 ms,
+and parsing is what `parse_post`'s cache skips.
+A helper that checked modification times would save that 0.7 ms
+and add a way to be wrong, an edit that leaves the time unchanged,
+which a cache keyed on content cannot miss.
+The I/O that could matter is in copying large binary assets,
+precompressing every file, and `develop` writing the whole site on each rebuild;
+the first slice's benchmark measures those,
+and if one binds, the likely fix is caching on content (compressing or copying only bytes not seen before)
+rather than on file metadata.
+
 ### Insert where you know; search only when searching is the point
 
 A tree transform that searches built pages and replaces what it finds
@@ -1003,8 +1017,9 @@ and `develop` does not have to change.
   Rendering is cheap per
   [`just bench-render`](../docs/without-html/index.md#what-it-costs),
   and markdown parsing is probably the larger cost, but neither is measured on a site.
-  A benchmark of the example site times parsing, building, encoding, and writing separately,
-  cold and with warm caches.
+  A benchmark of the example site times parsing, building, encoding, precompressing, and writing separately,
+  cold and with warm caches,
+  with a directory of binary assets large enough that copying them is not free.
 
 ## Future work
 
@@ -1042,7 +1057,7 @@ Markdown to a written directory, end to end, for one small site.
   `disjoint`, `hashed`, and `check_links`, with tests on the pure functions
 - [ ] An `integration` example site: posts, an index, and tag pages,
   written as a `site()` function in parse, build, and encode phases
-- [ ] A benchmark of the example site, timing parsing, building, encoding, and writing separately,
-  cold and with warm caches
+- [ ] A benchmark of the example site, timing parsing, building, encoding, precompressing, and writing separately,
+  cold and with warm caches, with a directory of binary assets alongside the posts
 - [ ] `develop`: rebuild on file change, serve through `inventory` and `serve_asset`, reload over SSE,
   shipped as the `without-site[dev]` extra
