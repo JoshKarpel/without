@@ -441,7 +441,9 @@ type Renderer = Callable[[SyntaxTreeNode, tuple[Child, ...]], Node]
 RENDERERS: Mapping[str, Renderer]  # read-only defaults, one per node type
 
 
-def converter(renderers: Mapping[str, Renderer] = RENDERERS, parser: MarkdownIt = GFM) -> Callable[[str], Document]: ...
+def converter(
+    renderers: Mapping[str, Renderer] = RENDERERS, parser: MarkdownIt | None = None
+) -> Callable[[str], Document]: ...
 
 
 @dataclass(frozen=True)
@@ -483,6 +485,19 @@ The decisions the mapping settles:
   so trust is decided by which converter a call site uses
   rather than by a flag threaded through one of them.
   markdown-it already refuses `javascript:` URLs as link targets.
+- **The default parser is a factory, not a shared instance.**
+  `gfm()` returns a new `MarkdownIt` with mdit-py-plugins' `gfm_plugin`
+  (tables, strikethrough, autolinks, task lists, alerts, footnotes) and front matter,
+  and `converter` builds one when given no `parser`.
+  A `MarkdownIt` is mutable (`.enable()`, `.use()`, `options`),
+  so one held at module level would let any caller change what every converter parses.
+- **Nesting is bounded.**
+  markdown-it caps block nesting but not inline emphasis,
+  and thousands of `*` around a word overflow the recursion limit
+  inside markdown-it-py's own `SyntaxTreeNode`.
+  The converter checks depth on the flat token stream first
+  and raises `ValueError` past `MAX_DEPTH`,
+  which an app converting visitors' markdown can turn into a rejected submission.
 - **Front matter is returned, not interpreted.**
   The GFM plugin's front matter support yields the raw text between `---` fences,
   and the caller parses it into its own type
@@ -1134,7 +1149,7 @@ Deferred until a consumer or a measurement asks for them:
 Markdown to a written directory, end to end, for one small site.
 
 - [ ] `without-html`: `elements`, `attribute`, and `text_of` for reading a tree
-- [ ] `without-markdown`: a converter over markdown-it-py with per-node functions,
+- [x] `without-markdown`: a converter over markdown-it-py with per-node functions,
   escaped raw HTML by default, and front matter returned as text
 - [ ] `without-site`: `write` with the URL-to-file mapping as an argument,
   `disjoint`, `hashed`, `check_links`, and `check_media_types`, with tests on the pure functions

@@ -57,6 +57,9 @@ packages). Each package is its own top-level import.
 - `packages/without_html` — HTML as immutable Python values: element constructors
   that carry HTML's own constraints in their signatures, and a pure `render`. Depends
   on nothing else in the workspace. Imported as `without_html`.
+- `packages/without_markdown` — markdown into `without-html` trees over
+  markdown-it-py: one replaceable renderer per node type, raw HTML escaped unless a
+  converter opts in, and front matter returned as text. Imported as `without_markdown`.
 - `packages/without_dag` — bounded-concurrency execution of DAG-shaped async
   workflows: a `Graph` builder threads value types through the wiring, and a
   single-input graph is an async callable that `from_map` lifts straight into a

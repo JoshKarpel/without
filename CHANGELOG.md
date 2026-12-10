@@ -4,6 +4,13 @@
 
 ### Added
 
+- **`without-markdown`**, a new package: markdown into `without-html` trees. `converter`
+  parses with markdown-it-py (GitHub Flavored Markdown with front matter by default, from
+  `gfm()`) and renders each node with a function looked up by node type, so restyling a
+  node or turning a fence into a diagram is a dictionary merge over `RENDERERS`. Raw HTML
+  in the markdown renders as escaped text unless the converter is built with `RAW_HTML`,
+  front matter comes back as raw text for the caller to parse, and a document nesting
+  deeper than `MAX_DEPTH` raises `ValueError` rather than overflowing the recursion limit.
 - Every package supports Python 3.15, and CI tests it alongside 3.14 on Linux, macOS,
   and Windows.
 

@@ -17,6 +17,7 @@ dependencies = [
     "without-http",
     "without-web",
     "without-html",
+    "without-markdown",
     "without-dag",
     "without-durability",
     "without-durability-redis",
@@ -45,6 +46,7 @@ without-asgi = { workspace = true }
 without-http = { workspace = true }
 without-web = { workspace = true }
 without-html = { workspace = true }
+without-markdown = { workspace = true }
 without-dag = { workspace = true }
 without-durability = { workspace = true }
 without-durability-redis = { workspace = true }
@@ -253,6 +255,7 @@ mypy_path = [
     "packages/without_html/src",
     "packages/without_http/src",
     "packages/without_logging/src",
+    "packages/without_markdown/src",
     "packages/without_streams/src",
     "packages/without_web/src",
     # [[[end]]]
