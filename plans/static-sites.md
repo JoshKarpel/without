@@ -79,6 +79,58 @@ so the honest shape is a script.
 Turning it into events, so that every step looks like a plugin,
 makes the library look uniform and takes the control flow away from the author.
 
+### Zensical rejects hooks too, by a different route
+
+[Zensical](https://zensical.org/), from the Material for MkDocs team,
+is the closest prior art: an mkdocs replacement whose
+[launch post](https://github.com/squidfunk/mkdocs-material/blob/72dc8e97f18e85171f42704becd43cd9454d58de/docs/blog/posts/zensical.md)
+names the same limit, that "practically all plugins have side effects,
+making it impossible to parallelize builds."
+Its runtime, [ZRX](https://github.com/zensical/zrx), is a Rust reactive-streams engine,
+and its [`Module` trait](https://github.com/zensical/zrx/blob/98506a837d437d330a7c66dc322520b9c0904c10/crates/zrx-module/src/module.rs#L87-L102)
+rejects hooks in so many words:
+"our design doesn't come with a fixed number of extension points,
+but allows users to create their own extension points through subscriptions."
+A module has one entry point, `setup(ctx)`,
+which builds a workflow of stream transformations;
+a typed source added through the context
+"automatically subscribes to matching streams from other modules,"
+and the scheduler orders modules topologically
+and recomputes the plan when one is attached or detached.
+
+Both designs drop fixed hooks; they differ on who wires the steps together.
+Zensical keeps inversion of control: the scheduler owns the main loop,
+and a module joins it by subscribing to a type,
+so which module feeds which is decided by matching rather than written anywhere.
+That is what lets a technical writer add a module in configuration
+without writing a program,
+and what gives the scheduler a dataflow graph to compute differential builds from.
+Here the author writes the wiring as calls,
+which costs that audience (a site's author has to write Python)
+and buys a build whose order and data flow can be read in one file,
+with nothing joined to anything by type matching.
+That is the [no-registry stance](../PHILOSOPHY.md#components-travel-because-they-are-self-contained-values)
+applied to build steps.
+
+Three more of their findings bear on this plan:
+
+- **Markdown is the cost centre.**
+  Their launch post reports initial builds that can be slower than mkdocs'
+  while Python Markdown remains in the loop,
+  and their [roadmap](https://zensical.org/roadmap/) is building a Rust parser
+  compatible with Python Markdown, reported as more than 50x faster.
+  That supports this plan's guess that parsing, not rendering, will dominate a build.
+- **They are moving toward components.**
+  The roadmap plans a component system usable in markdown and in site templates,
+  and a template engine built on components;
+  today they keep Material's Jinja templates for compatibility.
+  A page as a tree of component calls is where this plan starts.
+- **The module API is not public yet.**
+  The module system shipped inside ZRX in March 2026,
+  the public Python module API is still listed as "up next" and Spark-first,
+  and 0.1.0 (November 2026) began their stable release line.
+  So their extension model is not yet something a third party can write against.
+
 ## The shape
 
 ```mermaid
@@ -602,6 +654,24 @@ Two consumers, chosen to pull in different directions:
   Driving an app through `asgi_client` and collecting responses into a `Built`
   is a second source for the same value, which is how the interface proves itself.
   It depends on `without-http`, so it does not belong in the core package.
+- **Holding the whole build in memory.**
+  A probe of 200 markdown-shaped pages (about 300 elements each)
+  measured 155 bytes per element, 47 kB per page,
+  about 8x the rendered HTML; real prose, with longer text runs, is probably lower.
+  That puts this repository's docs at under 10 MB and a 1,000-post blog near 50 MB,
+  and only a site in the tens of thousands of pages at hundreds of MB.
+  Trees are immutable, so a cached layout or navigation subtree is held once
+  and referenced by every page,
+  and a post's body is the same object in the `Site` and in the `Built`.
+  If memory ever binds, `build` can stream:
+  fold per-page rewrites into each page's render,
+  write each page and drop its tree,
+  and keep only what whole-site transforms need
+  (each page's path, outgoing links, and anchor ids for link checking).
+  Fingerprinting is the exception, since it rewrites references across pages.
+  Keeping that option open costs one constraint now:
+  `Built`'s public interface is a read-only mapping,
+  never a promise that it is a dict of trees.
 - **Build speed.**
   No measurement exists yet. Rendering is cheap per
   [`just bench-render`](../docs/without-html/index.md#what-it-costs);
