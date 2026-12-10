@@ -425,7 +425,7 @@ Not speed. And not, by itself, the split at the top of this page: rendering a co
 whole or on its own as a fragment, and two components composing without either knowing it,
 follow from a component being a function that returns a value. A function returning `Markup`
 is also a function returning a value, and would buy all of that with no tree and no build
-cost, settling escaping at construction just as well.
+cost, settling escaping when the component returns rather than when the page renders.
 
 What the tree buys is everything that needs the markup to still be *structured* after the
 component has returned: holding a cached subtree that can still be composed into a larger
