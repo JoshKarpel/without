@@ -256,14 +256,14 @@ rather than the library deciding for every merge.
 
 Incremental builds are in-process caching.
 `develop` keeps the author's process alive and calls `site()` again on each change,
-so a `functools.cache` on a parse or build function survives between rebuilds:
+so an `lru_cache` on a parse or build function survives between rebuilds:
 
 ```python
-@cache
+@lru_cache(maxsize=4096)
 def parse_post(slug: str, source: str) -> Post: ...
 
 
-@cache
+@lru_cache(maxsize=4096)
 def build_post(post: Post, style: str) -> Element: ...
 ```
 
@@ -286,9 +286,14 @@ and they must be hashable, which is why `Post` is a frozen dataclass
 and why a table of paths passed to a cached function needs a hashable form.
 A change to a function's code is not in any key,
 so `develop` restarts the process when a watched `.py` file changes.
-`functools.cache` is unbounded,
-so a long `develop` session keeps every version of every post it has seen;
-`lru_cache(maxsize=...)` bounds that where it matters.
+The bound is the author's to choose.
+An unbounded `functools.cache` keeps every version of every post
+a long `develop` session has seen,
+while an `lru_cache` lets the stale versions age out.
+Its `maxsize` has to exceed the number of calls one rebuild makes:
+a rebuild calls `build_post` once per post in the same order every time,
+so a cache smaller than that evicts each entry just before it is needed again
+and never hits.
 
 The library ships no helper that caches a file's contents until it changes.
 Rereading the sources is cheap next to parsing them:
@@ -638,7 +643,7 @@ a site that cares numbers repeats in its own `slug`.
 import tomllib
 from dataclasses import dataclass
 from datetime import date
-from functools import cache
+from functools import lru_cache
 
 
 @dataclass(frozen=True)
@@ -650,7 +655,7 @@ class Post:
     body: tuple[Child, ...]
 
 
-@cache
+@lru_cache(maxsize=4096)
 def parse_post(slug: str, source: str) -> Post:
     document = convert(source)
     meta = tomllib.loads(document.front_matter or "")  # a missing key raises; use pydantic or msgspec for real parsing
@@ -661,7 +666,7 @@ def post_path(slug: str) -> str:
     return f"/posts/{slug}/"
 
 
-@cache
+@lru_cache(maxsize=4096)
 def build_post(post: Post, style: str) -> Element:
     published = time(attrs={"datetime": post.published.isoformat()}, children=post.published.strftime("%B %d, %Y"))
     return layout(post.title, article(children=[h1(children=post.title), published, *post.body]), style)
@@ -1020,7 +1025,7 @@ hits a problem the author's own Python already solves:
 What a site value buys is the library being able to run steps for the author:
 detect duplicate paths on every add, key a cache on each resource's arguments,
 and build only the page a dev server was asked for.
-The first two are the author's (`disjoint` and `functools.cache`),
+The first two are the author's (`disjoint` and `functools.lru_cache`),
 which makes overriding a path, or caching more or less finely, the author's choice too.
 The third waits for the benchmark,
 and the `Mapping[str, bytes]` contract leaves room for it:
