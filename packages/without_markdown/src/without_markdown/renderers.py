@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Mapping
+from functools import partial
 from types import MappingProxyType
 
 from markdown_it.common.utils import unescapeAll
@@ -68,14 +69,13 @@ def split_attributes(node: SyntaxTreeNode) -> tuple[str | None, dict[str, Attrib
     return (None if cls is None else str(cls)), attrs
 
 
-def carrying_attributes(construct: ElementConstructor) -> Renderer:
-    """The renderer for a node that is one element around its children, with markdown-it's attributes on it."""
-
-    def render(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
-        cls, attrs = split_attributes(node)
-        return construct(cls=cls, attrs=attrs, children=children)
-
-    return render
+def carrying_attributes(construct: ElementConstructor, node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
+    """
+    `construct` around `children`, with markdown-it's attributes on it: the renderer, once
+    `construct` is bound with `partial`, for a node that is one element around its children.
+    """
+    cls, attrs = split_attributes(node)
+    return construct(cls=cls, attrs=attrs, children=children)
 
 
 def plain_text(node: SyntaxTreeNode) -> str:
@@ -196,7 +196,7 @@ def fence(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
     the info string is left for a site's own `fence` to read.
     """
     info = unescapeAll(node.info).strip()
-    language = f"language-{info.split(maxsplit=1)[0]}" if info else None
+    language = f"language-{info.split()[0]}" if info else None
     cls, attrs = split_attributes(node)
     return pre(children=code(cls=(cls, language), attrs=attrs, children=node.content))
 
@@ -252,7 +252,7 @@ def footnote_reference_id(node: SyntaxTreeNode) -> str:
     A note referenced more than once has a `subId` per later reference, so each one gets
     an `id` of its own.
     """
-    sub_id = node.meta.get("subId", 0)
+    sub_id = node.meta["subId"]
     number = footnote_number(node)
     return f"{number}:{sub_id}" if sub_id > 0 else number
 
@@ -302,30 +302,30 @@ RENDERERS: Mapping[str, Renderer] = MappingProxyType(
         "softbreak": softbreak,
         "hardbreak": hardbreak,
         "code_inline": code_inline,
-        "em": carrying_attributes(em),
-        "strong": carrying_attributes(strong),
-        "s": carrying_attributes(s),
-        "link": carrying_attributes(a),
+        "em": partial(carrying_attributes, em),
+        "strong": partial(carrying_attributes, strong),
+        "s": partial(carrying_attributes, s),
+        "link": partial(carrying_attributes, a),
         "image": image,
         "html_inline": html_as_text,
         "paragraph": paragraph,
         "heading": heading,
-        "blockquote": carrying_attributes(blockquote),
-        "bullet_list": carrying_attributes(ul),
-        "ordered_list": carrying_attributes(ol),
+        "blockquote": partial(carrying_attributes, blockquote),
+        "bullet_list": partial(carrying_attributes, ul),
+        "ordered_list": partial(carrying_attributes, ol),
         "list_item": list_item,
         "fence": fence,
         "code_block": code_block,
         "hr": thematic_break,
         "html_block": html_block_as_text,
-        "table": carrying_attributes(table),
-        "thead": carrying_attributes(thead),
-        "tbody": carrying_attributes(tbody),
-        "tr": carrying_attributes(tr),
-        "th": carrying_attributes(th),
-        "td": carrying_attributes(td),
-        "alert": carrying_attributes(div),
-        "alert_title": carrying_attributes(p),
+        "table": partial(carrying_attributes, table),
+        "thead": partial(carrying_attributes, thead),
+        "tbody": partial(carrying_attributes, tbody),
+        "tr": partial(carrying_attributes, tr),
+        "th": partial(carrying_attributes, th),
+        "td": partial(carrying_attributes, td),
+        "alert": partial(carrying_attributes, div),
+        "alert_title": partial(carrying_attributes, p),
         "footnote_ref": footnote_ref,
         "footnote_block": footnote_block,
         "footnote": footnote,

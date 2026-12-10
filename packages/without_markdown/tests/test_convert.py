@@ -4,6 +4,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 import pytest
+from markdown_it import MarkdownIt
+from markdown_it.rules_core import StateCore
 from markdown_it.tree import SyntaxTreeNode
 from markupsafe import Markup
 from mdit_py_plugins.attrs import attrs_block_plugin
@@ -74,6 +76,18 @@ def test_each_escaped_html_block_is_preformatted_on_its_own() -> None:
     assert rendered("<div>a</div>\n\n<div>\nb\n</div>") == (
         "<pre>&lt;div&gt;a&lt;/div&gt;</pre><pre>&lt;div&gt;\nb\n&lt;/div&gt;</pre>"
     )
+
+
+@pytest.mark.parametrize(
+    ("source", "html"),
+    [
+        ("<div>\nX\n\nafter", "<pre>&lt;div&gt;\nX</pre><p>after</p>"),
+        ("<div>\nX  \n\nafter", "<pre>&lt;div&gt;\nX  </pre><p>after</p>"),
+    ],
+    ids=["final line's text", "final line's trailing spaces"],
+)
+def test_an_escaped_html_block_drops_only_its_final_newline(source: str, html: str) -> None:
+    assert rendered(source) == html
 
 
 def test_raw_html_passes_through_with_the_raw_html_renderers() -> None:
@@ -170,6 +184,83 @@ def test_a_parser_plugin_that_sets_attributes_reaches_the_html() -> None:
     assert html == '<p class="lead wide" id="intro" data-n="3">Hello</p>'
 
 
+def marked(md: MarkdownIt) -> None:
+    """A parser plugin that sets a class and a `data-m` attribute on every token that opens or is an element."""
+
+    def mark(state: StateCore) -> None:
+        tokens = list(state.tokens)
+        while tokens:
+            token = tokens.pop()
+            if token.nesting >= 0 and token.tag:
+                token.attrJoin("class", "m")
+                token.attrSet("data-m", 1)
+            tokens.extend(token.children or ())
+
+    md.core.ruler.push("mark", mark)
+
+
+@pytest.mark.parametrize(
+    ("source", "html"),
+    [
+        ("# T", '<h1 class="m" data-m="1">T</h1>'),
+        ("***", '<hr class="m" data-m="1">'),
+        ("`x`", '<p class="m" data-m="1"><code class="m" data-m="1">x</code></p>'),
+        ("    code", '<pre class="m" data-m="1"><code>code\n</code></pre>'),
+        ("```py\nx\n```", '<pre><code class="m language-py" data-m="1">x\n</code></pre>'),
+        ("![a](/i.png)", '<p class="m" data-m="1"><img class="m" src="/i.png" alt="a" data-m="1"></p>'),
+        (
+            "- one\n- [x] two",
+            '<ul class="contains-task-list m" data-m="1"><li class="m" data-m="1">one</li>'
+            '<li class="task-list-item m" data-m="1">'
+            '<input class="task-list-item-checkbox" type="checkbox" disabled checked> two</li></ul>',
+        ),
+        ("a  \nb", '<p class="m" data-m="1">a<br class="m" data-m="1">b</p>'),
+        (
+            "*e* [l](/l)",
+            '<p class="m" data-m="1"><em class="m" data-m="1">e</em> <a class="m" href="/l" data-m="1">l</a></p>',
+        ),
+    ],
+    ids=[
+        "heading",
+        "thematic break",
+        "inline code",
+        "indented code",
+        "fence",
+        "image",
+        "list items",
+        "hard break",
+        "inline elements",
+    ],
+)
+def test_attributes_a_parser_plugin_sets_reach_every_element_a_token_becomes(source: str, html: str) -> None:
+    assert render(converter(RENDERERS, gfm().use(marked))(source).body) == html
+
+
+def test_attribute_values_that_are_not_strings_render_as_html_writes_them() -> None:
+    def typed(md: MarkdownIt) -> None:
+        def set_values(state: StateCore) -> None:
+            state.tokens[0].attrSet("data-f", 1.5)
+            state.tokens[0].attrSet("data-b", True)
+
+        md.core.ruler.push("typed", set_values)
+
+    assert render(converter(RENDERERS, gfm().use(typed))("x").body) == '<p data-f="1.5" data-b>x</p>'
+
+
+def test_footnote_references_and_backlinks_link_each_reference_by_its_own_id() -> None:
+    html = rendered("x[^1] y[^1]\n\n[^1]: n")
+
+    assert html == (
+        '<p>x<sup class="footnote-ref"><a href="#fn1" id="fnref1">[1]</a></sup>'
+        ' y<sup class="footnote-ref"><a href="#fn1" id="fnref1:1">[1:1]</a></sup></p>'
+        '<hr class="footnotes-sep"><section class="footnotes"><ol class="footnotes-list">'
+        '<li class="footnote-item" id="fn1"><p>n'
+        ' <a class="footnote-backref" href="#fnref1">\u21a9\ufe0e</a>'
+        ' <a class="footnote-backref" href="#fnref1:1">\u21a9\ufe0e</a></p></li>'
+        "</ol></section>"
+    )
+
+
 def test_an_images_alt_text_keeps_inline_code() -> None:
     html = rendered("![the `render` function](/r.png)")
 
@@ -217,8 +308,13 @@ def test_the_bound_counts_depth_the_way_the_tree_nests() -> None:
     parser = gfm()
     convert = converter(RENDERERS, parser)
     # Stars around a word nest emphasis about one level per two stars, so this range
-    # crosses the bound with documents on both sides of it.
-    sources = ["> " * 15 + "*" * stars + "x" + "*" * stars for stars in range(2 * MAX_DEPTH - 60, 2 * MAX_DEPTH - 20)]
+    # crosses the bound with documents on both sides of it. A paragraph closes before
+    # the deep one, so a closing token has to give back exactly the level it took.
+    quoted = "> " * 15
+    sources = [
+        f"{quoted}a\n{quoted.rstrip()}\n{quoted}{'*' * stars}x{'*' * stars}"
+        for stars in range(2 * MAX_DEPTH - 60, 2 * MAX_DEPTH - 20)
+    ]
     depths = {source: tree_depth(SyntaxTreeNode(parser.parse(source))) for source in sources}
     assert min(depths.values()) <= MAX_DEPTH < max(depths.values())
 
@@ -231,9 +327,9 @@ def test_the_bound_counts_depth_the_way_the_tree_nests() -> None:
 
 
 def test_an_images_alt_text_keeps_line_breaks_and_drops_emphasis() -> None:
-    html = rendered("![two\nlines, *one* stressed](/r.png)")
+    html = rendered("![two\nlines, *one* stressed  \nthree](/r.png)")
 
-    assert html == '<p><img src="/r.png" alt="two\nlines, one stressed"></p>'
+    assert html == '<p><img src="/r.png" alt="two\nlines, one stressed\nthree"></p>'
 
 
 @dataclass(frozen=True)

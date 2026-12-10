@@ -149,6 +149,10 @@ stdlib encoder reads `allow_nan` for truthiness and `None` rejects `nan` exactly
 (verified empirically); and `_with_release`'s `fully_read = False -> None` in `without-http`, whose
 value reaches only `if not fully_read` and a boolean conjunction.
 
+`without-markdown`'s `plain_text` walks an image's descendants with
+`node.walk(include_self=False)`. `None` is as falsy, and `True` adds the image node itself, which
+`text_of` maps to `""` like every node with no text of its own.
+
 `without-durability-sqlite`'s `connect` contributes one more: `check_same_thread=False` survives
 as `None`, since the flag reaches the driver as a truthiness. Verified against its own control,
 which is what makes the probe worth anything here: `True` refuses a call made from a thread other
@@ -445,6 +449,17 @@ coroutine is the same object that was passed, so all four loop mutants are equiv
 `reader -> None` mutant is equivalent for a different reason: `StreamWriter` reads `_reader` only to
 re-raise a reader exception from `drain()`, and nothing on a pipe ever sets one.
 
+`without-markdown`'s `split_attributes` stringifies an attribute value that `without-html` does not
+take (markdown-it allows a `float`), and `without-html` stringifies anything that is not a string
+or a boolean when it renders, so the `or True` mutant that passes the `float` through writes the
+same bytes:
+
+```python
+name: value if isinstance(value, str | int) else str(value)  # mutant: `or True`, value kept as-is
+```
+
+The other two mutants on the line are killed by a `1.5` and a `True` set by a test plugin.
+
 ### Names nothing reads back
 
 `without-site`'s `write` names its scratch space and its renames, and nothing reads the names:
@@ -460,6 +475,12 @@ The prefix only helps a person find a directory a crash left in `TMPDIR`, the na
 moved away before anyone sees it, and `beside` needs a name no other file has, which any length
 of random hex gives. The tests pin what is observable instead: the site lands at the target,
 nothing is left beside it, and the build happens away from the target's parent.
+
+### Escapes that spell the same string
+
+mutmut's case swap upper-cases a string literal, and in one whose letters are all inside escapes
+the result is the same string: `"\u21a9\ufe0e"` and `"\u21A9\uFE0E"` are both U+21A9 U+FE0E, the
+backlink arrow on `without-markdown`'s footnotes.
 
 ### Killing test excluded by the trampoline
 
