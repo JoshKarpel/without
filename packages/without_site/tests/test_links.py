@@ -70,6 +70,10 @@ def test_links_to_the_top_of_the_page_need_no_element(href: str) -> None:
     assert broken({"/": a(attrs={"href": href})}) == ()
 
 
+def test_a_fragment_alone_refers_to_the_page_it_is_on_as_keyed() -> None:
+    assert broken({"/100%25/": [h2(attrs={"id": "intro"}), a(attrs={"href": "#intro"})]}) == ()
+
+
 def test_a_fragment_on_a_link_to_a_file_that_is_not_a_page_is_not_checked() -> None:
     assert broken({"/": a(attrs={"href": "/manual.pdf#page=3"})}, known={"/", "/manual.pdf"}) == ()
 
@@ -99,14 +103,16 @@ def test_every_url_an_element_fetches_is_checked() -> None:
 
 
 @pytest.mark.parametrize(
-    "srcset",
+    ("srcset", "urls"),
     [
-        "/a.png 1x,/b.png 2x , data:image/png;base64,iVBOR= 3x, /c.png, ",
-        "/a.png 480w, /b.png 800w,/c.png 1200w",
+        ("/a.png 1x,/b.png 2x , data:image/png;base64,iVBOR= 3x, /c.png, ", ["/a.png", "/b.png", "/c.png"]),
+        ("/a.png 480w, /b.png 800w,/c.png 1200w", ["/a.png", "/b.png", "/c.png"]),
+        ("/X,, /b.png 2x", ["/X", "/b.png"]),
+        ("/a.png,/b.png", ["/a.png,/b.png"]),
     ],
 )
-def test_every_url_in_a_srcset_is_checked_and_a_data_url_stays_whole(srcset: str) -> None:
-    assert [link.url for link in broken({"/": img(attrs={"srcset": srcset})})] == ["/a.png", "/b.png", "/c.png"]
+def test_every_url_in_a_srcset_is_checked_and_a_data_url_stays_whole(srcset: str, urls: list[str]) -> None:
+    assert [link.url for link in broken({"/": img(attrs={"srcset": srcset})})] == urls
 
 
 def test_links_inside_markup_are_not_read() -> None:
@@ -116,5 +122,9 @@ def test_links_inside_markup_are_not_read() -> None:
 def test_the_error_names_every_broken_link_in_its_message() -> None:
     pages: dict[str, Node] = {"/": [a(attrs={"href": "/x/"}), img(attrs={"src": "/y.png"})]}
 
-    with pytest.raises(BrokenLinksError, match=r"(?s)/: href='/x/' \(no such path\).*/: src='/y.png' \(no such path\)"):
+    with pytest.raises(BrokenLinksError) as error:
         check_links(pages, known=pages.keys())
+
+    assert str(error.value) == (
+        "internal links that do not resolve:\n/: href='/x/' (no such path)\n/: src='/y.png' (no such path)"
+    )

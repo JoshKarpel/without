@@ -20,6 +20,11 @@ def test_disjoint_names_every_path_that_repeats() -> None:
         disjoint({"/a/": b"1", "/b/": b"2", "/c.png": b"3"}, {"/a/": b"4"}, {"/c.png": b"5", "/a/": b"6"})
 
 
+def test_disjoint_names_a_path_once_however_often_it_repeats() -> None:
+    with pytest.raises(ValueError, match=re.escape("more than one mapping: /a/") + "$"):
+        disjoint({"/a/": b"1"}, {"/a/": b"2"}, {"/a/": b"3"})
+
+
 def test_disjoint_merges_any_values() -> None:
     assert disjoint({"/a/": ("tree",)}, {"/b/": ("other",)}) == {"/a/": ("tree",), "/b/": ("other",)}
 
@@ -51,6 +56,9 @@ def test_a_hashed_path_carries_a_fingerprint_before_its_suffix() -> None:
         ("/LICENSE", "/LICENSE.{}"),
         ("/.well-known/security.txt", "/.well-known/security.{}.txt"),
         ("/.htaccess", "/.htaccess.{}"),
+        ("/v1.2/LICENSE", "/v1.2/LICENSE.{}"),
+        ("/a.b.tar.gz", "/a.b.{}.tar.gz"),
+        ("/.json.gz", "/.json.{}.gz"),
     ],
 )
 def test_the_fingerprint_goes_before_the_suffixes_naming_the_type_and_coding(path: str, fingerprinted: str) -> None:

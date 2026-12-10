@@ -282,6 +282,10 @@ change: `add` and `replace` lower-case on introduce, but a literal placed direct
 `ResponseStart`'s header tuple is emitted verbatim, so every such constant is killed by a
 test that reads the response.
 
+`without-site`'s `fragment_names` has the same shape for HTML: it reads `id` and `name` through
+`without_html.attribute`, which matches attribute names case-insensitively as HTML does, so
+`"ID"` and `"NAME"` read the same attributes.
+
 ### Parses whose alternative cannot reach a different answer
 
 `selection._span_for` splits the `Range` unit with `partition(b"=")`, and the
@@ -440,6 +444,22 @@ writer = asyncio.StreamWriter(transport, protocol, reader, loop)  # mutant: read
 coroutine is the same object that was passed, so all four loop mutants are equivalent. The
 `reader -> None` mutant is equivalent for a different reason: `StreamWriter` reads `_reader` only to
 re-raise a reader exception from `drain()`, and nothing on a pipe ever sets one.
+
+### Names nothing reads back
+
+`without-site`'s `write` names its scratch space and its renames, and nothing reads the names:
+
+```python
+with TemporaryDirectory(prefix="without-site-") as scratch:  # mutants: None, XX..XX, upper-case
+    built = Path(scratch, "site")  # mutants: "XXsiteXX", "SITE"
+...
+return target.parent / f".{target.name}.{token_hex(8)}"  # mutants: token_hex(None), token_hex(9)
+```
+
+The prefix only helps a person find a directory a crash left in `TMPDIR`, the name inside it is
+moved away before anyone sees it, and `beside` needs a name no other file has, which any length
+of random hex gives. The tests pin what is observable instead: the site lands at the target,
+nothing is left beside it, and the build happens away from the target's parent.
 
 ### Killing test excluded by the trampoline
 

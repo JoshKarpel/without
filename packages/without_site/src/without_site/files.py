@@ -38,14 +38,14 @@ def disjoint[V](*mappings: Mapping[str, V]) -> dict[str, V]:
     collision. It works over any values, so pages held as trees merge the same way.
     """
     merged: dict[str, V] = {}
-    repeated: dict[str, None] = {}
+    repeated: list[str] = []
     for mapping in mappings:
         for path, value in mapping.items():
             if path in merged:
-                repeated[path] = None
+                repeated.append(path)
             merged[path] = value
     if repeated:
-        raise ValueError(f"paths appear in more than one mapping: {', '.join(repeated)}")
+        raise ValueError(f"paths appear in more than one mapping: {', '.join(dict.fromkeys(repeated))}")
     return merged
 
 

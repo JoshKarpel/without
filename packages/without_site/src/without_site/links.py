@@ -125,7 +125,7 @@ def srcset_urls(value: str) -> Iterator[str]:
     comma) one candidate. A URL ending in a comma has no descriptors.
     """
     position = 0
-    while position < len(value):
+    while True:
         while position < len(value) and (value[position].isspace() or value[position] == ","):
             position += 1
         start = position

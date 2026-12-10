@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from pathlib import PurePosixPath
 
@@ -92,9 +93,9 @@ def test_the_written_directory_has_the_permissions_mkdir_gives(tmp_path: Path) -
 
 
 def test_missing_parent_directories_are_created(tmp_path: Path) -> None:
-    write({"/": b"home"}, tmp_path / "build" / "public")
+    write({"/": b"home"}, tmp_path / "out" / "build" / "public")
 
-    assert tree(tmp_path / "build" / "public") == {"index.html": b"home"}
+    assert tree(tmp_path / "out" / "build" / "public") == {"index.html": b"home"}
 
 
 @pytest.mark.security("pointing write at the working directory would delete the project")
@@ -113,12 +114,16 @@ def test_a_directory_holding_the_working_directory_is_refused(tmp_path: Path, mo
     [
         ({"/a/": b"", "/a/index.html": b""}, "/a/ and /a/index.html are both a/index.html"),
         ({"/a": b"", "/a/b": b""}, "/a is a, which other paths need as a directory"),
+        (
+            {"/a/": b"", "/a/index.html": b"", "/b": b"", "/b/c": b""},
+            "/a/ and /a/index.html are both a/index.html; /b is b, which other paths need as a directory",
+        ),
     ],
 )
 def test_paths_that_collide_as_files_are_named_before_anything_is_written(
     tmp_path: Path, files: dict[str, bytes], collision: str
 ) -> None:
-    with pytest.raises(ValueError, match=collision):
+    with pytest.raises(ValueError, match=f"^{re.escape(f'paths collide when laid out as files: {collision}')}$"):
         write(files, tmp_path / "public")
 
     assert not (tmp_path / "public").exists()
@@ -127,7 +132,9 @@ def test_paths_that_collide_as_files_are_named_before_anything_is_written(
 @pytest.mark.security("a custom layout cannot write outside the directory")
 @pytest.mark.parametrize("file", ["/etc/passwd", "../outside", "."])
 def test_a_layout_naming_a_file_outside_the_directory_is_refused(tmp_path: Path, file: str) -> None:
-    with pytest.raises(ValueError, match="not inside the directory"):
+    with pytest.raises(
+        ValueError, match=f"^{re.escape(f"'/' lays out as {file!r}, which is not inside the directory")}$"
+    ):
         write({"/": b""}, tmp_path / "public", file_for=lambda path: PurePosixPath(file))
 
     assert sorted(entry.name for entry in tmp_path.iterdir()) == []
