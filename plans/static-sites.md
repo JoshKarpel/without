@@ -4,9 +4,9 @@ Artifact: https://claude.ai/code/artifact/ff55c795-ea1b-427f-bc85-40dfccfb9469
 A static site generator for the `without` family,
 built so that the HTML tree is the interface and every source of content
 (markdown, Python modules, data files) is a function that produces one.
-This plan covers the shape of the core, the first two consumers,
-and the first slice to build.
-It does not yet cover search, theming, or deployment.
+This plan covers the shape of the core, the markdown converter it pairs with,
+the first two consumers, and the first slice to build.
+It does not yet cover a search interface in the browser, theming, or deployment.
 
 ## The problem with starting from markdown
 
@@ -22,6 +22,17 @@ because no structured form of the page exists for it to hold.
 The asymmetry is in which side is the source of truth:
 markdown is the hub and structured data is the spoke that gets flattened into it.
 
+The same shape recurs one stage later, as marker text in HTML.
+A cross-reference cannot be resolved while one page is being converted,
+so [mkdocs-autorefs](https://github.com/mkdocstrings/autorefs) writes it into the page
+as an `<autoref>` placeholder tag,
+and after every page is rendered its `on_env` hook finds the placeholders again
+with a regular expression over the HTML
+([`AUTOREF_RE`](https://github.com/mkdocstrings/autorefs/blob/73c897a0d486d84d54b460b86f9a0a3d435f62f8/src/mkdocs_autorefs/_internal/references.py#L46),
+[`on_env`](https://github.com/mkdocstrings/autorefs/blob/73c897a0d486d84d54b460b86f9a0a3d435f62f8/src/mkdocs_autorefs/_internal/plugin.py#L243)).
+The information existed at conversion time;
+the architecture had nowhere to act on it, so it was written down as text and parsed back.
+
 Inverting that is the whole design.
 The page is a `without_html` tree,
 and markdown is one leaf converter among several,
@@ -29,12 +40,16 @@ called by whoever happens to hold a markdown string:
 a blog post's body, a guide, or a docstring inside an API reference page.
 A docs generator reads Python and emits trees directly,
 and never writes markdown only so that something else can parse it back.
+The converter itself takes a function per markdown node type,
+so a cross-reference, a mermaid block, or an embedded API entry
+becomes the right HTML at the moment it is parsed,
+and nothing has to find it again afterwards.
 
 ## No hooks: the author writes the build
 
 The second inversion matters as much as the first.
 mkdocs owns the build's main loop and lets code in only at the points it chose,
-as hooks and plugin events (`on_files`, `on_page_markdown`, `on_post_build`, and the rest).
+as hooks and plugin events (`on_files`, `on_page_markdown`, `on_env`, `on_post_build`, and the rest).
 This repository's `docs/hooks.py` adds its generated pages by implementing `on_files`,
 because that is the event that happens to run at the right moment.
 An index page, a tag page, or a feed is then a plugin,
@@ -47,15 +62,13 @@ and steps run in the order of the lines:
 
 ```python
 site = posts(Path("content"))
-site = site.with_pages(copy_tree(Path("static"), "/"))
+site = site.with_pages([STYLE, *copy_tree(Path("static"), "/")])
 site = with_tag_pages(site)
 site = with_index(site, per_page=10)
 site = with_feed(site, limit=20)
 
 built = build(site)
-built = rewrite(built, mermaid)
-built = rewrite(built, external_links)
-built = fingerprint(built, "/style.css")
+built = with_search_index(built)
 built = with_sitemap(built, base="https://example.com")
 built = check_links(built)
 
@@ -71,6 +84,13 @@ neither registers anything,
 and either can be dropped, reordered, or replaced by editing one line.
 That is the test for anything proposed for the library:
 it is a function the author calls, never a point the library calls out of.
+
+The markdown converter's per-node functions are the one place something is called back,
+and they are arguments rather than hooks:
+the author builds a converter by passing a mapping,
+calls it wherever they hold markdown,
+and can hold two converters with different mappings at once.
+Nothing is registered anywhere a third party could reach.
 
 This is the [simple-not-easy](../PHILOSOPHY.md#the-tools-we-build-it-with) point
 about who holds the continuation.
@@ -135,13 +155,13 @@ Three more of their findings bear on this plan:
 
 ```mermaid
 flowchart TD
-    md[markdown files] --> fn
+    md["markdown, through per-node functions"] --> fn
     py[Python modules] --> fn
     data[data files] --> fn
     fn["page functions: args -> Node"] --> site["Site: path -> Page"]
     site -->|"Site -> Site: indexes, tag pages, feed"| site
     site -->|build| built["Built: path -> rendered tree or bytes"]
-    built -->|"Built -> Built: rewrites, link check, fingerprinting, sitemap"| built
+    built -->|"Built -> Built: search index, sitemap, link check"| built
     built --> write["write(built, dir)"]
     built --> serve["serve: inventory + serve_asset"]
     site -->|dev loop| serve
@@ -200,6 +220,9 @@ is invisible to the cache, which is the same rule `without-dag` states for node 
 A change to the *function's code* is not in the key.
 In the dev loop that is answered by rebuilding from a fresh process on code change;
 whether something finer is worth it waits for a measurement.
+Docstrings are code by this rule,
+so a page that embeds API documentation read from a module at render time
+is correct without the module in its arguments.
 
 ### `Site` and `Built` are two values
 
@@ -220,18 +243,37 @@ which returns the pages rendered by that function, typed as `Page[Post]`,
 so the query is checked by the type checker
 rather than being a string match on a frontmatter field.
 
-**`Built -> Built` transforms** read rendered trees:
+**`Built -> Built` transforms** read rendered trees,
+and they are the right tool only where looking across the build is the point:
 
-- **Rewriting** applies a function from element to element to every element
-  of every page: mermaid blocks, external-link attributes, resolving cross-references.
+- **A search index** extracts each page's title, headings, and text into a `search.json`.
+  What goes in it is only known by reading every page.
 - **Link checking** walks every `a[href]`, `img[src]`, and `link[href]`
-  and fails the build when an internal target is not a key.
+  and fails the build when an internal target or `#fragment` does not resolve.
   Walking the tree instead of re-parsing rendered HTML is the
   optionality `without-html` charges its build cost for.
-- **Fingerprinting** renames an asset to a content-hashed name
-  and rewrites every reference to it with `with_attributes`.
 - **A sitemap** lists every output, so it is recovered from the build
   instead of being maintained beside it.
+
+### Insert where you know; search only when searching is the point
+
+A tree transform that searches the built pages and replaces what it finds
+has to rediscover something that was known when that part of the page was made.
+So each piece of HTML is produced at the earliest point where the right answer is known:
+
+- **During markdown conversion**, by the function for that node type:
+  heading anchors and classes, attributes on external links,
+  mermaid blocks, `py:` cross-references, and embedded API entries.
+- **When the site is declared**, as a value the page holds:
+  a fingerprinted stylesheet's URL is computed from the `File`'s bytes,
+  and the layout links to `STYLE.path`
+  the way a `without-web` handler links to a route with `url_for`.
+- **After the build**, only for what needs every page:
+  the search index, the sitemap, and the link check.
+
+The library ships no whole-site element rewrite for this reason:
+every example that wanted one turned out to know its answer earlier.
+One waits for a case that genuinely has to search first.
 
 ### Shells
 
@@ -256,45 +298,117 @@ rather than being a string match on a frontmatter field.
   `..data` symlink swap, which is too narrow for a tree of content.
   Live reload is an SSE stream (`event_stream`) announcing that the site moved on.
 
+## Packages
+
+Two new packages, neither of which imports the other:
+
+```text
+without-html  <──  without-markdown  (+ markdown-it-py, mdit-py-plugins)
+     ^                   ^
+     │                   │
+without-site  <──  a docs generator, a blog, a without-web app
+```
+
+- **`without-markdown`** turns markdown into `without_html` trees.
+  It is useful well beyond static sites:
+  a `without-web` app rendering a README, a changelog,
+  or a visitor's comment needs exactly the same converter,
+  with the same per-node functions to restyle it,
+  and with raw HTML escaped rather than passed through.
+- **The static site core** (working name `without-site`)
+  holds `Page`, `File`, `Site`, `build`, the transforms, `write`, and the dev server.
+  It never sees markdown: its contract is a function that returns a tree.
+
+The core does not depend on `without-markdown`.
+A site built from Python alone, such as an API reference with no prose,
+would otherwise install a markdown parser it never calls,
+and the markdown converter would sit in the core with a standing
+a future converter (reStructuredText, notebooks) could not share.
+The author, or a docs generator, depends on both
+and joins them in their own code,
+the way `without-html` and `without-asgi` meet only through `html_content` in an application.
+
+`without-markdown` takes markdown-it-py as a hard dependency.
+Real alternatives exist, but a converter is written against one parser's token stream,
+so choosing the parser *is* choosing the converter,
+and inside a package whose job is markdown-it tokens to trees
+the dependency decides nothing.
+A different parser would be a sibling package producing the same trees.
+The configured `MarkdownIt` instance remains an argument,
+so which syntax extensions are enabled stays the caller's choice.
+[counterweight's markdown support](https://github.com/JoshKarpel/counterweight/pull/414)
+is the precedent: markdown-it-py with `mdit-py-plugins`' GFM and math plugins,
+parsed into a `SyntaxTreeNode` tree and walked by plain functions into an element tree.
+
 ## Sources are leaf converters
 
 ### Markdown
 
-A markdown converter turns a markdown string into a `Node` tree,
-not into `Markup`.
-`Markup` is easier to produce, but it is opaque,
-and every transform above (link checking, heading anchors,
-table-of-contents extraction) needs the structure.
-The alternatives are real
-([markdown-it-py](https://github.com/executablebooks/markdown-it-py),
-[mistune](https://github.com/lepture/mistune),
-[Python-Markdown](https://github.com/Python-Markdown/markdown))
-and trade CommonMark conformance against extensions and speed,
-but a converter is written against one parser's token stream,
-so the parser is not freely swappable behind one function.
-The first converter reads markdown-it-py's tokens,
-and the configured parser (which extensions are enabled) is its argument;
-another parser would be another converter producing the same trees.
-A tokens-to-nodes renderer is useful outside a static site too
-(rendering user content in a `without-web` app),
-which argues for it being its own package.
+The converter parses with markdown-it into a `SyntaxTreeNode` tree
+and converts it bottom-up.
+Each node's children are converted first,
+then the function for the node's type (`heading`, `link`, `fence`, `alert`, ...)
+receives the node and its converted children and returns the node's HTML:
 
-Frontmatter parses into a type the caller supplies,
-with no defaults, since it is inbound data.
-TOML through `tomllib` adds no dependency; YAML is a caller's choice.
+```python
+type Renderer = Callable[[SyntaxTreeNode, tuple[Child, ...]], Node]
+
+RENDERERS: Mapping[str, Renderer]  # read-only defaults, one per node type
+
+
+def converter(renderers: Mapping[str, Renderer] = RENDERERS, parser: MarkdownIt = GFM) -> Callable[[str], Document]: ...
+
+
+@dataclass(frozen=True)
+class Document:
+    front_matter: str | None
+    body: tuple[Child, ...]
+```
+
+The output is a `Node` tree, not `Markup`:
+`Markup` is easier to produce but opaque,
+and the search index and link check read the structure.
+`body` is a tuple, so a value holding it stays hashable and can be a page's argument.
+
+The decisions the mapping settles:
+
+- **Changing how a node renders is a dictionary merge.**
+  `{**RENDERERS, "table": lambda node, children: table(cls="striped", children=children)}`
+  restyles every table.
+  The defaults are exposed so a function can delegate to one
+  for the cases it does not handle.
+- **A node type with no function raises**, naming the type.
+  Enabling a parser plugin is the author's act,
+  so a node the mapping does not cover is a bug in code the author owns,
+  and the fix (add a function) is in the message.
+- **Raw HTML is escaped by default.**
+  The default functions for `html_block` and `html_inline` render the source as text,
+  and `RAW_HTML` holds the pair that passes it through verbatim,
+  for content the site's author wrote: `{**RENDERERS, **RAW_HTML}`.
+  The two failures are not symmetric.
+  An author whose HTML shows up escaped sees it on the first page they open;
+  an app that renders a visitor's comment verbatim has an injection hole
+  that nothing reports.
+  markdown-it already refuses `javascript:` URLs as link targets.
+- **Front matter is returned, not interpreted.**
+  The GFM plugin's front matter support yields the raw text between `---` fences,
+  and the caller parses it into its own type
+  (TOML through `tomllib` adds no dependency; YAML is a caller's choice),
+  with no defaults, since it is inbound data.
 
 ### Python
 
 An API reference generator reads modules and emits trees directly:
 a signature becomes elements, not a markdown code fence,
 and a docstring goes through the markdown converter as a leaf.
-A cross-reference in a docstring is an ordinary markdown link with a `py:` target
+A cross-reference in a docstring or a guide is an ordinary markdown link with a `py:` target
 (``[`Node`](py:without_html.Node)``),
-so the converter needs no hook for it:
-a tree transform rewrites each `py:` link to the page and anchor that documents the name,
-and the link check then proves every one of them resolves.
-The same transform covers the guides,
-since they come out of the same converter.
+and the `link` function rewrites it to the page and anchor that documents the name
+while converting.
+An entry is embedded in a guide with a fenced block whose info string is `api`,
+which the `fence` function replaces with the entry's tree;
+on GitHub the same block degrades to a code block naming the object.
+The link check then proves every resolved link and anchor exists.
 No docstring in the repository uses mkdocstrings' `[text][dotted.name]` form yet,
 so choosing a different syntax migrates nothing.
 Whether to import modules and use `inspect`,
@@ -304,7 +418,7 @@ or read them statically with [griffe](https://github.com/mkdocstrings/griffe)
 ## What a user writes
 
 Sketches of the code a site's author writes for common effects.
-`without_html` names are real;
+`without_html` and markdown-it-py names are real;
 everything from `without_site` and `without_markdown` is a proposal,
 and the point is the shape of the user's code, not the exact names.
 
@@ -327,9 +441,14 @@ write(build(Site.of([Page.of("/", home)])), Path("public"))
 `DOCTYPE` is in the page function rather than added by the writer,
 so the bytes on disk are exactly what the function said.
 
-### A layout is a function
+### A layout is a function, and an asset is a value
 
 ```python
+from without_site import hashed_file
+
+STYLE = hashed_file("/style.css", "text/css", Path("style.css").read_bytes())  # served at /style.3f9a1c.css
+
+
 def layout(page_title: str, content: Node) -> Node:
     return [
         DOCTYPE,
@@ -340,7 +459,7 @@ def layout(page_title: str, content: Node) -> Node:
                     children=[
                         meta(attrs={"charset": "utf-8"}),
                         title(children=page_title),
-                        link(attrs={"rel": "stylesheet", "href": "/style.css"}),
+                        link(attrs={"rel": "stylesheet", "href": STYLE.path}),
                     ]
                 ),
                 body(
@@ -361,19 +480,67 @@ def layout(page_title: str, content: Node) -> Node:
 
 There is no `{% extends %}` or `{% block %}`:
 a section with its own sidebar is another function that calls `layout`.
+The stylesheet's fingerprinted URL is known from its bytes when `STYLE` is made,
+so the layout writes the final URL directly
+instead of a later pass searching every page for `/style.css`;
+if `STYLE` is never added to the site, the link check fails.
 
-### Posts from markdown with frontmatter
+### Markdown, restyled where it is converted
+
+```python
+import re
+
+from markdown_it.tree import SyntaxTreeNode
+from without_html import Child, a, element, pre, table
+from without_markdown import RAW_HTML, RENDERERS, converter
+
+
+def slug(node: SyntaxTreeNode) -> str:
+    text = "".join(n.content for n in node.walk() if n.type == "text")
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def heading(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
+    return element(node.tag, cls="title", attrs={"id": slug(node)}, children=children)
+
+
+def link(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
+    href = str(node.attrs["href"])
+    external = href.startswith(("http://", "https://"))
+    return a(attrs={"href": href, "rel": "noopener" if external else None}, children=children)
+
+
+def fence(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
+    if node.info == "mermaid":
+        return pre(cls="mermaid", children=node.content)
+    return RENDERERS["fence"](node, children)
+
+
+convert = converter(
+    {
+        **RENDERERS,
+        **RAW_HTML,  # this site's markdown is written by its author
+        "heading": heading,
+        "link": link,
+        "fence": fence,
+        "table": lambda node, children: table(cls="striped", children=children),
+    }
+)
+```
+
+Each of these is decided once, at the node it concerns.
+A heading gets its anchor while its text is in hand,
+a mermaid fence becomes `<pre class="mermaid">` instead of a code block
+that something would later have to find,
+and `rel="noopener"` is set on the links that need it as they are made
+(`None` drops the attribute from the rest).
+
+### Posts with front matter
 
 ```python
 import tomllib
 from dataclasses import dataclass
 from datetime import date
-
-from markdown_it import MarkdownIt
-from without_html import Child
-from without_markdown import from_markdown_it, split_frontmatter
-
-to_nodes = from_markdown_it(MarkdownIt("commonmark").enable("table"))  # str -> tuple[Child, ...]
 
 
 @dataclass(frozen=True)
@@ -386,9 +553,9 @@ class Post:
 
 
 def load_post(path: Path) -> Post:
-    front, text = split_frontmatter(path.read_text())
-    meta = tomllib.loads(front)  # a missing key raises; use pydantic or msgspec for real parsing
-    return Post(path.stem, meta["title"], meta["published"], tuple(meta["tags"]), to_nodes(text))
+    document = convert(path.read_text())
+    meta = tomllib.loads(document.front_matter or "")  # a missing key raises; use pydantic or msgspec for real parsing
+    return Post(path.stem, meta["title"], meta["published"], tuple(meta["tags"]), document.body)
 
 
 def post_path(post: Post) -> str:
@@ -400,8 +567,6 @@ def post_page(post: Post) -> Node:
     return layout(post.title, article(children=[h1(children=post.title), published, *post.body]))
 ```
 
-The converter returns a tuple rather than a list,
-so a `Post` holding a body is hashable and can be a page's argument.
 A path is an ordinary function of the post,
 so every page that links to a post computes the same URL the post is written at.
 
@@ -461,7 +626,7 @@ def with_feed(site: Site, limit: int) -> Site:
     return site.with_pages([File.of("/feed.xml", "application/atom+xml", atom_feed, newest_first(site)[:limit])])
 
 
-site = site.with_pages(copy_tree(Path("static"), "/"))  # one File per file, carrying its bytes
+site = site.with_pages([STYLE, *copy_tree(Path("static"), "/")])  # one File per file, carrying its bytes
 site = with_feed(site, limit=20)
 ```
 
@@ -470,52 +635,131 @@ and makes them the `File`'s argument,
 because an argument that is only a `Path` would let the file change
 without the page's cache key changing.
 The feed depends on the posts, not on any rendered page,
-so it is a `Site -> Site` transform;
-a sitemap lists every *output*, so it is a `Built -> Built` transform, below.
+so it is a `Site -> Site` transform.
 
-### Changing every page: transforms over the built trees
+### Injecting a function's documentation
+
+A guide embeds an entry the way mkdocstrings' `::: name` does,
+with a fenced block GitHub still shows sensibly:
+
+````markdown
+Build a tree, then turn it into a string with [`render`](py:without_html.render):
+
+```api
+without_html.render
+```
+````
+
+The guide's converter handles both the `api` fence and the `py:` link while parsing:
 
 ```python
-from without_html import AnyElement, Element, pre
-from without_site import check_links, fingerprint, rewrite, with_sitemap
+import importlib
+import inspect
+
+from without_html import code, h3, section
 
 
-def mermaid(element: AnyElement) -> AnyElement:
-    match element:
-        case Element(tag="pre", children=(Element(tag="code", attributes=attrs, children=source),)) if (
-            "class",
-            "language-mermaid",
-        ) in attrs:
-            return pre(cls="mermaid", children=source)
+def resolve(dotted: str) -> object:
+    module, _, name = dotted.rpartition(".")
+    return getattr(importlib.import_module(module), name)
+
+
+def api_url(dotted: str) -> str:
+    package = dotted.partition(".")[0]
+    return f"/{package}/reference/#{dotted}"
+
+
+def api_entry(dotted: str) -> Node:
+    target = resolve(dotted)
+    name = dotted.rpartition(".")[2]
+    return section(
+        cls="api",
+        attrs={"id": dotted},
+        children=[
+            h3(children=code(children=f"{name}{inspect.signature(target)}")),
+            *docs(inspect.getdoc(target) or "").body,
+        ],
+    )
+
+
+def fence(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
+    match node.info:
+        case "api":
+            return api_entry(node.content.strip())
+        case "mermaid":
+            return pre(cls="mermaid", children=node.content)
         case _:
-            return element
+            return RENDERERS["fence"](node, children)
 
 
-def external_links(element: AnyElement) -> AnyElement:
-    match element:
-        case Element(tag="a") if dict(element.attributes).get("href", "").startswith(("http://", "https://")):
-            return element.with_attributes(attrs={"rel": "noopener"})
-        case _:
-            return element
+def link(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
+    href = str(node.attrs["href"])
+    if href.startswith("py:"):
+        href = api_url(href.removeprefix("py:"))
+    return a(attrs={"href": href}, children=children)
 
 
-def finish(built: Built) -> Built:
-    built = rewrite(built, mermaid)  # every element of every page, bottom-up
-    built = rewrite(built, external_links)
-    built = fingerprint(built, "/style.css")  # -> /style.3f9a1c.css, every href and src rewritten
-    built = with_sitemap(built, base="https://example.com")
-    return check_links(built)  # raises naming every internal href, src, or #fragment that does not resolve
+docs = converter({**RENDERERS, **RAW_HTML, "fence": fence, "link": link})
+
+
+def reference_page(package: str) -> Node:
+    module = importlib.import_module(package)
+    return layout(
+        f"{package} reference", [h1(children=package), *(api_entry(f"{package}.{n}") for n in module.__all__)]
+    )
+
+
+def guide_page(source: str) -> Node:
+    return layout("Guide", docs(source).body)
 ```
 
-Where a framework would offer a `page_content` event,
-this offers a function from element to element and a call to `rewrite`.
-A mermaid block becomes `<pre class="mermaid">` after markdown conversion,
-so the converter has no fence hook and knows nothing about mermaid.
+A docstring goes through the same `docs` converter as the guide around it,
+so a `py:` link inside a docstring resolves the same way,
+and an `api` fence inside one would nest an entry.
+`api_entry` refers to `docs`, which is built from `fence`, which calls `api_entry`;
+that is ordinary late binding, since nothing is converted until `docs` exists.
+A name that does not import fails at `resolve`, during the build,
+and a `py:` link to a name with no entry on its reference page
+fails the link check's `#fragment` test.
+A guide's page arguments are its markdown source:
+the module it documents is read while rendering,
+which the cache allows because a change to Python code restarts the dev process.
 
-### Choosing how URLs become files
+### Searching the built site: a search index
 
 ```python
-from without_site import directory_index, html_suffix
+import json
+
+from without_site import Built, elements, text_of
+
+
+def search_entry(path: str, tree: Node) -> dict[str, object]:
+    found = tuple(elements(tree))  # every element, depth first
+    return {
+        "url": path,
+        "title": next(text_of(e) for e in found if e.tag == "h1"),
+        "headings": [{"id": dict(e.attributes).get("id"), "text": text_of(e)} for e in found if e.tag in ("h2", "h3")],
+        "text": " ".join(text_of(e) for e in found if e.tag == "main"),
+    }
+
+
+def with_search_index(built: Built) -> Built:
+    entries = [search_entry(path, tree) for path, tree in built.pages()]
+    return built.with_file("/search.json", "application/json", json.dumps(entries).encode())
+```
+
+This is the case a tree transform is for:
+what belongs in the index is found by reading every page,
+so there is no earlier point that knew it.
+Which client-side library searches `search.json` is the site's choice.
+
+### Checking and writing
+
+```python
+from without_site import check_links, directory_index, html_suffix, with_sitemap
+
+built = with_sitemap(built, base="https://example.com")
+built = check_links(built)  # raises naming every internal href, src, or #fragment that does not resolve
 
 write(built, Path("public"), file_for=directory_index)  # /posts/a/ -> posts/a/index.html
 write(built, Path("public"), file_for=html_suffix)  # /posts/a/ -> posts/a.html
@@ -530,8 +774,12 @@ from without_site.dev import develop
 
 
 def declare() -> Site:
-    site = posts(Path("content")).with_pages(copy_tree(Path("static"), "/"))
+    site = posts(Path("content")).with_pages([STYLE, *copy_tree(Path("static"), "/")])
     return with_feed(with_index(with_tag_pages(site), per_page=10), limit=20)
+
+
+def finish(built: Built) -> Built:
+    return check_links(with_sitemap(with_search_index(built), base="https://example.com"))
 
 
 asyncio.run(develop(declare, finish, watch=[Path("content"), Path("static")], port=8123))
@@ -548,60 +796,34 @@ The dev server takes the author's two pipeline halves as arguments
 rather than offering events to attach them to,
 so it runs the same steps in the same order as the production build.
 
-### An API reference from Python
+### Markdown in a `without-web` app
 
 ```python
-import importlib
-import inspect
+from functools import lru_cache
+
+from without_asgi import Response, html_content
+from without_html import render
+from without_markdown import converter
+from without_web import get
+
+comments = converter()  # defaults: a visitor's raw HTML renders as escaped text
 
 
-@dataclass(frozen=True)
-class Member:
-    name: str
-    signature: str
-    doc: tuple[Child, ...]
+@lru_cache(maxsize=10_000)
+def comment_body(source: str) -> tuple[Child, ...]:
+    return comments(source).body
 
 
-def describe(package: str) -> tuple[Member, ...]:
-    module = importlib.import_module(package)
-    return tuple(
-        Member(name, str(inspect.signature(obj)), to_nodes(inspect.getdoc(obj) or ""))
-        for name in module.__all__
-        if callable(obj := getattr(module, name))
-    )
-
-
-def reference_page(package: str, members: tuple[Member, ...]) -> Node:
-    entries = (
-        section(attrs={"id": m.name}, children=[h2(children=code(children=f"{m.name}{m.signature}")), *m.doc])
-        for m in members
-    )
-    return layout(f"{package} reference", [h1(children=package), *entries])
-
-
-def resolve_python(anchors: Mapping[str, str]) -> Callable[[AnyElement], AnyElement]:
-    def resolve(element: AnyElement) -> AnyElement:
-        match element:
-            case Element(tag="a") if (target := dict(element.attributes).get("href", "")).startswith("py:"):
-                return element.with_attributes(attrs={"href": anchors[target.removeprefix("py:")]})
-            case _:
-                return element
-
-    return resolve
-
-
-packages = {name: describe(name) for name in ("without_html", "without_dag")}
-anchors = {f"{p}.{m.name}": f"/{p}/reference/#{m.name}" for p, members in packages.items() for m in members}
-site = Site.of([Page.of(f"/{p}/reference/", reference_page, p, ms) for p, ms in packages.items()])
-built = check_links(rewrite(build(site), resolve_python(anchors)))
+@get(t"/posts/{pid}", pid)
+async def show_post(state, post_id: int):
+    post = await state.posts.get(post_id)
+    replies = [article(cls="comment", children=comment_body(c.body)) for c in post.comments]
+    return Response.from_content(200, html_content(render(layout(post.title, [*post.body, *replies]))))
 ```
 
-A signature becomes elements directly, a docstring goes through the same `to_nodes` as a post,
-and a cross-reference is resolved by the same kind of transform as `external_links`.
-A `py:` name missing from `anchors` raises a `KeyError`,
-and `check_links` proves every `#fragment` exists in the page it points at.
-The module object is not the argument, a `Member` tuple is:
-a module hashes by identity, so it would never match the last build's.
+No static site is involved: the converter is a value library like `without-html`.
+Caching on the source text is the component-boundary caching
+the `without-html` guide recommends, keyed on what the tree is built from.
 
 ## Consumers
 
@@ -624,6 +846,9 @@ Two consumers, chosen to pull in different directions:
 - **No hooks, events, or plugin registry.**
   The author writes the build, so every step is a function the author calls;
   see [No hooks](#no-hooks-the-author-writes-the-build).
+- **No whole-site element rewrite.**
+  Each piece of HTML is made where its answer is known;
+  see [Insert where you know](#insert-where-you-know-search-only-when-searching-is-the-point).
 - **No theme system.** A theme is a layout function and a stylesheet.
 - **No configuration file.** The site is a Python program,
   so there is no configuration language to grow conditionals and loops.
@@ -637,11 +862,9 @@ Two consumers, chosen to pull in different directions:
 
 ## Open questions
 
-- **Package boundaries and names.**
-  The core (page, site, build, write) is named for its contents,
-  so something like `without-site` rather than `without-ssg`.
-  The markdown converter is likely its own package (`without-markdown`).
-  The API reference generator is a third.
+- **The core package's name.**
+  `without-site` is a working name, chosen for its contents rather than `without-ssg`.
+  The API reference generator, if it becomes a package, is a third one.
 - **Non-HTML trees.**
   A sitemap and an Atom feed are XML.
   Whether `without-html`'s custom elements stretch to them
@@ -664,11 +887,10 @@ Two consumers, chosen to pull in different directions:
   and referenced by every page,
   and a post's body is the same object in the `Site` and in the `Built`.
   If memory ever binds, `build` can stream:
-  fold per-page rewrites into each page's render,
   write each page and drop its tree,
-  and keep only what whole-site transforms need
-  (each page's path, outgoing links, and anchor ids for link checking).
-  Fingerprinting is the exception, since it rewrites references across pages.
+  and keep only what the whole-build transforms need
+  (each page's path, outgoing links, and anchor ids for link checking,
+  and its search entry).
   Keeping that option open costs one constraint now:
   `Built`'s public interface is a read-only mapping,
   never a promise that it is a dict of trees.
@@ -682,10 +904,11 @@ Two consumers, chosen to pull in different directions:
 
 Markdown to a written directory, end to end, for one small site.
 
-- [ ] `Page`, `Site`, `Site.select`, `Site.with_pages`, and `build`, with tests on the pure core
+- [ ] `without-markdown`: a converter over markdown-it-py with per-node functions,
+  escaped raw HTML by default, and front matter returned as text
+- [ ] `Page`, `File`, `Site`, `Site.select`, `Site.with_pages`, and `build`, with tests on the pure core
 - [ ] `write(built, directory)` with the URL-to-file mapping as an argument
-- [ ] A markdown-to-`Node` converter over one parser, with frontmatter into a caller's type
-- [ ] `rewrite` and link checking as `Built -> Built` transforms
+- [ ] Link checking as a `Built -> Built` transform
 - [ ] An `integration` example site: posts, with its index and tag pages as `Site -> Site` transforms it defines itself
 - [ ] Serving the build through `inventory` and `serve_asset`
 - [ ] A dev loop that rebuilds on file change
