@@ -100,6 +100,10 @@ def test_text_in_markup_is_parsed_with_entities_decoded_and_comments_dropped() -
     assert text_of(div(children=Markup("<p>a &amp; <b>b</b></p><!-- note -->"))) == "a & b"
 
 
+def test_markup_outside_any_element_is_parsed_too() -> None:
+    assert text_of([Markup("<b>a</b> &amp;"), " b"]) == "a & b"
+
+
 def test_text_in_an_object_that_renders_itself_is_parsed() -> None:
     class Badge:
         def __html__(self) -> str:
