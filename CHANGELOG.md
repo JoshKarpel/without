@@ -18,14 +18,19 @@
   `check_links` and `check_media_types` raise naming every internal link that does not
   resolve and every file a host could not give a media type.
 - **`without-html`** reads trees as well as building them: `elements_in` walks every
-  element in document order, `attribute` returns an attribute's value as it was given
-  (undoing the escaping an element stores it with), and `text_of` returns a tree's text
-  the way the DOM's `textContent` does.
+  element in document order, `attribute` returns an attribute's value as it was given,
+  and `text_of` returns a tree's text the way the DOM's `textContent` does.
 - Every package supports Python 3.15, and CI tests it alongside 3.14 on Linux, macOS,
   and Windows.
 
 ### Changed
 
+- **`without-html`**: attribute values are stored as given and escaped when rendered,
+  as text children already were, so `Element.attributes` holds `"a&b"` where it held
+  `"a&amp;b"`, and an element built from its fields renders its values escaped. Rendered
+  output is unchanged. Escaping moves from construction to rendering: on a 1,000-row
+  table, construction is about a fifth faster and rendering a fifth to a third slower, so
+  a cached subtree rendered many times pays its escaping on each render.
 - **`without-streams`**: `tee` requires `buffer`, which defaulted to `1`. A buffer
   shallower than the bursts a source delivers between yields to the event loop caps
   the `tee`'s throughput by how often the program yields, so a program logging a

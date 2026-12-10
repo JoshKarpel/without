@@ -37,7 +37,7 @@ ELEMENT_BODY = """\
             opening, closing = tag_markup(item.tag)
             EMIT(opening)
             for name, value in item.attributes:
-                EMIT(f" {name}" if value is None else f' {name}="{value}"')
+                EMIT(f" {name}" if value is None else f' {name}="{escape_attribute(value)}"')
             EMIT(">")
             children = item.children
             if not children:
@@ -53,7 +53,7 @@ ELEMENT_BODY = """\
 VOID_BODY = """\
             EMIT(tag_markup(item.tag)[0])
             for name, value in item.attributes:
-                EMIT(f" {name}" if value is None else f' {name}="{value}"')
+                EMIT(f" {name}" if value is None else f' {name}="{escape_attribute(value)}"')
             EMIT(">")
 """
 

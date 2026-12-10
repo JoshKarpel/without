@@ -42,8 +42,7 @@ DOCTYPE = Markup("<!doctype html>")
 # MarkupSafe's C `_escape_inner` is the fastest scan available, but `escape` wraps it in a
 # Python call and a `Markup` construction, and those dominate: 245 ns against roughly 106
 # for the guarded form below on a short clean string. Nothing here needs the `Markup` back,
-# since escaped text goes straight into the output list and escaped attribute values are
-# stored as plain strings on an already-parsed element.
+# since escaped text and attribute values both go straight into the output list.
 #
 # Guarded rather than a single pass, which is also measured. `str.translate` and a regex
 # `sub` each look like the better shape (one scan instead of five) and each lose badly,

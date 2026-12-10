@@ -57,8 +57,8 @@ def test_empty_classes_remove_the_attribute() -> None:
 
 
 def test_an_added_attribute_value_is_escaped() -> None:
-    # The whole reason this exists rather than `dataclasses.replace`: a value that reaches
-    # the attribute list unescaped opens an attribute of the supplier's choosing.
+    # A value that reached the markup unescaped would open an attribute of the supplier's
+    # choosing; escaping at render is what makes the added value as safe as a built one.
     markup = render(div().with_attributes(attrs={"title": '" onmouseover="steal()'}))
     assert markup == '<div title="&#34; onmouseover=&#34;steal()"></div>'
 
@@ -132,7 +132,7 @@ def test_a_raw_text_element_takes_markup() -> None:
 
 def test_a_nonce_is_added_to_every_script_in_a_walk() -> None:
     # The transform the guide names as what having a tree is for, written out: it is one
-    # expression per element, and the escaping is the constructors' and not the caller's.
+    # expression per element, and the escaping is the renderer's and not the caller's.
     def with_nonce(node: Element) -> Element:
         nonce = 'x" onload="alert(1)'
         tagged = node.with_attributes(attrs={"nonce": nonce}) if node.tag == "script" else node

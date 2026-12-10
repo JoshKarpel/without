@@ -1088,11 +1088,10 @@ and `develop` does not have to change.
 - **Reading a tree is `without-html`'s job.**
   The search index and link check need
   `elements_in(node)`, `attribute(element, name)`, and `text_of(node)`,
-  and only `without-html` knows the stored form they have to read:
-  attribute values are escaped when an element is built,
-  while text children are kept raw and escaped when rendered.
-  `dict(element.attributes)["href"]` therefore returns `&amp;` where the link has `&`,
-  so an unescaping `attribute` has to live beside the code that escaped it.
+  and only `without-html` knows what a tree holds:
+  how a `Markup` child reads as text, and how attribute names match.
+  Attribute values are stored as given and escaped when rendered, as text children are,
+  so `attribute` is a lookup rather than an inverse of the escaping.
   Reading is not the transforming the without-html guide leaves to the layers above.
   The walk is `elements_in` rather than `elements`,
   because `without_html.elements` is the module the constructors are generated into,

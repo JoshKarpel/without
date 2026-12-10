@@ -3,10 +3,9 @@ Reading a built tree: its elements, an element's attribute values, and its text.
 
 The counterpart to `nodes`, for code above this layer that inspects a tree rather than
 building one (a link checker, a search index, a test). It lives here, and not with
-those callers, because only this package knows the stored form it has to undo:
-attribute values are escaped when an element is built, while text children are kept
-raw and escaped when rendered. Reading is not transforming; a function that rebuilds a
-tree belongs to the layer that knows why.
+those callers, because what a tree holds is this package's to define: how a `Markup`
+child reads as text, and how an attribute's name is matched. Reading is not
+transforming; a function that rebuilds a tree belongs to the layer that knows why.
 """
 
 from __future__ import annotations
@@ -53,37 +52,16 @@ def attribute(element: AnyElement, name: str) -> str | None:
     """
     The value of the attribute `name` on `element`, as it was given, or `None` if absent.
 
-    An element stores its attribute values escaped, so reading the field directly gives
-    `&amp;` where the link has `&`; this undoes that. A bare attribute (`disabled`) reads
-    as `""`, the way the DOM's `getAttribute` reports one, and the classes `cls` set read
-    under `"class"`. Names match case-insensitively, as an HTML parser matches them, and
-    the first of two spellings wins, as it does in a browser.
+    A bare attribute (`disabled`) reads as `""`, the way the DOM's `getAttribute`
+    reports one, a number reads as its text, and the classes `cls` set read under
+    `"class"`. Names match case-insensitively, as an HTML parser matches them, and the
+    first of two spellings wins, as it does in a browser.
     """
     wanted = name.lower()
     for given, value in element.attributes:
         if given.lower() == wanted:
-            return "" if value is None else unescaped_attribute(value)
+            return "" if value is None else value
     return None
-
-
-def unescaped_attribute(value: str) -> str:
-    """
-    Undo `escape_attribute`, exactly.
-
-    `&amp;` is replaced last, so an escaped entity such as `&amp;lt;` comes back as the
-    `&lt;` that was written rather than as `<`. A stored value is only ever produced by
-    `escape_attribute`, so every `&` in one begins an entity it wrote, and this is its
-    inverse rather than a general HTML entity decoder.
-    """
-    if "&" not in value:
-        return value
-    return (
-        value.replace("&#39;", "'")
-        .replace("&#34;", '"')
-        .replace("&gt;", ">")
-        .replace("&lt;", "<")
-        .replace("&amp;", "&")
-    )
 
 
 def text_of(node: Node) -> str:

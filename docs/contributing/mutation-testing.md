@@ -203,7 +203,7 @@ Two more optimizations fall in the same class:
 - **`attributes_of` skipping a redundant `str()`.** Under the `type(None)` mutant,
   `value if type(value) is str else str(value)` becomes `str(value)` for everything.
   CPython's `str(x)` returns `x` itself for an exact `str` (verified empirically), and every
-  other value reaching that line already took the `str(value)` arm, so the escaped result is
+  other value reaching that line already took the `str(value)` arm, so the stored value is
   identical.
 
 ### Codec-name case swaps

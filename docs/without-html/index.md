@@ -143,9 +143,13 @@ anything carrying `__html__` renders verbatim in a child position whether or not
 string operations, so `Markup("<b>") + untrusted` escapes the right-hand side and stays
 safe, which is the part a local `str` subclass would get quietly wrong.
 
-Escaping happens when the element is built rather than when it is rendered, so an
-element is a value that has already been proven safe to emit, and one built once and
-rendered many times pays for it once.
+Escaping happens when a tree is rendered, for attribute values as for text: an element
+holds what its author wrote, so reading `href` back gives the `&` the link has rather
+than `&amp;`, and an element built any way at all renders safely. What that costs is
+paid per render rather than per build. On a 1,000-row table with four attribute values
+a row, construction got about a fifth faster and rendering a fifth to a third slower,
+which leaves a tree built and rendered once where it was, and charges a cached subtree
+rendered many times its escaping each time.
 
 *Names* are checked rather than escaped: attribute names once per distinct name per
 process, and tag names wherever a tag enters, so `element`, `element_type`, and
@@ -226,11 +230,10 @@ el.with_children([*el.children, footer])  # append, by naming what was there
 ```
 
 These exist rather than `dataclasses.replace` because the fields are the *already-parsed*
-form. `attributes` holds values that have been escaped and children have been flattened,
-so writing either directly is writing the output of a parse that never ran: a nonce
-assembled at the call site would reach the markup unescaped, and `replace` would put an
-escaped string inside a `<script>`, where nothing is escaped and the entities are the
-program.
+form. `attributes` holds names that have been checked and children have been flattened,
+so writing either directly skips the parse: an attribute name assembled at the call site
+would reach the markup unchecked, and `replace` would put a plain string inside a
+`<script>`, where the renderer escapes it and the entities become the program.
 
 Replacing an attribute puts the new value where the old one stood rather than appending
 it. HTML's own rule for a duplicated attribute is that the first occurrence wins, so
@@ -253,11 +256,10 @@ hrefs = [attribute(e, "href") for e in found if e.tag == "a"]  # "/search?q=a&b"
 headings = [text_of(e) for e in found if e.tag in ("h2", "h3")]  # "The render function"
 ```
 
-They live here rather than with the code that calls them because only this package knows
-the stored form they undo. An attribute value is escaped when the element is built, so
-reading the field gives `&amp;` where the link has `&`; `attribute` returns the value as it
-was given, a bare attribute as `""` the way the DOM's `getAttribute` does, and the classes
-under `"class"`. `text_of` concatenates the text in document order, the way the DOM's
+They live here rather than with the code that calls them because what a tree holds is
+this package's to define. `attribute` returns the value as it was given, a bare attribute
+as `""` the way the DOM's `getAttribute` does, and the classes under `"class"`, matching
+the name case-insensitively as a parser does. `text_of` concatenates the text in document order, the way the DOM's
 `textContent` does: a string child is its own text, and `Markup` is parsed for the text a
 browser would show.
 
