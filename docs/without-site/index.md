@@ -162,7 +162,7 @@ in a repository's working tree.
 
 Whatever `directory` held before is deleted, so point it at a build's output and nothing
 else. It refuses a directory that holds the working directory, the likeliest way to point
-it somewhere else by mistake. That guard is against a typo, not against a script set on
+it somewhere else by mistake, and a path that is a file rather than a directory. That guard is against a typo, not against a script set on
 deleting something; nothing else checks what the directory held.
 
 ## What this deliberately does not do

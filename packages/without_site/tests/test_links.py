@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pickle
+
 import pytest
 from markupsafe import Markup
 from without_html import Node
@@ -128,3 +130,11 @@ def test_the_error_names_every_broken_link_in_its_message() -> None:
     assert str(error.value) == (
         "internal links that do not resolve:\n/: href='/x/' (no such path)\n/: src='/y.png' (no such path)"
     )
+
+
+def test_the_error_survives_a_pickle_round_trip_with_its_links() -> None:
+    error = BrokenLinksError((BrokenLink("/", "href", "/x/", "no such path"),))
+
+    restored = pickle.loads(pickle.dumps(error))
+
+    assert (restored.links, str(restored)) == (error.links, str(error))

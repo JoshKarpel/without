@@ -40,9 +40,11 @@ def segments_of(path: str) -> tuple[str, ...]:
         raise ValueError(f"a site path starts with '/': {path!r}")
     if "\\" in path or "\0" in path:
         raise ValueError(f"a site path holds no backslash or NUL: {path!r}")
-    inner = path[1:-1] if path.endswith("/") else path[1:]
-    if not inner:
+    if path == "/":
         return ()
+    # Only `/` itself has no segments: `//` strips to an empty one, which is refused below
+    # rather than read as a second spelling of `/`.
+    inner = path[1:-1] if path.endswith("/") else path[1:]
     segments = tuple(inner.split("/"))
     for segment in segments:
         if segment in ("", ".", ".."):

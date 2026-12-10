@@ -451,8 +451,8 @@ re-raise a reader exception from `drain()`, and nothing on a pipe ever sets one.
 
 `without-markdown`'s `split_attributes` stringifies an attribute value that `without-html` does not
 take (markdown-it allows a `float`), and `without-html` stringifies anything that is not a string
-or a boolean when it renders, so the `or True` mutant that passes the `float` through writes the
-same bytes:
+or a boolean when it builds an element, so the `or True` mutant that passes the `float` through
+writes the same bytes:
 
 ```python
 name: value if isinstance(value, str | int) else str(value)  # mutant: `or True`, value kept as-is

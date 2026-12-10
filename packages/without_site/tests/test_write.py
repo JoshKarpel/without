@@ -138,3 +138,13 @@ def test_a_layout_naming_a_file_outside_the_directory_is_refused(tmp_path: Path,
         write({"/": b""}, tmp_path / "public", file_for=lambda path: PurePosixPath(file))
 
     assert sorted(entry.name for entry in tmp_path.iterdir()) == []
+
+
+def test_a_target_that_is_a_file_is_refused_before_anything_is_written(tmp_path: Path) -> None:
+    (tmp_path / "public").write_bytes(b"not a site")
+
+    with pytest.raises(ValueError, match="which is not a directory"):
+        write({"/": b"home"}, tmp_path / "public")
+
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["public"]
+    assert (tmp_path / "public").read_bytes() == b"not a site"

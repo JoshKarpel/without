@@ -147,9 +147,9 @@ Escaping happens when a tree is rendered, for attribute values as for text: an e
 holds what its author wrote, so reading `href` back gives the `&` the link has rather
 than `&amp;`, and an element built any way at all renders safely. What that costs is
 paid per render rather than per build. On a 1,000-row table with four attribute values
-a row, construction got about a fifth faster and rendering a fifth to a third slower,
-which leaves a tree built and rendered once where it was, and charges a cached subtree
-rendered many times its escaping each time.
+a row, escaping at render rather than at construction makes construction about a fifth
+faster and rendering a fifth to a third slower, which leaves a tree built and rendered
+once about even, and charges a cached subtree rendered many times its escaping each time.
 
 *Names* are checked rather than escaped: attribute names once per distinct name per
 process, and tag names wherever a tag enters, so `element`, `element_type`, and

@@ -38,7 +38,7 @@ def test_html_suffix_names_each_page_as_a_file(path: str, file: str) -> None:
 @pytest.mark.security("a site path cannot name a file outside the directory it is written to")
 @pytest.mark.parametrize(
     "path",
-    ["posts/", "", "/../etc/passwd", "/posts/../../x", "/./a", "/a//b", "/a\\..\\b", "/a\0b"],
+    ["posts/", "", "//", "/../etc/passwd", "/posts/../../x", "/./a", "/a//b", "/a\\..\\b", "/a\0b"],
 )
 @pytest.mark.parametrize("file_for", [directory_index, html_suffix])
 def test_a_path_that_could_escape_or_alias_is_refused(path: str, file_for: FileFor) -> None:

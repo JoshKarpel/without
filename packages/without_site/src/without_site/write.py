@@ -48,6 +48,8 @@ def write(files: Mapping[str, bytes], directory: Path, *, file_for: FileFor = di
     target = directory.resolve()
     if Path.cwd().resolve().is_relative_to(target):
         raise ValueError(f"refusing to replace {target}, which holds the working directory")
+    if target.exists() and not target.is_dir():
+        raise ValueError(f"refusing to replace {target}, which is not a directory")
     with TemporaryDirectory(prefix="without-site-") as scratch:
         # A directory of its own inside the temporary one, because `TemporaryDirectory`
         # is readable by its owner alone: moved into place, it would leave the site

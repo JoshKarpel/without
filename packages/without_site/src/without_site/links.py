@@ -70,6 +70,15 @@ class BrokenLinksError(ValueError):
         lines = (f"{link.page}: {link.attribute}={link.url!r} ({link.reason})" for link in links)
         super().__init__("internal links that do not resolve:\n" + "\n".join(lines))
 
+    def __reduce__(self) -> tuple[type[BrokenLinksError], tuple[tuple[BrokenLink, ...]]]:
+        """
+        Rebuild from `links` rather than from the message.
+
+        An exception is pickled as its class called on `args`, which here is the message,
+        so without this one raised in a worker process cannot cross back to its parent.
+        """
+        return (BrokenLinksError, (self.links,))
+
 
 def check_links(pages: Mapping[str, Node], known: Iterable[str]) -> None:
     """
