@@ -30,6 +30,55 @@ a blog post's body, a guide, or a docstring inside an API reference page.
 A docs generator reads Python and emits trees directly,
 and never writes markdown only so that something else can parse it back.
 
+## No hooks: the author writes the build
+
+The second inversion matters as much as the first.
+mkdocs owns the build's main loop and lets code in only at the points it chose,
+as hooks and plugin events (`on_files`, `on_page_markdown`, `on_post_build`, and the rest).
+This repository's `docs/hooks.py` adds its generated pages by implementing `on_files`,
+because that is the event that happens to run at the right moment.
+An index page, a tag page, or a feed is then a plugin,
+written against the framework's event order and switched on in its YAML.
+
+Here the site's author writes the main loop, so there is nothing to hook into.
+The author's own code declares the site,
+every step after that is a function the author calls,
+and steps run in the order of the lines:
+
+```python
+site = posts(Path("content"))
+site = site.with_pages(copy_tree(Path("static"), "/"))
+site = with_tag_pages(site)
+site = with_index(site, per_page=10)
+site = with_feed(site, limit=20)
+
+built = build(site)
+built = rewrite(built, mermaid)
+built = rewrite(built, external_links)
+built = fingerprint(built, "/style.css")
+built = with_sitemap(built, base="https://example.com")
+built = check_links(built)
+
+write(built, Path("public"), file_for=directory_index)
+```
+
+An index generator is not a plugin.
+It is a function from a site to a site with more pages in it,
+called on the partially built site like any other transform.
+A function the library ships (`check_links`, `with_sitemap`)
+has exactly the standing of one the author writes (`with_tag_pages`):
+neither registers anything,
+and either can be dropped, reordered, or replaced by editing one line.
+That is the test for anything proposed for the library:
+it is a function the author calls, never a point the library calls out of.
+
+This is the [simple-not-easy](../PHILOSOPHY.md#the-tools-we-build-it-with) point
+about who holds the continuation.
+A build is at the rim: the code after `build(...)` is the author's,
+so the honest shape is a script.
+Turning it into events, so that every step looks like a plugin,
+makes the library look uniform and takes the control flow away from the author.
+
 ## The shape
 
 ```mermaid
@@ -38,8 +87,9 @@ flowchart TD
     py[Python modules] --> fn
     data[data files] --> fn
     fn["page functions: args -> Node"] --> site["Site: path -> Page"]
+    site -->|"Site -> Site: indexes, tag pages, feed"| site
     site -->|build| built["Built: path -> rendered tree or bytes"]
-    built -->|"transforms: link check, fingerprinting, sitemap, feed"| built
+    built -->|"Built -> Built: rewrites, link check, fingerprinting, sitemap"| built
     built --> write["write(built, dir)"]
     built --> serve["serve: inventory + serve_asset"]
     site -->|dev loop| serve
@@ -105,18 +155,31 @@ A `Site` maps URL paths to `Page`s and is pure declaration.
 `build(site)` calls every page and produces a `Built` value:
 URL paths mapped to a rendered tree, or to bytes for non-HTML resources
 (stylesheets, images, a feed).
-Transforms that need the trees run on `Built`, as `Built -> Built` functions
-composed by ordinary calls, with no hook registry:
+Transforms run at both stages, as ordinary functions,
+and which stage one belongs to depends on what it reads.
 
+**`Site -> Site` transforms** read declarations and add pages.
+An index, tag pages, pagination, a feed, and redirects all depend
+on other pages' *arguments* (the posts) rather than on their output,
+so they run before anything renders,
+and the pages they add are cached by their arguments like any other.
+A transform finds its inputs with `site.select(post_page)`,
+which returns the pages rendered by that function, typed as `Page[Post]`,
+so the query is checked by the type checker
+rather than being a string match on a frontmatter field.
+
+**`Built -> Built` transforms** read rendered trees:
+
+- **Rewriting** applies a function from element to element to every element
+  of every page: mermaid blocks, external-link attributes, resolving cross-references.
 - **Link checking** walks every `a[href]`, `img[src]`, and `link[href]`
   and fails the build when an internal target is not a key.
   Walking the tree instead of re-parsing rendered HTML is the
   optionality `without-html` charges its build cost for.
 - **Fingerprinting** renames an asset to a content-hashed name
   and rewrites every reference to it with `with_attributes`.
-- **Derived resources** (`sitemap.xml`, an Atom feed, a `404.html`)
-  are pure functions of the site,
-  so they are recovered from it instead of being maintained beside it.
+- **A sitemap** lists every output, so it is recovered from the build
+  instead of being maintained beside it.
 
 ### Shells
 
@@ -290,48 +353,73 @@ so a `Post` holding a body is hashable and can be a page's argument.
 A path is an ordinary function of the post,
 so every page that links to a post computes the same URL the post is written at.
 
-### Indexes, tags, and pagination are ordinary Python
+### Indexes, tags, and pagination are transforms on the site
 
 ```python
 from itertools import batched
 
 
-def blog(content: Path) -> Site:
-    posts = tuple(sorted(map(load_post, content.glob("posts/*.md")), key=lambda p: p.published, reverse=True))
-    tags = {tag: tuple(p for p in posts if tag in p.tags) for tag in sorted({t for p in posts for t in p.tags})}
-    chunks = tuple(batched(posts, 10))
-    return Site.of(
+def posts(content: Path) -> Site:
+    return Site.of(Page.of(post_path(p), post_page, p) for p in map(load_post, content.glob("posts/*.md")))
+
+
+def newest_first(site: Site) -> tuple[Post, ...]:
+    found = (page.args[0] for page in site.select(post_page))  # Page[Post], so this is a Post
+    return tuple(sorted(found, key=lambda p: p.published, reverse=True))
+
+
+def with_tag_pages(site: Site) -> Site:
+    all_posts = newest_first(site)
+    tags = {tag: tuple(p for p in all_posts if tag in p.tags) for tag in sorted({t for p in all_posts for t in p.tags})}
+    return site.with_pages(
         [
-            *(Page.of(post_path(p), post_page, p) for p in posts),
             *(Page.of(f"/tags/{tag}/", tag_page, tag, tagged) for tag, tagged in tags.items()),
             Page.of("/tags/", tag_index, tuple(tags)),
-            *(Page.of(index_path(n), index_page, chunk, n, len(chunks)) for n, chunk in enumerate(chunks)),
         ]
     )
+
+
+def with_index(site: Site, per_page: int) -> Site:
+    chunks = tuple(batched(newest_first(site), per_page))
+    return site.with_pages(Page.of(index_path(n), index_page, chunk, n, len(chunks)) for n, chunk in enumerate(chunks))
 ```
 
-`Site.of` raises on two pages with the same path.
+`Site.of` and `with_pages` raise on two pages with the same path,
+so a transform cannot silently replace a page another one added.
+Each transform reads posts out of the site it was handed,
+which is why the order is the author's to choose:
+`with_index` run before `with_tag_pages` would see the same posts,
+and one run after a transform that adds drafts would see those too.
 The arguments double as the dependency record:
 editing one post changes its own page, its tag pages, and the index page it is on,
 and leaves every other post's page equal to the last build's.
+
+A library could ship a generic `paginate(site, select=post_page, per_page=10, ...)`,
+and it would be the same kind of function as `with_index`,
+not an extension point.
+Whether one earns its place waits for a second site that wants it.
 
 ### Static files and a feed
 
 ```python
 from without_site import File, copy_tree
 
-pages = [
-    *copy_tree(Path("static"), "/"),  # one File per file, carrying its bytes
-    File.of("/feed.xml", "application/atom+xml", atom_feed, posts[:20]),
-]
+
+def with_feed(site: Site, limit: int) -> Site:
+    return site.with_pages([File.of("/feed.xml", "application/atom+xml", atom_feed, newest_first(site)[:limit])])
+
+
+site = site.with_pages(copy_tree(Path("static"), "/"))  # one File per file, carrying its bytes
+site = with_feed(site, limit=20)
 ```
 
 `copy_tree` reads each file's bytes when the site is declared
 and makes them the `File`'s argument,
 because an argument that is only a `Path` would let the file change
 without the page's cache key changing.
-The feed is a function of the posts, so it is an ordinary `File`;
-a resource that depends on every *output* (a sitemap) is a transform instead, below.
+The feed depends on the posts, not on any rendered page,
+so it is a `Site -> Site` transform;
+a sitemap lists every *output*, so it is a `Built -> Built` transform, below.
 
 ### Changing every page: transforms over the built trees
 
@@ -359,16 +447,16 @@ def external_links(element: AnyElement) -> AnyElement:
             return element
 
 
-built = build(blog(Path("content")))
-built = rewrite(built, mermaid)  # every element of every page, bottom-up
-built = rewrite(built, external_links)
-built = fingerprint(built, "/style.css")  # -> /style.3f9a1c.css, every href and src rewritten
-built = with_sitemap(built, base="https://example.com")
-built = check_links(built)  # raises naming every internal href, src, or #fragment that does not resolve
+def finish(built: Built) -> Built:
+    built = rewrite(built, mermaid)  # every element of every page, bottom-up
+    built = rewrite(built, external_links)
+    built = fingerprint(built, "/style.css")  # -> /style.3f9a1c.css, every href and src rewritten
+    built = with_sitemap(built, base="https://example.com")
+    return check_links(built)  # raises naming every internal href, src, or #fragment that does not resolve
 ```
 
-This is the plugin system: a function from element to element,
-applied by `rewrite`, in an order the author chose.
+Where a framework would offer a `page_content` event,
+this offers a function from element to element and a call to `rewrite`.
 A mermaid block becomes `<pre class="mermaid">` after markdown conversion,
 so the converter has no fence hook and knows nothing about mermaid.
 
@@ -389,20 +477,24 @@ import asyncio
 from without_site.dev import develop
 
 
-def load() -> Site:
-    return blog(Path("content"))
+def declare() -> Site:
+    site = posts(Path("content")).with_pages(copy_tree(Path("static"), "/"))
+    return with_feed(with_index(with_tag_pages(site), per_page=10), limit=20)
 
 
-asyncio.run(develop(load, transform=finish, watch=[Path("content"), Path("static")], port=8123))
+asyncio.run(develop(declare, finish, watch=[Path("content"), Path("static")], port=8123))
 ```
 
-`develop` calls `load` again when a watched file changes,
+`develop` calls `declare` again when a watched file changes,
 builds with `previous=` the last build so unchanged pages are not re-rendered,
-writes the result, serves it through `inventory` and `serve_asset`,
+passes the result through `finish`,
+writes it, serves it through `inventory` and `serve_asset`,
 and pushes a reload over SSE.
 A change to a `.py` file restarts the process,
 since a function's code is not part of a page's cache key.
-`finish` is the author's `Built -> Built` pipeline from the section above.
+The dev server takes the author's two pipeline halves as arguments
+rather than offering events to attach them to,
+so it runs the same steps in the same order as the production build.
 
 ### An API reference from Python
 
@@ -477,7 +569,10 @@ Two consumers, chosen to pull in different directions:
 ## What this deliberately does not do
 
 - **No template language.** Pages are Python functions returning trees.
-- **No theme system or plugin registry.** A transform is a function you call.
+- **No hooks, events, or plugin registry.**
+  The author writes the build, so every step is a function the author calls;
+  see [No hooks](#no-hooks-the-author-writes-the-build).
+- **No theme system.** A theme is a layout function and a stylesheet.
 - **No configuration file.** The site is a Python program,
   so there is no configuration language to grow conditionals and loops.
 - **No mandated directory layout.** A loader that walks a content directory is
@@ -517,10 +612,10 @@ Two consumers, chosen to pull in different directions:
 
 Markdown to a written directory, end to end, for one small site.
 
-- [ ] `Page`, `Site`, and `build`, with tests on the pure core
+- [ ] `Page`, `Site`, `Site.select`, `Site.with_pages`, and `build`, with tests on the pure core
 - [ ] `write(built, directory)` with the URL-to-file mapping as an argument
 - [ ] A markdown-to-`Node` converter over one parser, with frontmatter into a caller's type
-- [ ] Link checking as a `Built -> Built` transform
-- [ ] An `integration` example site: posts, an index, and tag pages
+- [ ] `rewrite` and link checking as `Built -> Built` transforms
+- [ ] An `integration` example site: posts, with its index and tag pages as `Site -> Site` transforms it defines itself
 - [ ] Serving the build through `inventory` and `serve_asset`
 - [ ] A dev loop that rebuilds on file change
