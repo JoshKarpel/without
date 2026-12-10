@@ -57,7 +57,13 @@ class Page[*Args]:
     path: str
     render: Callable[[*Args], Node]
     args: tuple[*Args]
+
+    @classmethod
+    def of(cls, path: str, render: Callable[[*Args], Node], *args: *Args) -> Page[*Args]: ...
 ```
+
+A `File` is the same shape for anything that is not HTML:
+a path, a media type, and a function returning `bytes`.
 
 Holding the function and its arguments apart, rather than the finished tree,
 is what makes the page a recipe instead of a result, and buys three things:
@@ -70,6 +76,8 @@ is what makes the page a recipe instead of a result, and buys three things:
   A `Page` is that boundary made explicit,
   so an incremental build can compare a page's `(render, args)` with the last build's
   and skip it when they match.
+  The last build is itself a value, so this needs no cache object:
+  `build(site, previous=built)` reuses every output whose page is unchanged.
   A frozen dataclass compares and hashes by content,
   which `functools.partial` does not (it compares by identity),
   so a dedicated value is needed rather than a partial.
@@ -127,10 +135,10 @@ composed by ordinary calls, with no hook registry:
   teaching it to hold bytes in memory waits until writing to disk shows up as a cost.
 - **The dev loop** is where the stream vocabulary earns its place:
   file changes are events, and the current site is a behavior a server samples.
-  `without-configmap`'s `watch_config` with `sample` is close to this shape.
-  It is built around the ConfigMap `..data` symlink swap,
-  and whether it watches a tree recursively is unchecked,
-  so the shared piece may be a directory-watch stream that both packages use.
+  The watcher is a `Stream` of change events over a set of directory trees,
+  written for this package:
+  `without-configmap`'s `watch_config` is shaped around one mount's
+  `..data` symlink swap, which is too narrow for a tree of content.
   Live reload is an SSE stream (`event_stream`) announcing that the site moved on.
 
 ## Sources are leaf converters
@@ -142,11 +150,16 @@ not into `Markup`.
 `Markup` is easier to produce, but it is opaque,
 and every transform above (link checking, heading anchors,
 table-of-contents extraction) needs the structure.
-The parser is an argument, because the alternatives are real
+The alternatives are real
 ([markdown-it-py](https://github.com/executablebooks/markdown-it-py),
 [mistune](https://github.com/lepture/mistune),
 [Python-Markdown](https://github.com/Python-Markdown/markdown))
-and trade CommonMark conformance against extensions and speed.
+and trade CommonMark conformance against extensions and speed,
+but a converter is written against one parser's token stream,
+so the parser is not freely swappable behind one function.
+The first converter reads markdown-it-py's tokens,
+and the configured parser (which extensions are enabled) is its argument;
+another parser would be another converter producing the same trees.
 A tokens-to-nodes renderer is useful outside a static site too
 (rendering user content in a `without-web` app),
 which argues for it being its own package.
@@ -160,13 +173,291 @@ TOML through `tomllib` adds no dependency; YAML is a caller's choice.
 An API reference generator reads modules and emits trees directly:
 a signature becomes elements, not a markdown code fence,
 and a docstring goes through the markdown converter as a leaf.
-Cross-references in a docstring (``[`Node`][without_html.Node]``)
-resolve through a function the generator passes into the converter,
-mapping a dotted name to a URL path in the site,
+A cross-reference in a docstring is an ordinary markdown link with a `py:` target
+(``[`Node`](py:without_html.Node)``),
+so the converter needs no hook for it:
+a tree transform rewrites each `py:` link to the page and anchor that documents the name,
 and the link check then proves every one of them resolves.
+The same transform covers the guides,
+since they come out of the same converter.
+No docstring in the repository uses mkdocstrings' `[text][dotted.name]` form yet,
+so choosing a different syntax migrates nothing.
 Whether to import modules and use `inspect`,
 or read them statically with [griffe](https://github.com/mkdocstrings/griffe)
 (which mkdocstrings uses), is open.
+
+## What a user writes
+
+Sketches of the code a site's author writes for common effects.
+`without_html` names are real;
+everything from `without_site` and `without_markdown` is a proposal,
+and the point is the shape of the user's code, not the exact names.
+
+### One page
+
+```python
+from pathlib import Path
+
+from without_html import DOCTYPE, Node, body, h1, head, html, title
+from without_site import Page, Site, build, write
+
+
+def home() -> Node:
+    return [DOCTYPE, html(children=[head(children=title(children="Hello")), body(children=h1(children="Hello"))])]
+
+
+write(build(Site.of([Page.of("/", home)])), Path("public"))
+```
+
+`DOCTYPE` is in the page function rather than added by the writer,
+so the bytes on disk are exactly what the function said.
+
+### A layout is a function
+
+```python
+def layout(page_title: str, content: Node) -> Node:
+    return [
+        DOCTYPE,
+        html(
+            attrs={"lang": "en"},
+            children=[
+                head(
+                    children=[
+                        meta(attrs={"charset": "utf-8"}),
+                        title(children=page_title),
+                        link(attrs={"rel": "stylesheet", "href": "/style.css"}),
+                    ]
+                ),
+                body(
+                    children=[
+                        nav(
+                            children=[
+                                a(attrs={"href": "/"}, children="Home"),
+                                a(attrs={"href": "/tags/"}, children="Tags"),
+                            ]
+                        ),
+                        main(children=content),
+                    ]
+                ),
+            ],
+        ),
+    ]
+```
+
+There is no `{% extends %}` or `{% block %}`:
+a section with its own sidebar is another function that calls `layout`.
+
+### Posts from markdown with frontmatter
+
+```python
+import tomllib
+from dataclasses import dataclass
+from datetime import date
+
+from markdown_it import MarkdownIt
+from without_html import Child
+from without_markdown import from_markdown_it, split_frontmatter
+
+to_nodes = from_markdown_it(MarkdownIt("commonmark").enable("table"))  # str -> tuple[Child, ...]
+
+
+@dataclass(frozen=True)
+class Post:
+    slug: str
+    title: str
+    published: date
+    tags: tuple[str, ...]
+    body: tuple[Child, ...]
+
+
+def load_post(path: Path) -> Post:
+    front, text = split_frontmatter(path.read_text())
+    meta = tomllib.loads(front)  # a missing key raises; use pydantic or msgspec for real parsing
+    return Post(path.stem, meta["title"], meta["published"], tuple(meta["tags"]), to_nodes(text))
+
+
+def post_path(post: Post) -> str:
+    return f"/posts/{post.slug}/"
+
+
+def post_page(post: Post) -> Node:
+    published = time(attrs={"datetime": post.published.isoformat()}, children=post.published.strftime("%B %d, %Y"))
+    return layout(post.title, article(children=[h1(children=post.title), published, *post.body]))
+```
+
+The converter returns a tuple rather than a list,
+so a `Post` holding a body is hashable and can be a page's argument.
+A path is an ordinary function of the post,
+so every page that links to a post computes the same URL the post is written at.
+
+### Indexes, tags, and pagination are ordinary Python
+
+```python
+from itertools import batched
+
+
+def blog(content: Path) -> Site:
+    posts = tuple(sorted(map(load_post, content.glob("posts/*.md")), key=lambda p: p.published, reverse=True))
+    tags = {tag: tuple(p for p in posts if tag in p.tags) for tag in sorted({t for p in posts for t in p.tags})}
+    chunks = tuple(batched(posts, 10))
+    return Site.of(
+        [
+            *(Page.of(post_path(p), post_page, p) for p in posts),
+            *(Page.of(f"/tags/{tag}/", tag_page, tag, tagged) for tag, tagged in tags.items()),
+            Page.of("/tags/", tag_index, tuple(tags)),
+            *(Page.of(index_path(n), index_page, chunk, n, len(chunks)) for n, chunk in enumerate(chunks)),
+        ]
+    )
+```
+
+`Site.of` raises on two pages with the same path.
+The arguments double as the dependency record:
+editing one post changes its own page, its tag pages, and the index page it is on,
+and leaves every other post's page equal to the last build's.
+
+### Static files and a feed
+
+```python
+from without_site import File, copy_tree
+
+pages = [
+    *copy_tree(Path("static"), "/"),  # one File per file, carrying its bytes
+    File.of("/feed.xml", "application/atom+xml", atom_feed, posts[:20]),
+]
+```
+
+`copy_tree` reads each file's bytes when the site is declared
+and makes them the `File`'s argument,
+because an argument that is only a `Path` would let the file change
+without the page's cache key changing.
+The feed is a function of the posts, so it is an ordinary `File`;
+a resource that depends on every *output* (a sitemap) is a transform instead, below.
+
+### Changing every page: transforms over the built trees
+
+```python
+from without_html import AnyElement, Element, pre
+from without_site import check_links, fingerprint, rewrite, with_sitemap
+
+
+def mermaid(element: AnyElement) -> AnyElement:
+    match element:
+        case Element(tag="pre", children=(Element(tag="code", attributes=attrs, children=source),)) if (
+            "class",
+            "language-mermaid",
+        ) in attrs:
+            return pre(cls="mermaid", children=source)
+        case _:
+            return element
+
+
+def external_links(element: AnyElement) -> AnyElement:
+    match element:
+        case Element(tag="a") if dict(element.attributes).get("href", "").startswith(("http://", "https://")):
+            return element.with_attributes(attrs={"rel": "noopener"})
+        case _:
+            return element
+
+
+built = build(blog(Path("content")))
+built = rewrite(built, mermaid)  # every element of every page, bottom-up
+built = rewrite(built, external_links)
+built = fingerprint(built, "/style.css")  # -> /style.3f9a1c.css, every href and src rewritten
+built = with_sitemap(built, base="https://example.com")
+built = check_links(built)  # raises naming every internal href, src, or #fragment that does not resolve
+```
+
+This is the plugin system: a function from element to element,
+applied by `rewrite`, in an order the author chose.
+A mermaid block becomes `<pre class="mermaid">` after markdown conversion,
+so the converter has no fence hook and knows nothing about mermaid.
+
+### Choosing how URLs become files
+
+```python
+from without_site import directory_index, html_suffix
+
+write(built, Path("public"), file_for=directory_index)  # /posts/a/ -> posts/a/index.html
+write(built, Path("public"), file_for=html_suffix)  # /posts/a/ -> posts/a.html
+```
+
+### A dev server
+
+```python
+import asyncio
+
+from without_site.dev import develop
+
+
+def load() -> Site:
+    return blog(Path("content"))
+
+
+asyncio.run(develop(load, transform=finish, watch=[Path("content"), Path("static")], port=8123))
+```
+
+`develop` calls `load` again when a watched file changes,
+builds with `previous=` the last build so unchanged pages are not re-rendered,
+writes the result, serves it through `inventory` and `serve_asset`,
+and pushes a reload over SSE.
+A change to a `.py` file restarts the process,
+since a function's code is not part of a page's cache key.
+`finish` is the author's `Built -> Built` pipeline from the section above.
+
+### An API reference from Python
+
+```python
+import importlib
+import inspect
+
+
+@dataclass(frozen=True)
+class Member:
+    name: str
+    signature: str
+    doc: tuple[Child, ...]
+
+
+def describe(package: str) -> tuple[Member, ...]:
+    module = importlib.import_module(package)
+    return tuple(
+        Member(name, str(inspect.signature(obj)), to_nodes(inspect.getdoc(obj) or ""))
+        for name in module.__all__
+        if callable(obj := getattr(module, name))
+    )
+
+
+def reference_page(package: str, members: tuple[Member, ...]) -> Node:
+    entries = (
+        section(attrs={"id": m.name}, children=[h2(children=code(children=f"{m.name}{m.signature}")), *m.doc])
+        for m in members
+    )
+    return layout(f"{package} reference", [h1(children=package), *entries])
+
+
+def resolve_python(anchors: Mapping[str, str]) -> Callable[[AnyElement], AnyElement]:
+    def resolve(element: AnyElement) -> AnyElement:
+        match element:
+            case Element(tag="a") if (target := dict(element.attributes).get("href", "")).startswith("py:"):
+                return element.with_attributes(attrs={"href": anchors[target.removeprefix("py:")]})
+            case _:
+                return element
+
+    return resolve
+
+
+packages = {name: describe(name) for name in ("without_html", "without_dag")}
+anchors = {f"{p}.{m.name}": f"/{p}/reference/#{m.name}" for p, members in packages.items() for m in members}
+site = Site.of([Page.of(f"/{p}/reference/", reference_page, p, ms) for p, ms in packages.items()])
+built = check_links(rewrite(build(site), resolve_python(anchors)))
+```
+
+A signature becomes elements directly, a docstring goes through the same `to_nodes` as a post,
+and a cross-reference is resolved by the same kind of transform as `external_links`.
+A `py:` name missing from `anchors` raises a `KeyError`,
+and `check_links` proves every `#fragment` exists in the page it points at.
+The module object is not the argument, a `Member` tuple is:
+a module hashes by identity, so it would never match the last build's.
 
 ## Consumers
 
