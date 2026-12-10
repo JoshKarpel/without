@@ -389,6 +389,10 @@ The decisions the mapping settles:
   An author whose HTML shows up escaped sees it on the first page they open;
   an app that renders a visitor's comment verbatim has an injection hole
   that nothing reports.
+  An app that shows both holds two converters,
+  one with `RAW_HTML` for the posts its author wrote and the default for visitors' comments,
+  so trust is decided by which converter a call site uses
+  rather than by a flag threaded through one of them.
   markdown-it already refuses `javascript:` URLs as link targets.
 - **Front matter is returned, not interpreted.**
   The GFM plugin's front matter support yields the raw text between `---` fences,
