@@ -28,11 +28,22 @@ class Plan:
 
 
 async def drive(
-    plan: Plan, inputs: Mapping[NodeKey, object], limit: int | None
+    plan: Plan,
+    inputs: Mapping[NodeKey, object],
+    limit: int | None,
+    *,
+    pause_every: timedelta | None = None,
 ) -> AsyncGenerator[tuple[NodeKey, object]]: ...
 
 
-async def evaluate(plan: Plan, target: NodeKey, inputs: Mapping[NodeKey, object], limit: int | None) -> object: ...
+async def evaluate(
+    plan: Plan,
+    target: NodeKey,
+    inputs: Mapping[NodeKey, object],
+    limit: int | None,
+    *,
+    pause_every: timedelta | None = None,
+) -> object: ...
 ```
 
 A `Node` is the interface: a value carrying its `key`, its ordered `dependencies`, and
@@ -69,6 +80,21 @@ scheduler keeps the bounded-concurrency shape of `without.limit_concurrency` rat
 than calling it, because it needs the completed task's key to unlock its
 successors, and that per-completion identity is what `limit_concurrency`'s lazy
 source hides.
+
+The flip side of handling a node inline is that a stretch of nodes that never
+suspend runs without giving the event loop a turn,
+just as awaiting a coroutine that never suspends does:
+other tasks wait, and a timeout or cancellation aimed at the caller lands only
+once the run next awaits a node that did suspend.
+That is the default, because a turn per node more than doubles a no-op node's cost.
+`pause_every` (on `drive`, `evaluate`, and `Graph.build`) bounds it:
+the run gives the loop a turn before handling a completion once that long has
+passed since the last turn it gave,
+so `timedelta(milliseconds=10)` caps how long the run holds the loop at about
+10 ms plus one node, and `timedelta(0)` gives a turn after every node.
+Each node starts with `loop.create_task(..., eager_start=True)`,
+so an installed task factory receives `eager_start` among its keyword arguments
+and has to accept them, as asyncio's `set_task_factory` asks.
 
 A node that raises fails the whole run: the exception surfaces and any in-flight
 siblings are cancelled via `without.cancel_futures`.

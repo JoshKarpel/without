@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- **`without-dag`**: `drive`, `evaluate`, and `Graph.build` take `pause_every`, a
+  `timedelta` after which a run gives the event loop a turn before handling its next
+  completion. `timedelta(0)` gives one per node; the default, `None`, never does.
+
 ### Changed
 
 - Every package requires Python 3.15, up from 3.14, and CI tests it on Linux, macOS,
@@ -21,7 +27,11 @@
   `graphlib.TopologicalSorter` and checking it for cycles on every run. So `Plan.of`
   raises `graphlib.CycleError` on a cyclic node set, where a run used to, and `Plan`
   carries `waiting_on` and `successors` in place of `dependencies`. A node's code up to
-  its first `await` now runs inside the spawn rather than on the next loop iteration.
+  its first `await` now runs inside the spawn rather than on the next loop iteration,
+  and an installed task factory MUST accept keyword arguments, since each node is
+  created with `eager_start=True`. A stretch of nodes that never suspend no longer
+  gives the event loop a turn between them, so other tasks, and a timeout or
+  cancellation aimed at the run, wait until it next awaits a node that suspends.
 - **`without-http`**: the client reads a large response body with about a third less
   CPU, measured on 1 MiB bodies over loopback by `just bench-client`. It reads 256 KiB
   at a time, up from 64 KiB, with the connection's stream reader buffering up to twice

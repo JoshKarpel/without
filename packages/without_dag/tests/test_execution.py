@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import time
 import weakref
 from collections.abc import Awaitable
 from collections.abc import Callable
+from datetime import timedelta
 from graphlib import CycleError
 
 import pytest
@@ -252,6 +254,83 @@ def test_compiling_a_cyclic_graph_raises_cycle_error() -> None:
 async def test_evaluate_rejects_a_nonpositive_limit() -> None:
     with pytest.raises(ValueError, match="at least 1"):
         await evaluate(Plan.of([]), "entry", inputs={"entry": 1}, limit=0)
+
+
+def chain(length: int, run: Callable[[tuple[object, ...]], Awaitable[object]]) -> Plan:
+    """A plan of `length` nodes, each consuming the one before it, from the input `in`."""
+    return Plan.of([Node(f"n{index}", (f"n{index - 1}" if index else "in",), run) for index in range(length)])
+
+
+async def turns_given_during(run: Awaitable[object]) -> int:
+    """How many times another task got the event loop while `run` was awaited."""
+    turns = 0
+
+    async def count_turns() -> None:
+        nonlocal turns
+        while True:
+            await asyncio.sleep(0)
+            turns += 1
+
+    counter = asyncio.create_task(count_turns())
+    await asyncio.sleep(0)  # let the counter reach its first suspension before the run starts
+    await run
+    counter.cancel()
+    return turns
+
+
+async def test_drive_gives_the_loop_no_turn_during_nodes_that_never_suspend_by_default() -> None:
+    plan = chain(5, returning("value"))
+
+    turns = await turns_given_during(evaluate(plan, "n4", inputs={"in": 0}, limit=None))
+
+    assert turns == 0
+
+
+async def test_drive_gives_the_loop_a_turn_per_node_when_pause_every_is_zero() -> None:
+    plan = chain(5, returning("value"))
+
+    turns = await turns_given_during(evaluate(plan, "n4", inputs={"in": 0}, limit=None, pause_every=timedelta(0)))
+
+    assert turns == 5
+
+
+async def test_drive_gives_the_loop_no_turn_before_pause_every_has_passed() -> None:
+    plan = chain(5, returning("value"))
+
+    turns = await turns_given_during(evaluate(plan, "n4", inputs={"in": 0}, limit=None, pause_every=timedelta(hours=1)))
+
+    assert turns == 0
+
+
+async def test_drive_gives_the_loop_a_turn_once_pause_every_has_passed() -> None:
+    async def hold_the_loop(args: tuple[object, ...]) -> object:
+        busy_until = time.perf_counter() + 0.002  # a node that computes for longer than the interval
+        while time.perf_counter() < busy_until:
+            pass
+        return args[0]
+
+    plan = chain(3, hold_the_loop)
+
+    turns = await turns_given_during(
+        evaluate(plan, "n2", inputs={"in": 0}, limit=None, pause_every=timedelta(milliseconds=1))
+    )
+
+    assert turns == 3
+
+
+async def test_a_timeout_lands_mid_run_when_pause_every_is_set() -> None:
+    # Without a turn, nodes that never suspend finish the run before the expired
+    # timeout's callback can cancel it, so the block exits normally.
+    plan = chain(5, returning("value"))
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0):
+            await evaluate(plan, "n4", inputs={"in": 0}, limit=None, pause_every=timedelta(0))
+
+
+async def test_drive_rejects_a_negative_pause_every() -> None:
+    with pytest.raises(ValueError, match="pause_every must not be negative"):
+        await evaluate(Plan.of([]), "entry", inputs={"entry": 1}, limit=None, pause_every=timedelta(seconds=-1))
 
 
 async def test_drive_yields_every_node_result() -> None:

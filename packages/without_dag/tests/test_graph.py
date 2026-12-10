@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
+from datetime import timedelta
 
 import pytest
 from without_dag import Graph
@@ -119,6 +121,36 @@ async def test_build_defaults_to_unbounded_concurrency() -> None:
     assert await run(21) == 42
 
 
+async def test_build_defaults_to_never_pausing_for_the_loop() -> None:
+    graph, (number,) = Graph.of(int)
+
+    run = graph.build(output=graph.node("doubled", double, number))
+
+    assert run.pause_every is None
+
+
+async def test_build_passes_pause_every_to_each_run() -> None:
+    graph, (number,) = Graph.of(int)
+    doubled = graph.node("doubled", double, number)
+    quadrupled = graph.node("quadrupled", double, doubled)
+    run = graph.build(output=quadrupled, pause_every=timedelta(0))
+    turns = 0
+
+    async def count_turns() -> None:
+        nonlocal turns
+        while True:
+            await asyncio.sleep(0)
+            turns += 1
+
+    counter = asyncio.create_task(count_turns())
+    await asyncio.sleep(0)
+    streamed = [key async for key, _ in run.stream(1)]
+    called = await run(1)
+    counter.cancel()
+
+    assert (streamed, called, turns) == (["doubled", "quadrupled"], 4, 4)
+
+
 async def test_build_with_output_equal_to_an_input_returns_that_input() -> None:
     graph, (number,) = Graph.of(int)
     run = graph.build(output=number, limit=1)
@@ -131,6 +163,13 @@ async def test_build_rejects_a_limit_below_one() -> None:
 
     with pytest.raises(ValueError, match="limit must be at least 1 or None"):
         graph.build(output=number, limit=0)
+
+
+async def test_build_rejects_a_negative_pause_every() -> None:
+    graph, (number,) = Graph.of(int)
+
+    with pytest.raises(ValueError, match="pause_every must not be negative"):
+        graph.build(output=number, pause_every=timedelta(microseconds=-1))
 
 
 async def test_node_rejects_a_key_another_node_already_took() -> None:

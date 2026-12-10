@@ -6,6 +6,7 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
+from datetime import timedelta
 from types import MappingProxyType
 from typing import Generic
 from typing import TypeVar
@@ -73,10 +74,13 @@ class CompiledGraph[*Ins, Out]:
     inputs: tuple[NodeKey, ...]
     output: NodeKey
     limit: int | None
+    pause_every: timedelta | None
     _plan: Plan
 
     async def __call__(self, *values: *Ins, checkpoint: Mapping[NodeKey, object] = _NO_CHECKPOINT) -> Out:
-        result = await evaluate(self._plan, self.output, self._seed(values, checkpoint), self.limit)
+        result = await evaluate(
+            self._plan, self.output, self._seed(values, checkpoint), self.limit, pause_every=self.pause_every
+        )
         return cast(Out, result)
 
     def stream(
@@ -98,7 +102,7 @@ class CompiledGraph[*Ins, Out]:
         closed under ancestry (a node completes only after its dependencies did),
         so resuming from it re-runs exactly the nodes that had not finished.
         """
-        return drive(self._plan, self._seed(values, checkpoint), self.limit)
+        return drive(self._plan, self._seed(values, checkpoint), self.limit, pause_every=self.pause_every)
 
     def _seed(self, values: tuple[object, ...], checkpoint: Mapping[NodeKey, object]) -> dict[NodeKey, object]:
         seeded = dict(zip(self.inputs, values, strict=True))
@@ -476,7 +480,9 @@ class Graph[*Ins]:
         self._nodes.append(Node(key=key, dependencies=dependencies, run=run))
         return Handle(key)
 
-    def build[Out](self, *, output: Handle[Out], limit: int | None = None) -> CompiledGraph[*Ins, Out]:
+    def build[Out](
+        self, *, output: Handle[Out], limit: int | None = None, pause_every: timedelta | None = None
+    ) -> CompiledGraph[*Ins, Out]:
         """
         Freeze the recorded steps into a callable graph over the graph's inputs.
 
@@ -484,10 +490,14 @@ class Graph[*Ins]:
         repeats no graph analysis. `limit` caps how many nodes run concurrently;
         it defaults to `None`, which leaves concurrency unbounded (every ready
         node runs at once). Pass an integer to cap it when the steps contend for
-        a scarce resource.
+        a scarce resource. `pause_every` bounds how long a run of steps that
+        never suspend holds the event loop, as `drive` describes; the default,
+        `None`, never hands it over early.
         """
         if limit is not None and limit < 1:
             raise ValueError(f"limit must be at least 1 or None, but got {limit}")
+        if pause_every is not None and pause_every < timedelta(0):
+            raise ValueError(f"pause_every must not be negative, but got {pause_every}")
 
         nodes = tuple(self._nodes)
         return CompiledGraph(
@@ -495,5 +505,6 @@ class Graph[*Ins]:
             inputs=self._input_keys,
             output=output.key,
             limit=limit,
+            pause_every=pause_every,
             _plan=Plan.of(nodes),
         )

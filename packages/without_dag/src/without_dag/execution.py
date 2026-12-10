@@ -9,6 +9,7 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from graphlib import TopologicalSorter
 
 # A *name*, not an identity. Any hashable would do to key a run in memory, but a
@@ -90,6 +91,8 @@ async def drive(
     plan: Plan,
     inputs: Mapping[NodeKey, object],
     limit: int | None,
+    *,
+    pause_every: timedelta | None = None,
 ) -> AsyncGenerator[tuple[NodeKey, object]]:
     """
     Run a compiled `Plan`, yielding each `(key, result)` the instant it completes.
@@ -124,9 +127,21 @@ async def drive(
     is dropped as soon as its last dependent has captured it. A node that raises
     fails the whole run, cancelling in-flight siblings, which is also how closing
     the iterator early tears the run down.
+
+    Handling a node inline means a stretch of nodes that never suspend runs without
+    giving the event loop a turn: other tasks wait, and a timeout or cancellation
+    aimed at the caller lands only once the run next awaits a node that did
+    suspend. That is the same as awaiting a coroutine that never suspends, and it
+    is the default because a turn per node more than doubles a no-op node's cost.
+    `pause_every` bounds it: the run gives the loop a turn
+    (`await asyncio.sleep(0)`) before handling a completion once that long has
+    passed since the last turn it gave, so `timedelta(0)` gives one per node.
+    `None`, the default, never gives one.
     """
     if limit is not None and limit < 1:
         raise ValueError(f"limit must be at least 1 or None, but got {limit}")
+    if pause_every is not None and pause_every < timedelta(0):
+        raise ValueError(f"pause_every must not be negative, but got {pause_every}")
 
     waiting = dict(plan.waiting_on)
     consumers: Counter[NodeKey] = Counter(plan.consumers)
@@ -137,6 +152,8 @@ async def drive(
     settled: deque[asyncio.Future[object]] = deque()
     loop = asyncio.get_running_loop()
     ready: deque[NodeKey] = deque(key for key, count in waiting.items() if not count)
+    interval = pause_every.total_seconds() if pause_every is not None else None
+    paused_at = loop.time()
 
     def unlock(key: NodeKey) -> None:
         """Count `key` off each key waiting on it, queueing those it was the last wait for."""
@@ -190,6 +207,9 @@ async def drive(
                 # still waiting on one that could finish. That holds at the end of every
                 # run, and early in one whose checkpoint covers a graph's last nodes.
                 break
+            if interval is not None and loop.time() - paused_at >= interval:
+                await asyncio.sleep(0)
+                paused_at = loop.time()
             done = settled.popleft() if settled else await completed.get()
             key = running.pop(done)
             value = done.result()
@@ -226,7 +246,14 @@ async def _awaited(awaitable: Awaitable[object]) -> object:
     return await awaitable
 
 
-async def evaluate(plan: Plan, target: NodeKey, inputs: Mapping[NodeKey, object], limit: int | None) -> object:
+async def evaluate(
+    plan: Plan,
+    target: NodeKey,
+    inputs: Mapping[NodeKey, object],
+    limit: int | None,
+    *,
+    pause_every: timedelta | None = None,
+) -> object:
     """
     Run every node in `plan` and return `target`'s value: the *behavior* read.
 
@@ -238,6 +265,7 @@ async def evaluate(plan: Plan, target: NodeKey, inputs: Mapping[NodeKey, object]
 
     A `target` that is neither a defined node nor a supplied input raises
     `KeyError`, matching `drive`, rather than silently reading back as `None`.
+    `pause_every` is `drive`'s.
     """
     if target not in plan.by_key and target not in inputs:
         raise KeyError(f"{target!r} is neither a supplied input nor a defined node")
@@ -245,7 +273,7 @@ async def evaluate(plan: Plan, target: NodeKey, inputs: Mapping[NodeKey, object]
     # this), or a supplied input, which `drive` never yields: default to its value
     # so an identity graph (the output is an input) returns it.
     result: object = inputs.get(target)
-    async for key, value in drive(plan, inputs, limit):
+    async for key, value in drive(plan, inputs, limit, pause_every=pause_every):
         if key == target:
             result = value
     return result
