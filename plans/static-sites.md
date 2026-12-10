@@ -184,8 +184,18 @@ class Page[*Args]:
     def of(cls, path: str, render: Callable[[*Args], Node], *args: *Args) -> Page[*Args]: ...
 ```
 
-A `File` is the same shape for anything that is not HTML:
-a path, a media type, and a function returning `bytes`.
+A `File` is the same shape for every other output: a path and a function returning `bytes`.
+Any file is fair game (a feed, an SVG, a PNG social card, a PDF, a JavaScript bundle),
+and how the bytes are made is the author's business:
+`xml.etree.ElementTree` for a feed, Pillow for an image, `esbuild` run as a subprocess for a bundle.
+The core has no mode or helper per format, and `without-html` stays HTML.
+A `File` carries no media type.
+The path's extension already names it,
+which is how every static host decides the `content-type`
+and how `without-asgi`'s `inventory` does (`guessed_type(path, ...)`),
+so a separate field would be a second copy of the same fact that could disagree with the first.
+`File.of` refuses a path whose extension names no media type,
+so a file that would be served as `application/octet-stream` fails where it is declared.
 
 Holding the function and its arguments apart, rather than the finished tree,
 is what makes the page a recipe instead of a result, and buys three things:
@@ -200,6 +210,8 @@ is what makes the page a recipe instead of a result, and buys three things:
   and skip it when they match.
   The last build is itself a value, so this needs no cache object:
   `build(site, previous=built)` reuses every output whose page is unchanged.
+  That waits for the first slice's benchmark (see [Future work](#future-work)),
+  but the `Page` shape is what keeps it available.
   A frozen dataclass compares and hashes by content,
   which `functools.partial` does not (it compares by identity),
   so a dedicated value is needed rather than a partial.
@@ -315,9 +327,26 @@ without-site  <──  a docs generator, a blog, a without-web app
   or a visitor's comment needs exactly the same converter,
   with the same per-node functions to restyle it,
   and with raw HTML escaped rather than passed through.
-- **The static site core** (working name `without-site`)
+- **`without-site`**
   holds `Page`, `File`, `Site`, `build`, the transforms, `write`, and the dev server.
   It never sees markdown: its contract is a function that returns a tree.
+
+The name follows the rule that a package is named for its contents.
+Every symbol in it takes or returns a `Site` or something built from one,
+the way `without-html` and `without-dag` are named for the values they hold,
+and that gives a membership rule a symbol can be argued out of:
+it belongs when its signature mentions `Site`, `Page`, `File`, or `Built`.
+The alternatives each fail the rule.
+`without-ssg` is an abbreviation naming the kind of tool rather than its contents,
+and "generator" is the framing this plan argues against,
+since the author's script does the generating.
+`without-static` describes how a site is served rather than what the package holds,
+collides with `without-web`'s `static_files` and `without-asgi`'s asset inventory,
+and fits the dev server and live reload least of all.
+`without-pages` names one value instead of the whole, and reads as GitHub Pages.
+What `without-site` costs is breadth:
+a reader could expect a website framework overlapping `without-web`,
+which the guide's first sentence (a site as a value: declare it, build it, write it) has to settle.
 
 The core does not depend on `without-markdown`.
 A site built from Python alone, such as an API reference with no prose,
@@ -450,7 +479,7 @@ so the bytes on disk are exactly what the function said.
 ```python
 from without_site import hashed_file
 
-STYLE = hashed_file("/style.css", "text/css", Path("style.css").read_bytes())  # served at /style.3f9a1c.css
+STYLE = hashed_file("/style.css", Path("style.css").read_bytes())  # served at /style.3f9a1c.css
 
 
 def layout(page_title: str, content: Node) -> Node:
@@ -620,26 +649,58 @@ and it would be the same kind of function as `with_index`,
 not an extension point.
 Whether one earns its place waits for a second site that wants it.
 
-### Static files and a feed
+### Static files, a feed, and any other file
 
 ```python
+from xml.etree import ElementTree
+
+from without_html import render, svg
 from without_site import File, copy_tree
 
 
+def atom_feed(posts: tuple[Post, ...]) -> bytes:
+    feed = ElementTree.Element("feed", xmlns="http://www.w3.org/2005/Atom")
+    ...  # one <entry> per post
+    return ElementTree.tostring(feed, encoding="utf-8", xml_declaration=True)
+
+
+def social_card(title: str) -> bytes: ...  # draws the title onto a PNG with Pillow
+
+
+def bundle(sources: tuple[tuple[str, bytes], ...]) -> bytes: ...  # runs esbuild over the sources' bytes
+
+
+def logo() -> bytes:
+    return render(svg(attrs={"xmlns": "http://www.w3.org/2000/svg", "viewBox": "0 0 24 24"}, children=[...])).encode()
+
+
 def with_feed(site: Site, limit: int) -> Site:
-    return site.with_pages([File.of("/feed.xml", "application/atom+xml", atom_feed, newest_first(site)[:limit])])
+    return site.with_pages([File.of("/feed.xml", atom_feed, newest_first(site)[:limit])])
 
 
-site = site.with_pages([STYLE, *copy_tree(Path("static"), "/")])  # one File per file, carrying its bytes
-site = with_feed(site, limit=20)
+def with_social_cards(site: Site) -> Site:
+    return site.with_pages(File.of(f"/cards/{p.slug}.png", social_card, p.title) for p in newest_first(site))
+
+
+scripts = tuple((path.name, path.read_bytes()) for path in sorted(Path("scripts").glob("*.ts")))
+site = site.with_pages([STYLE, File.of("/logo.svg", logo), File.of("/app.js", bundle, scripts)])
+site = site.with_pages(copy_tree(Path("static"), "/"))  # one File per file, carrying its bytes
+site = with_social_cards(with_feed(site, limit=20))
 ```
 
-`copy_tree` reads each file's bytes when the site is declared
-and makes them the `File`'s argument,
-because an argument that is only a `Path` would let the file change
+Each format is made by whatever makes it best, inside an ordinary function:
+the stdlib for XML, an imaging library for the PNG,
+a bundler for the JavaScript, and `without-html` for the SVG,
+since an SVG is markup it already builds.
+A function that shells out to `esbuild` is doing I/O,
+which is fine as long as the effect completes inside the call
+and everything it reads is in its arguments.
+`copy_tree` and the `scripts` tuple read each file's bytes when the site is declared
+for the same reason:
+an argument that is only a `Path` would let the file change
 without the page's cache key changing.
-The feed depends on the posts, not on any rendered page,
-so it is a `Site -> Site` transform.
+The feed and the cards depend on the posts, not on any rendered page,
+so they are `Site -> Site` transforms.
 
 ### Injecting a function's documentation
 
@@ -734,7 +795,8 @@ which the cache allows because a change to Python code restarts the dev process.
 ```python
 import json
 
-from without_site import Built, elements, text_of
+from without_html import attribute, elements, text_of
+from without_site import Built
 
 
 def search_entry(path: str, tree: Node) -> dict[str, object]:
@@ -742,14 +804,14 @@ def search_entry(path: str, tree: Node) -> dict[str, object]:
     return {
         "url": path,
         "title": next(text_of(e) for e in found if e.tag == "h1"),
-        "headings": [{"id": dict(e.attributes).get("id"), "text": text_of(e)} for e in found if e.tag in ("h2", "h3")],
+        "headings": [{"id": attribute(e, "id"), "text": text_of(e)} for e in found if e.tag in ("h2", "h3")],
         "text": " ".join(text_of(e) for e in found if e.tag == "main"),
     }
 
 
 def with_search_index(built: Built) -> Built:
     entries = [search_entry(path, tree) for path, tree in built.pages()]
-    return built.with_file("/search.json", "application/json", json.dumps(entries).encode())
+    return built.with_file("/search.json", json.dumps(entries).encode())
 ```
 
 This is the case a tree transform is for:
@@ -790,7 +852,7 @@ asyncio.run(develop(declare, finish, watch=[Path("content"), Path("static")], po
 ```
 
 `develop` calls `declare` again when a watched file changes,
-builds with `previous=` the last build so unchanged pages are not re-rendered,
+builds the site (with `previous=` the last build, once incremental builds exist),
 passes the result through `finish`,
 writes it, serves it through `inventory` and `serve_asset`,
 and pushes a reload over SSE.
@@ -864,24 +926,38 @@ Two consumers, chosen to pull in different directions:
   Async belongs in the dev-server shell,
   and in `without-dag` only if a build has to fetch remote data.
 
-## Open questions
+## Decisions
 
-- **The core package's name.**
-  `without-site` is a working name, chosen for its contents rather than `without-ssg`.
-  The API reference generator, if it becomes a package, is a third one.
-- **Non-HTML trees.**
-  A sitemap and an Atom feed are XML.
-  Whether `without-html`'s custom elements stretch to them
-  (namespaced tag names, self-closing elements) or they are built as bytes is open.
-- **Whether pages are keyed by URL strings or `without-web` `Route` values.**
-  Strings keep the core free of `without-web`;
-  routes would make links checkable through `url_for`.
-  The tree-walk link check covers correctness either way.
-- **Freezing a `without-web` app.**
-  Driving an app through `asgi_client` and collecting responses into a `Built`
-  is a second source for the same value, which is how the interface proves itself.
-  It depends on `without-http`, so it does not belong in the core package.
-- **Holding the whole build in memory.**
+- **Any file, made by anything.**
+  A `File` is a path and a function returning bytes, with the media type read from the extension;
+  see [A page is a function and its arguments](#a-page-is-a-function-and-its-arguments).
+  `without-html` gains no XML mode:
+  it refuses `element("link")`, since `link` is an HTML void element,
+  and both Atom and RSS need a `link` element,
+  so feeds come from `xml.etree.ElementTree` like any other format from its own library.
+- **Pages are keyed by URL strings.**
+  A page links to another by holding the value that carries its path
+  (`STYLE.path`, `post_path(post)`),
+  which is what `url_for` gives a `without-web` handler, without routes or a `without-web` dependency.
+  The link check proves every internal link resolves.
+- **The dev server is an optional extra, `without-site[dev]`.**
+  It passes the package's membership rule (it takes the author's `declare` and `finish`),
+  but it needs `without-asgi` and `without-streams`,
+  while the rest of the package needs only `without-html`.
+  It becomes a package of its own only if it grows into one.
+- **Reading a tree is `without-html`'s job.**
+  The search index and link check need `elements(node)`, `attribute(element, name)`, and `text_of(node)`,
+  and only `without-html` knows the stored form they have to read:
+  attribute values are escaped when an element is built,
+  while text children are kept raw and escaped when rendered.
+  `dict(element.attributes)["href"]` therefore returns `&amp;` where the link has `&`,
+  so an unescaping `attribute` has to live beside the code that escaped it.
+  Reading is not the transforming the without-html guide leaves to the layers above.
+- **The API reference generator starts as code in this repository's docs build**,
+  in the place `docs/hooks.py` holds today,
+  and becomes a package depending on `without-site` and `without-markdown`
+  when a second project wants it.
+- **The whole build is held in memory.**
   A probe of 200 markdown-shaped pages (about 300 elements each)
   measured 155 bytes per element, 47 kB per page,
   about 8x the rendered HTML; real prose, with longer text runs, is probably lower.
@@ -890,29 +966,51 @@ Two consumers, chosen to pull in different directions:
   Trees are immutable, so a cached layout or navigation subtree is held once
   and referenced by every page,
   and a post's body is the same object in the `Site` and in the `Built`.
-  If memory ever binds, `build` can stream:
-  write each page and drop its tree,
-  and keep only what the whole-build transforms need
-  (each page's path, outgoing links, and anchor ids for link checking,
-  and its search entry).
-  Keeping that option open costs one constraint now:
-  `Built`'s public interface is a read-only mapping,
+  So `build` is eager, and the one constraint that keeps a streaming build possible later
+  is that `Built`'s public interface is a read-only mapping,
   never a promise that it is a dict of trees.
-- **Build speed.**
-  No measurement exists yet. Rendering is cheap per
-  [`just bench-render`](../docs/without-html/index.md#what-it-costs);
-  markdown parsing is probably the larger cost, and that is unmeasured.
-  Incremental builds wait for a site large enough to need them.
+- **Build speed is measured in the first slice, before anything is optimized.**
+  Rendering is cheap per
+  [`just bench-render`](../docs/without-html/index.md#what-it-costs),
+  and markdown parsing is probably the larger cost, but neither is measured on a site.
+  A benchmark of the example site times markdown conversion, declaring, building, and writing
+  separately, and incremental builds wait for its numbers.
+
+## Future work
+
+Deferred until a consumer or a measurement asks for them:
+
+- **Incremental builds** through `build(site, previous=built)`,
+  once the benchmark shows a full rebuild is too slow for the dev loop.
+- **A streaming build**, if memory ever binds:
+  write each page and drop its tree,
+  keeping only what the whole-build transforms need
+  (each page's path, outgoing links, anchor ids, and search entry).
+- **Freezing a `without-web` app**:
+  driving it through `asgi_client` and collecting responses into a `Built`,
+  a second source for the same value.
+  It depends on `without-http`, so it would not live in `without-site`.
+- **A generic `paginate`**, once a second site wants one.
+- **Serving from memory**, by teaching `without-asgi`'s `Asset` to hold bytes,
+  if writing the dev build to disk shows up as a cost.
+
+## Open questions
+
+- **How the API reference reads Python:**
+  importing modules and using `inspect`,
+  or reading them statically with [griffe](https://github.com/mkdocstrings/griffe).
 
 ## First slice
 
 Markdown to a written directory, end to end, for one small site.
 
+- [ ] `without-html`: `elements`, `attribute`, and `text_of` for reading a tree
 - [ ] `without-markdown`: a converter over markdown-it-py with per-node functions,
   escaped raw HTML by default, and front matter returned as text
 - [ ] `Page`, `File`, `Site`, `Site.select`, `Site.with_pages`, and `build`, with tests on the pure core
 - [ ] `write(built, directory)` with the URL-to-file mapping as an argument
 - [ ] Link checking as a `Built -> Built` transform
 - [ ] An `integration` example site: posts, with its index and tag pages as `Site -> Site` transforms it defines itself
+- [ ] A benchmark of the example site, timing conversion, declaring, building, and writing separately
 - [ ] Serving the build through `inventory` and `serve_asset`
-- [ ] A dev loop that rebuilds on file change
+- [ ] A dev loop that rebuilds on file change, shipped as the `without-site[dev]` extra
