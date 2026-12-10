@@ -226,13 +226,13 @@ def html_as_text(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
 
 def html_block_as_text(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
     """
-    A raw HTML block shown as text, in a paragraph of its own.
+    A raw HTML block shown as the source it is, in a `pre` of its own.
 
-    Bare text would run into whatever sits beside it, since a browser collapses the
-    block's newlines; markdown-it with raw HTML disabled writes each block as a
-    paragraph, and this matches it.
+    Bare text would run into whatever sits beside it, and a paragraph (what markdown-it
+    writes with raw HTML disabled) collapses the block's line breaks, so a multi-line
+    block reads as one run-on line of tags.
     """
-    return p(children=node.content.rstrip("\n"))
+    return pre(children=node.content.rstrip("\n"))
 
 
 def html_verbatim(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:

@@ -70,9 +70,9 @@ def test_raw_html_is_escaped_by_default() -> None:
     assert "inline &lt;img src=x onerror=alert(2)&gt;" in html
 
 
-def test_each_escaped_html_block_is_a_paragraph_of_its_own() -> None:
+def test_each_escaped_html_block_is_preformatted_on_its_own() -> None:
     assert rendered("<div>a</div>\n\n<div>\nb\n</div>") == (
-        "<p>&lt;div&gt;a&lt;/div&gt;</p><p>&lt;div&gt;\nb\n&lt;/div&gt;</p>"
+        "<pre>&lt;div&gt;a&lt;/div&gt;</pre><pre>&lt;div&gt;\nb\n&lt;/div&gt;</pre>"
     )
 
 

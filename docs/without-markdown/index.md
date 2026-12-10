@@ -181,6 +181,9 @@ such a plugin only in a converter for trusted markdown, the same line `RAW_HTML`
 
 - **An image's `alt` keeps inline code.** markdown-it drops a code span from an `alt`, so
   ``![the `render` function](...)`` describes "the function"; the default keeps it.
+- **An escaped HTML block is preformatted.** With raw HTML disabled, markdown-it writes a
+  block as a paragraph, which collapses its line breaks; the default writes it as a
+  `pre`, so a multi-line block keeps its lines.
 - **Footnote ids are per document.** Footnotes are numbered from one in each document, and
   their ids (`fn1`, `fnref1`) are too, so two documents placed on one page link into each
   other's notes. A page that holds several gives the three footnote renderers that write
