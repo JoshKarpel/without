@@ -52,7 +52,8 @@ and nothing has to find it again afterwards.
 
 The second half matters as much.
 mkdocs owns the build's main loop and lets code in only at the points it chose,
-as hooks and plugin events (`on_files`, `on_page_markdown`, `on_env`, `on_post_build`, and the rest).
+as hooks and plugin events
+(`on_files`, `on_page_markdown`, `on_env`, `on_post_build`, and the rest).
 This repository's `docs/hooks.py` adds its generated pages by implementing `on_files`,
 because that is the event that happens to run at the right moment.
 An index page, a tag page, or a feed is then a plugin,
@@ -83,7 +84,7 @@ def site() -> dict[str, bytes]:
         {style.path: style.content},
     )
     check_links(pages, known=files.keys())
-    return with_precompressed(files, codings=("br", "gzip"))
+    return with_precompressed(files, codings=("br", "zstd", "gzip"))
 
 
 write(site(), Path("public"))
@@ -110,7 +111,7 @@ A build is at the rim: there is nothing above it but the author,
 so the honest shape is a script.
 Every structure that would let the library run the steps for the author
 (a site container, a resource type, a dependency graph, an encoder table)
-turned out to be modelling something the script already says;
+models something the script already says;
 see [The library holds no site value](#the-library-holds-no-site-value).
 
 ### Zensical rejects hooks too, by a different route
@@ -274,26 +275,35 @@ already argues for caching at the component boundary,
 keyed on arguments rather than on the tree,
 because the key is small and a hit skips construction as well as rendering;
 a build function is that boundary.
+`build_post` bends that rule: its `Post` holds the converted body,
+so every lookup hashes the post's tree and a hit compares it.
+That is a walk rather than a construction, and the benchmark measures it;
+if it shows up, `build_post` keys on the slug and source instead.
 The rules are the ordinary rules of a cache:
 a cached function's arguments must carry everything it reads
 (`parse_post` takes the source text, not the path, so an edit is a different key),
 and they must be hashable, which is why `Post` is a frozen dataclass
 and why a table of paths passed to a cached function needs a hashable form.
 A change to a function's code is not in any key,
-so `develop` restarts the process when a `.py` file changes.
+so `develop` restarts the process when a watched `.py` file changes.
+`functools.cache` is unbounded,
+so a long `develop` session keeps every version of every post it has seen;
+`lru_cache(maxsize=...)` bounds that where it matters.
 
 The library ships no helper that caches a file's contents until it changes.
 Rereading the sources is cheap next to parsing them:
-across this repository's markdown (52 files, 760 kB, with the OS page cache warm),
-reading every file took 0.7 ms and parsing it with markdown-it took 212 ms,
+across this repository's markdown, with the OS page cache warm,
+reading every file took under a millisecond
+and parsing it with markdown-it took a few hundred times as long,
 and parsing is what `parse_post`'s cache skips.
-A helper that checked modification times would save that 0.7 ms
+A helper that checked modification times would save that millisecond
 and add a way to be wrong, an edit that leaves the time unchanged,
 which a cache keyed on content cannot miss.
 The I/O that could matter is in copying large binary assets,
 precompressing every file, and `develop` writing the whole site on each rebuild;
 the first slice's benchmark measures those,
-and if one binds, the likely fix is caching on content (compressing or copying only bytes not seen before)
+and if one binds, the likely fix is caching on content
+(compressing or copying only bytes not seen before)
 rather than on file metadata.
 
 ### Insert where you know; search only when searching is the point
@@ -313,20 +323,29 @@ So each piece of HTML is produced at the earliest point where the right answer i
   the search index, the sitemap, and the link check.
 
 The library ships no whole-site element rewrite for this reason:
-every example that wanted one turned out to know its answer earlier.
+every example that wants one knows its answer earlier.
 
 ### Shells
 
 - **`write(files, directory)`** writes a tree of files and nothing else.
   It owns the mapping from URL path to file path
-  (`/posts/foo/` to `posts/foo/index.html`, or to `posts/foo.html`),
+  (`/posts/foo/` to `posts/foo/index.html`, or to `posts/foo.html`,
+  with `/` going to `index.html` under either),
   since that depends on the host and is not the script's business.
-  It refuses a path whose extension names no media type,
-  so a file a host could not serve correctly fails, naming the path.
+  It writes every path it is given.
+  Refusing a path whose extension names no media type is a check the author calls,
+  `check_media_types(files)`, like `check_links`,
+  because some such files are deliberate:
+  a host reads `/CNAME`, `/.nojekyll`, or `/_redirects` as configuration rather than serving it,
+  and this repository's own `docs/CNAME` is one.
+  The author checks the files a browser will fetch and leaves those out.
   It writes into a temporary directory and swaps it into place,
   so a failed build never leaves half a site behind.
 - **`develop(site, watch=...)`** is the dev server.
-  It calls `site()`, writes the result to a temporary directory,
+  It calls `site()` in a worker thread (`asyncio.to_thread`),
+  so serving and the reload stream keep running during a rebuild,
+  and a build that raises leaves the last good site serving and reports the error.
+  It writes the result to a temporary directory,
   and serves it with `without-asgi`'s `inventory` and `serve_asset`,
   so it serves the bytes a deploy would,
   with the existing conditional, range, compression, and trailing-slash handling,
@@ -336,8 +355,10 @@ every example that wanted one turned out to know its answer earlier.
   file changes are events, and the current site is a behavior the server samples.
   The watcher is a `Stream` of change events over a set of directory trees,
   written for this package:
-  `without-configmap`'s `watch_config` is shaped around one mount's
-  `..data` symlink swap, which is too narrow for a tree of content.
+  `without-configmap`'s `watch_config` watches one directory
+  and reparses all of it on any change,
+  while `develop` watches several roots and has to know *which* paths changed,
+  since a `.py` edit restarts the process rather than rebuilding.
   Live reload is an SSE stream (`event_stream`) announcing that the site moved on.
 
 ## Packages
@@ -358,7 +379,7 @@ without-site  <──  a docs generator, a blog, a without-web app
   with the same per-node functions to restyle it,
   and with raw HTML escaped rather than passed through.
 - **`without-site`** holds functions over a site as a path-keyed mapping of bytes
-  (`write`, `develop`, `disjoint`, `hashed`, `copy_tree`, `with_precompressed`)
+  (`write`, `develop`, `disjoint`, `hashed`, `copy_tree`, `with_precompressed`, `check_media_types`)
   and over its pages as a path-keyed mapping of trees (`check_links`, `sitemap`).
   It never sees markdown.
 
@@ -428,6 +449,10 @@ The output is a `Node` tree, not `Markup`:
 `Markup` is easier to produce but opaque,
 and the search index and link check read the structure.
 `body` is a tuple, so a value holding it stays hashable and can be a cached function's argument.
+A function may return several children as a sequence,
+and the converter flattens it one level into its parent's children,
+the way `without-html`'s constructors flatten a `Node`;
+an unflattened list left in a child position would raise when rendered.
 
 The decisions the mapping settles:
 
@@ -560,7 +585,7 @@ from without_markdown import RAW_HTML, RENDERERS, converter
 
 
 def slug(node: SyntaxTreeNode) -> str:
-    text = "".join(n.content for n in node.walk() if n.type == "text")
+    text = "".join(n.content for n in node.walk() if n.type in ("text", "code_inline"))
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
@@ -573,7 +598,10 @@ def link(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
     if href.startswith("post:"):
         href = post_path(href.removeprefix("post:"))
     external = href.startswith(("http://", "https://"))
-    return a(attrs={"href": href, "rel": "noopener" if external else None}, children=children)
+    return a(
+        attrs={"href": href, "target": "_blank" if external else None, "rel": "noopener" if external else None},
+        children=children,
+    )
 
 
 def fence(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
@@ -599,8 +627,10 @@ A heading gets its anchor while its text is in hand,
 a `post:` link becomes the post's URL through the same `post_path` the post is written at,
 a mermaid fence becomes `<pre class="mermaid">` instead of a code block
 that something would later have to find,
-and `rel="noopener"` is set on the links that need it as they are made
-(`None` drops the attribute from the rest).
+and external links open in a new tab with `rel="noopener"` as they are made
+(`None` drops both attributes from the rest).
+Two headings with the same text get the same `id`;
+a site that cares numbers repeats in its own `slug`.
 
 ### Posts with front matter
 
@@ -747,8 +777,11 @@ from without_html import code, h3, section
 
 
 def resolve(dotted: str) -> object:
-    module, _, name = dotted.rpartition(".")
-    return getattr(importlib.import_module(module), name)
+    package, _, rest = dotted.partition(".")
+    target: object = importlib.import_module(package)
+    for name in rest.split("."):  # a method is an attribute of its class, not of a module
+        target = getattr(target, name)
+    return target
 
 
 def api_url(dotted: str) -> str:
@@ -759,11 +792,12 @@ def api_url(dotted: str) -> str:
 def build_api_entry(dotted: str) -> Node:
     target = resolve(dotted)
     name = dotted.rpartition(".")[2]
+    signature = inspect.signature(target) if callable(target) else ""  # a type alias or constant has none
     return section(
         cls="api",
         attrs={"id": dotted},
         children=[
-            h3(children=code(children=f"{name}{inspect.signature(target)}")),
+            h3(children=code(children=f"{name}{signature}")),
             *docs(inspect.getdoc(target) or "").body,
         ],
     )
@@ -821,7 +855,7 @@ def search_entry(path: str, page: Element) -> dict[str, object]:
     found = tuple(elements(page))  # every element, depth first
     return {
         "url": path,
-        "title": next(text_of(e) for e in found if e.tag == "h1"),
+        "title": next((text_of(e) for e in found if e.tag == "h1"), path),
         "headings": [{"id": attribute(e, "id"), "text": text_of(e)} for e in found if e.tag in ("h2", "h3")],
         "text": " ".join(text_of(e) for e in found if e.tag == "main"),
     }
@@ -839,20 +873,33 @@ Which client-side library searches `search.json` is the site's choice.
 ### Checking and writing
 
 ```python
-from without_site import check_links, directory_index, html_suffix, sitemap, with_precompressed, write
+from without_site import (
+    check_links,
+    check_media_types,
+    directory_index,
+    disjoint,
+    html_suffix,
+    sitemap,
+    with_precompressed,
+    write,
+)
 
-files = disjoint(files, {"/sitemap.xml": ElementTree.tostring(sitemap(files.keys(), base="https://example.com"))})
+files = disjoint(files, {"/sitemap.xml": ElementTree.tostring(sitemap(pages.keys(), base="https://example.com"))})
 check_links(pages, known=files.keys())  # raises naming every internal href, src, or #fragment that does not resolve
-files = with_precompressed(files, codings=("br", "gzip"))  # adds /style.3f9a1c.css.br and friends
+check_media_types(files)  # raises naming every path whose extension names no media type
+files = disjoint(files, {"/CNAME": b"example.com\n"})  # read by the host, not served, so added after the check
+files = with_precompressed(files, codings=("br", "zstd", "gzip"))  # adds /style.3f9a1c.css.br and friends
 
 write(files, Path("public"), file_for=directory_index)  # /posts/a/ -> posts/a/index.html
 write(files, Path("public"), file_for=html_suffix)  # /posts/a/ -> posts/a.html
 ```
 
-`with_precompressed` adds `.br` and `.gz` copies beside each compressible file,
-the sidecar suffixes `inventory` already serves when a client accepts them
-(`.gz`, `.zst`, and `.br`),
+`with_precompressed` adds `.br`, `.zst`, and `.gz` copies beside each compressible file,
+the sidecar suffixes `inventory` already serves when a client accepts them,
 so the dev server and a static host serve the same precompressed bytes.
+The codings have to cover `inventory`'s own (brotli, zstd, and gzip by default):
+for a coding with no sidecar it compresses in memory and logs the missing file,
+so a browser accepting zstd would get bytes from the dev server that the host never had.
 
 ### A dev server
 
@@ -861,7 +908,8 @@ import asyncio
 
 from without_site.dev import develop
 
-asyncio.run(develop(site, watch=[Path("content"), Path("static"), Path("style.css")], port=8123))
+watched = [Path("content"), Path("static"), Path("style.css"), Path(__file__)]
+asyncio.run(develop(site, watch=watched, port=8123))
 ```
 
 `develop` calls `site()` when a watched file changes,
@@ -871,7 +919,11 @@ It calls the same function `write(site(), ...)` does,
 so the dev build and the production build cannot drift.
 The process stays alive between rebuilds, which is what lets the author's caches
 make a rebuild cost only what changed;
-a change to a `.py` file restarts it.
+a change to a watched `.py` file restarts it.
+Only watched files count,
+so the script's own source is in `watch`,
+and a docs build that reads `packages/` through `inspect` watches `packages/` too,
+or an edited docstring is served from a stale cache.
 
 ### Markdown in a `without-web` app
 
@@ -945,27 +997,27 @@ Two consumers, chosen to pull in different directions:
 
 ### The library holds no site value
 
-Earlier versions of this plan gave the library a site value,
-and each refinement of it hit a problem the author's own Python already solved:
+Each form a library-held site value can take
+hits a problem the author's own Python already solves:
 
-- **A `Page` for HTML trees and a `File` for bytes** privileged HTML in the core
-  and made every non-HTML function encode its own output.
+- **A `Page` for HTML trees and a `File` for bytes** privileges HTML in the core
+  and makes every non-HTML function encode its own output.
 - **One `Resource` type**, holding a path, a function, and its arguments,
-  needed `site.select(post_page)` to recover the types it had erased into a mixed container.
-  An author holding `posts: list[Post]` has never lost them.
-- **An encoder table keyed by extension** could not express two ways to make a PNG
+  needs `site.select(post_page)` to recover the types it erased into a mixed container.
+  An author holding `posts: list[Post]` never loses them.
+- **An encoder table keyed by extension** cannot express two ways to make a PNG
   (Pillow and matplotlib) without dispatching on the value's type inside one entry.
-  An encoder on each resource fixed that, at the cost of every resource naming one.
+  An encoder on each resource fixes that, at the cost of every resource naming one.
   An author who encodes each value where they make it needs neither.
 - **A resource depending on another's value** (a search index over every page,
-  a page linking to a hashed bundle) called for a dependency graph,
-  and a transform that changed a value's type called for re-pairing it with an encoder.
+  a page linking to a hashed bundle) calls for a dependency graph,
+  and a transform that changes a value's type calls for re-pairing it with an encoder.
   The script's call order is already that graph,
   and a value of a new type is a new variable.
-- **Cross-links between posts** looked circular until paths were separated from values:
+- **Cross-links between posts** look circular until paths are separated from values:
   a link needs its target's path, which the script computes from parsed data first.
 
-What the site value bought was the library being able to run steps for the author:
+What a site value buys is the library being able to run steps for the author:
 detect duplicate paths on every add, key a cache on each resource's arguments,
 and build only the page a dev server was asked for.
 The first two are the author's (`disjoint` and `functools.cache`),
@@ -980,7 +1032,8 @@ and `develop` does not have to change.
 - **Pages are keyed by URL strings.**
   A page links to another by computing the path the target is written at
   (`style.path`, `post_path(slug)`),
-  which is what `url_for` gives a `without-web` handler, without routes or a `without-web` dependency.
+  which is what `url_for` gives a `without-web` handler,
+  without routes or a `without-web` dependency.
   The link check proves every internal link resolves.
 - **`without-html` gains no XML mode.**
   It refuses `element("link")`, since `link` is an HTML void element,
@@ -992,7 +1045,8 @@ and `develop` does not have to change.
   while the rest of the package needs only `without-html`.
   It becomes a package of its own only if it grows into one.
 - **Reading a tree is `without-html`'s job.**
-  The search index and link check need `elements(node)`, `attribute(element, name)`, and `text_of(node)`,
+  The search index and link check need
+  `elements(node)`, `attribute(element, name)`, and `text_of(node)`,
   and only `without-html` knows the stored form they have to read:
   attribute values are escaped when an element is built,
   while text children are kept raw and escaped when rendered.
@@ -1017,7 +1071,8 @@ and `develop` does not have to change.
   Rendering is cheap per
   [`just bench-render`](../docs/without-html/index.md#what-it-costs),
   and markdown parsing is probably the larger cost, but neither is measured on a site.
-  A benchmark of the example site times parsing, building, encoding, precompressing, and writing separately,
+  A benchmark of the example site times
+  parsing, building, encoding, precompressing, and writing separately,
   cold and with warm caches,
   with a directory of binary assets large enough that copying them is not free.
 
@@ -1054,10 +1109,12 @@ Markdown to a written directory, end to end, for one small site.
 - [ ] `without-markdown`: a converter over markdown-it-py with per-node functions,
   escaped raw HTML by default, and front matter returned as text
 - [ ] `without-site`: `write` with the URL-to-file mapping as an argument,
-  `disjoint`, `hashed`, and `check_links`, with tests on the pure functions
+  `disjoint`, `hashed`, `check_links`, and `check_media_types`, with tests on the pure functions
 - [ ] An `integration` example site: posts, an index, and tag pages,
   written as a `site()` function in parse, build, and encode phases
-- [ ] A benchmark of the example site, timing parsing, building, encoding, precompressing, and writing separately,
+- [ ] A benchmark of the example site,
+  timing parsing, building, encoding, precompressing, and writing separately,
   cold and with warm caches, with a directory of binary assets alongside the posts
-- [ ] `develop`: rebuild on file change, serve through `inventory` and `serve_asset`, reload over SSE,
+- [ ] `develop`: rebuild on file change in a worker thread,
+  serve through `inventory` and `serve_asset`, reload over SSE,
   shipped as the `without-site[dev]` extra
