@@ -5,7 +5,9 @@ from pathlib import Path
 from pathlib import PurePosixPath
 
 import pytest
-from without_site import html_suffix
+from without_site import DIRECTORY_INDEX
+from without_site import HTML_SUFFIX
+from without_site import Layout
 from without_site import write
 
 
@@ -45,7 +47,7 @@ def test_each_path_is_written_to_the_file_its_layout_names(tmp_path: Path) -> No
 
 
 def test_the_layout_is_an_argument(tmp_path: Path) -> None:
-    write({"/": b"home", "/posts/a/": b"post"}, tmp_path / "public", file_for=html_suffix)
+    write({"/": b"home", "/posts/a/": b"post"}, tmp_path / "public", layout=HTML_SUFFIX)
 
     assert tree(tmp_path / "public") == {"index.html": b"home", "posts/a.html": b"post"}
 
@@ -72,6 +74,16 @@ def test_the_site_is_built_away_from_the_directorys_parent(tmp_path: Path) -> No
     write(site, tmp_path / "public")
 
     assert site.seen == [["public"], ["public"]]
+
+
+def test_the_site_is_built_away_from_the_working_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")
+    site = WatchedSite({"/": b"home", "/about/": b"about"}, watched=tmp_path / "work")
+
+    write(site, tmp_path / "public")
+
+    assert site.seen == [[], []]
 
 
 def test_a_build_that_fails_partway_leaves_the_previous_site(tmp_path: Path) -> None:
@@ -115,6 +127,15 @@ def test_a_directory_holding_the_working_directory_is_refused(tmp_path: Path, mo
         ({"/a/": b"", "/a/index.html": b""}, "/a/ and /a/index.html are both a/index.html"),
         ({"/a": b"", "/a/b": b""}, "/a is a, which other paths need as a directory"),
         (
+            {"/Logo.png": b"", "/logo.png": b""},
+            "/Logo.png and /logo.png are Logo.png and logo.png, one file where case is ignored",
+        ),
+        (
+            {"/caf\u00e9.txt": b"", "/cafe\u0301.txt": b""},
+            "/caf\u00e9.txt and /cafe\u0301.txt are caf\u00e9.txt and cafe\u0301.txt, one file where case is ignored",
+        ),
+        ({"/A": b"", "/a/b": b""}, "/A is A, which other paths need as a directory"),
+        (
             {"/a/": b"", "/a/index.html": b"", "/b": b"", "/b/c": b""},
             "/a/ and /a/index.html are both a/index.html; /b is b, which other paths need as a directory",
         ),
@@ -135,7 +156,7 @@ def test_a_layout_naming_a_file_outside_the_directory_is_refused(tmp_path: Path,
     with pytest.raises(
         ValueError, match=f"^{re.escape(f"'/' lays out as {file!r}, which is not inside the directory")}$"
     ):
-        write({"/": b""}, tmp_path / "public", file_for=lambda path: PurePosixPath(file))
+        write({"/": b""}, tmp_path / "public", layout=Layout(lambda path: PurePosixPath(file), DIRECTORY_INDEX.url_for))
 
     assert sorted(entry.name for entry in tmp_path.iterdir()) == []
 

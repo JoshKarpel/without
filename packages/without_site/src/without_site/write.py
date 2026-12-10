@@ -9,28 +9,30 @@ byte is written, so a site that cannot be laid out fails with nothing changed.
 from __future__ import annotations
 
 import shutil
+import unicodedata
+from collections.abc import Callable
 from collections.abc import Mapping
 from pathlib import Path
 from pathlib import PurePosixPath
 from secrets import token_hex
 from tempfile import TemporaryDirectory
 
-from without_site.paths import FileFor
-from without_site.paths import directory_index
+from without_site.paths import DIRECTORY_INDEX
+from without_site.paths import Layout
 from without_site.paths import segments_of
 
 
-def write(files: Mapping[str, bytes], directory: Path, *, file_for: FileFor = directory_index) -> None:
+def write(files: Mapping[str, bytes], directory: Path, *, layout: Layout = DIRECTORY_INDEX) -> None:
     """
-    Replace `directory` with a tree holding `files`, each at the file `file_for` names.
+    Replace `directory` with a tree holding `files`, each at the file `layout` names.
 
     ```python
     write(files, Path("public"))  # /posts/a/ -> public/posts/a/index.html
-    write(files, Path("public"), file_for=html_suffix)  # /posts/a/ -> public/posts/a.html
+    write(files, Path("public"), layout=HTML_SUFFIX)  # /posts/a/ -> public/posts/a.html
     ```
 
     How a page's URL becomes a file depends on the host, so it is an argument; the
-    default, `directory_index`, is the layout most hosts serve as they are.
+    default, `DIRECTORY_INDEX`, is the layout most hosts serve as they are.
 
     The files are written into a temporary directory (under `TMPDIR`, by `tempfile`'s
     rules), which takes `directory`'s place only once every file is written, so a build
@@ -43,8 +45,11 @@ def write(files: Mapping[str, bytes], directory: Path, *, file_for: FileFor = di
     Raises `ValueError`, before writing anything, for a path that could land outside the
     directory (see `segments_of`), and for two paths that land on one file, such as
     `/a/` and `/a/index.html`, or on a file and a directory, such as `/a` and `/a/b`.
+    Files are compared as a case-insensitive filesystem compares them, so `/Logo.png`
+    and `/logo.png` collide on every system rather than only on the ones that would
+    silently write one over the other.
     """
-    layout = laid_out(files, file_for)
+    placed = laid_out(files, layout.file_for)
     target = directory.resolve()
     if Path.cwd().resolve().is_relative_to(target):
         raise ValueError(f"refusing to replace {target}, which holds the working directory")
@@ -56,7 +61,7 @@ def write(files: Mapping[str, bytes], directory: Path, *, file_for: FileFor = di
         # unreadable to a web server running as anyone else. `mkdir` follows the umask.
         built = Path(scratch, "site")
         built.mkdir()
-        for file, path in layout.items():
+        for file, path in placed.items():
             destination = built.joinpath(file)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(files[path])
@@ -64,7 +69,7 @@ def write(files: Mapping[str, bytes], directory: Path, *, file_for: FileFor = di
         replace_directory(built, target)
 
 
-def laid_out(files: Mapping[str, bytes], file_for: FileFor) -> dict[PurePosixPath, str]:
+def laid_out(files: Mapping[str, bytes], file_for: Callable[[str], PurePosixPath]) -> dict[PurePosixPath, str]:
     """
     The file each path in `files` is written to, refusing any layout that cannot be
     written: a path or a file that could escape the directory, and collisions.
@@ -72,25 +77,44 @@ def laid_out(files: Mapping[str, bytes], file_for: FileFor) -> dict[PurePosixPat
     `file_for` is checked as well as the path it is given, since a custom one could
     return an absolute path or climb out with `..`.
     """
-    layout: dict[PurePosixPath, str] = {}
+    placed: dict[PurePosixPath, str] = {}
+    claimed: dict[str, tuple[PurePosixPath, str]] = {}
     collisions: list[str] = []
     for path in files:
         segments_of(path)
         file = file_for(path)
         if file.is_absolute() or not file.parts or ".." in file.parts:
             raise ValueError(f"{path!r} lays out as {str(file)!r}, which is not inside the directory")
-        if (other := layout.get(file)) is not None:
-            collisions.append(f"{other} and {path} are both {file}")
-        layout[file] = path
-    directories = {parent for file in layout for parent in file.parents}
+        if (earlier := claimed.get(folded(file))) is not None:
+            other_file, other = earlier
+            collisions.append(
+                f"{other} and {path} are both {file}"
+                if other_file == file
+                else f"{other} and {path} are {other_file} and {file}, one file where case is ignored"
+            )
+        claimed[folded(file)] = (file, path)
+        placed[file] = path
+    directories = {folded(parent) for file in placed for parent in file.parents}
     collisions.extend(
         f"{path} is {file}, which other paths need as a directory"
-        for file, path in layout.items()
-        if file in directories
+        for file, path in placed.items()
+        if folded(file) in directories
     )
     if collisions:
         raise ValueError("paths collide when laid out as files: " + "; ".join(collisions))
-    return layout
+    return placed
+
+
+def folded(file: PurePosixPath) -> str:
+    """
+    `file` as a filesystem that ignores case and Unicode normalization (APFS, as macOS
+    formats it by default) compares names, so two that are one file there collide.
+
+    `casefold` is stricter than any one filesystem's folding (it equates `ß` with `ss`),
+    so it may refuse two names a given filesystem keeps apart, which is the direction
+    to err in for a check that exists to catch the names one does not.
+    """
+    return unicodedata.normalize("NFC", str(file).casefold())
 
 
 def beside(target: Path) -> Path:

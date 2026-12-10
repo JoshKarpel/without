@@ -3,9 +3,9 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 
 import pytest
-from without_site import FileFor
-from without_site import directory_index
-from without_site import html_suffix
+from without_site import DIRECTORY_INDEX
+from without_site import HTML_SUFFIX
+from without_site import Layout
 
 
 @pytest.mark.parametrize(
@@ -19,7 +19,7 @@ from without_site import html_suffix
     ],
 )
 def test_directory_index_gives_each_page_a_directory(path: str, file: str) -> None:
-    assert directory_index(path) == PurePosixPath(file)
+    assert DIRECTORY_INDEX.file_for(path) == PurePosixPath(file)
 
 
 @pytest.mark.parametrize(
@@ -32,7 +32,7 @@ def test_directory_index_gives_each_page_a_directory(path: str, file: str) -> No
     ],
 )
 def test_html_suffix_names_each_page_as_a_file(path: str, file: str) -> None:
-    assert html_suffix(path) == PurePosixPath(file)
+    assert HTML_SUFFIX.file_for(path) == PurePosixPath(file)
 
 
 @pytest.mark.security("a site path cannot name a file outside the directory it is written to")
@@ -40,7 +40,21 @@ def test_html_suffix_names_each_page_as_a_file(path: str, file: str) -> None:
     "path",
     ["posts/", "", "//", "/../etc/passwd", "/posts/../../x", "/./a", "/a//b", "/a\\..\\b", "/a\0b"],
 )
-@pytest.mark.parametrize("file_for", [directory_index, html_suffix])
-def test_a_path_that_could_escape_or_alias_is_refused(path: str, file_for: FileFor) -> None:
+@pytest.mark.parametrize("layout", [DIRECTORY_INDEX, HTML_SUFFIX], ids=["directory index", "html suffix"])
+def test_a_path_that_could_escape_or_alias_is_refused(path: str, layout: Layout) -> None:
     with pytest.raises(ValueError, match="site path"):
-        file_for(path)
+        layout.file_for(path)
+
+
+@pytest.mark.parametrize(
+    ("layout", "path", "url"),
+    [
+        (DIRECTORY_INDEX, "/posts/hello/", "/posts/hello/"),
+        (DIRECTORY_INDEX, "/style.css", "/style.css"),
+        (HTML_SUFFIX, "/", "/"),
+        (HTML_SUFFIX, "/posts/hello/", "/posts/hello"),
+        (HTML_SUFFIX, "/style.css", "/style.css"),
+    ],
+)
+def test_each_layout_serves_a_page_at_the_url_its_host_does(layout: Layout, path: str, url: str) -> None:
+    assert layout.url_for(path) == url

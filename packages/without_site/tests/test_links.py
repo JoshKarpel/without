@@ -13,15 +13,20 @@ from without_html import link
 from without_html import p
 from without_html import source
 from without_html import video
+from without_site import DIRECTORY_INDEX
+from without_site import HTML_SUFFIX
 from without_site import BrokenLink
 from without_site import BrokenLinksError
+from without_site import Layout
 from without_site import check_links
 
 
-def broken(pages: dict[str, Node], known: set[str] | None = None) -> tuple[BrokenLink, ...]:
+def broken(
+    pages: dict[str, Node], known: set[str] | None = None, layout: Layout = DIRECTORY_INDEX
+) -> tuple[BrokenLink, ...]:
     """The links `check_links` reports, or none when it passes."""
     try:
-        check_links(pages, known=pages.keys() if known is None else known)
+        check_links(pages, known=pages.keys() if known is None else known, layout=layout)
     except BrokenLinksError as error:
         return error.links
     return ()
@@ -70,6 +75,19 @@ def test_a_fragment_can_name_an_anchor_by_its_name() -> None:
 @pytest.mark.parametrize("href", ["#", "#top", "#TOP", ""])
 def test_links_to_the_top_of_the_page_need_no_element(href: str) -> None:
     assert broken({"/": a(attrs={"href": href})}) == ()
+
+
+def test_a_link_uses_the_url_the_layout_serves_its_page_at() -> None:
+    pages: dict[str, Node] = {"/": [a(attrs={"href": "/posts/a"}), a(attrs={"href": "/posts/a/"})], "/posts/a/": p()}
+
+    assert broken(pages, layout=HTML_SUFFIX) == (BrokenLink("/", "href", "/posts/a/", "no such path"),)
+
+
+def test_a_relative_link_resolves_against_the_url_its_page_is_served_at() -> None:
+    pages: dict[str, Node] = {"/posts/a/": a(attrs={"href": "b#intro"}), "/posts/b/": h2(attrs={"id": "intro"})}
+
+    assert broken(pages, layout=HTML_SUFFIX) == ()
+    assert broken(pages) == (BrokenLink("/posts/a/", "href", "b#intro", "no such path"),)
 
 
 def test_a_fragment_alone_refers_to_the_page_it_is_on_as_keyed() -> None:

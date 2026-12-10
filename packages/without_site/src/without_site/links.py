@@ -21,6 +21,9 @@ from without_html import Node
 from without_html import attribute
 from without_html import elements_in
 
+from without_site.paths import DIRECTORY_INDEX
+from without_site.paths import Layout
+
 # The attributes that name a URL a browser follows or fetches, by element. `srcset`
 # holds several URLs, so it is read by `srcset_urls`; the rest hold one. Attributes that
 # name a URL nobody fetches (`cite` on a blockquote) are left out, since a stale one
@@ -80,32 +83,38 @@ class BrokenLinksError(ValueError):
         return (BrokenLinksError, (self.links,))
 
 
-def check_links(pages: Mapping[str, Node], known: Iterable[str]) -> None:
+def check_links(pages: Mapping[str, Node], known: Iterable[str], *, layout: Layout = DIRECTORY_INDEX) -> None:
     """
     Raise `BrokenLinksError` naming every internal link in `pages` that does not resolve.
 
     ```python
     check_links(pages, known=files.keys())
+    check_links(pages, known=files.keys(), layout=HTML_SUFFIX)  # the layout `write` used
     ```
 
     `pages` maps each page's path to its tree; `known` is every path the site writes,
     pages included, so a link to an asset that was never added to the files fails
-    here rather than in a browser. A link is internal when it names no scheme and no
-    host. A relative one resolves against the page it is on, its query is ignored, and
-    it is percent-decoded before the lookup, since a site's keys are decoded paths. A
+    here rather than in a browser. A link has to use the URL `layout` serves its target
+    at: under `HTML_SUFFIX`, the page `/posts/a/` is linked as `/posts/a`.
+
+    A link is internal when it names no scheme and no host. A relative one resolves
+    against the URL its page is served at, its query is ignored, and it is
+    percent-decoded before the lookup, since a site's keys are decoded paths. A
     `#fragment` on a link to a page in `pages` must match an element's `id` (or an
-    `<a name>`) there; a fragment on a link to any other file is not checked.
+    `<a name>`) there; a fragment on a link to any other file is not checked. A page's
+    `<base href>` is not read, so relative links on a page that has one are resolved
+    against the page itself.
 
     Links inside `Markup` are not read, since the tree holds a string there rather than
     elements: raw HTML passed through from markdown is the author's to check.
     """
-    paths = frozenset(known)
+    served = {layout.url_for(path): path for path in known}
     anchors: dict[str, frozenset[str]] = {}
     broken: list[BrokenLink] = []
     for page, tree in pages.items():
         for element in elements_in(tree):
             for name, url in urls_of(element):
-                reason = unresolved(page, url, paths, pages, anchors)
+                reason = unresolved(layout.url_for(page), url, served, pages, anchors)
                 if reason is not None:
                     broken.append(BrokenLink(page, name, url, reason))
     if broken:
@@ -152,23 +161,25 @@ def srcset_urls(value: str) -> Iterator[str]:
 
 
 def unresolved(
-    page: str,
+    base: str,
     url: str,
-    paths: frozenset[str],
+    served: Mapping[str, str],
     pages: Mapping[str, Node],
     anchors: dict[str, frozenset[str]],
 ) -> str | None:
     """
-    Why `url`, written on `page`, does not resolve, or `None` when it does or is external.
+    Why `url`, written on the page served at `base`, does not resolve, or `None` when it
+    does or is external.
 
-    `anchors` caches each target page's fragment names, so a page linked from every
-    other page is walked once rather than once per link.
+    `served` maps each URL the site serves to its path. `anchors` caches each target
+    page's fragment names, so a page linked from every other page is walked once rather
+    than once per link.
     """
     parts = urlsplit(url)
     if parts.scheme or parts.netloc:
         return None
-    target = unquote(urljoin(page, parts.path)) if parts.path else page
-    if target not in paths:
+    target = served.get(unquote(urljoin(base, parts.path)) if parts.path else base)
+    if target is None:
         return "no such path"
     if not parts.fragment or target not in pages:
         return None

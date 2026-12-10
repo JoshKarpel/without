@@ -13,7 +13,8 @@
   deeper than `MAX_DEPTH` raises `ValueError` rather than overflowing the recursion limit.
 - **`without-site`**, a new package: a static site as a mapping from URL paths to bytes,
   which the author's own script builds. `write` replaces a directory with the site's
-  files, laid out by `directory_index` or `html_suffix`; `disjoint` merges mappings and
+  files, laid out by a `Layout` (`DIRECTORY_INDEX` or `HTML_SUFFIX`) that `check_links`
+  resolves links by too; `disjoint` merges mappings and
   raises on a repeated path; `hashed` fingerprints an asset's path with its bytes; and
   `check_links` and `check_media_types` raise naming every internal link that does not
   resolve and every file a host could not give a media type.

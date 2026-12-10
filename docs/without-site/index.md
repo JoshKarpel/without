@@ -104,8 +104,8 @@ becomes `/bundle.3f9a1c0b7d2e.tar.gz` and is still served as a gzipped tar, and 
 version stays whole (`/jquery-3.7.1.min.3f9a1c0b7d2e.js`).
 
 The path changes exactly when the bytes do, so a host can tell browsers to keep the file
-forever (`without_asgi.IMMUTABLE_CACHE_CONTROL`). The layout takes `style.path` as an
-argument, the way a `without-web` handler links to a route with `url_for`, so the URL is
+forever (`without_asgi.IMMUTABLE_CACHE_CONTROL`). The page function takes `style.path` as
+an argument, the way a `without-web` handler links to a route with `url_for`, so the URL is
 known where the page is built rather than found and replaced in every page afterwards. The
 `Hashed` value keeps the bytes with the path, so the file written is the one the
 fingerprint was computed from; if it is never added to the files, the link check fails.
@@ -119,13 +119,16 @@ rest), so a stylesheet, an image, or a script that was never added to the files 
 rather than in a browser.
 
 - A link is internal when it names no scheme and no host; external links are not fetched.
-- A relative link resolves against the page it is on, its query is ignored, and it is
-  percent-decoded before the lookup, since the site's keys are decoded paths.
+- A link has to use the URL the host serves its target at, which the layout says (see
+  below): pass `check_links` the same `layout` as `write`.
+- A relative link resolves against the URL its page is served at, its query is ignored,
+  and it is percent-decoded before the lookup, since the site's keys are decoded paths. A
+  page's `<base href>` is not read.
 - A `#fragment` on a link to a page in `pages` must match an element's `id`, or an
   `<a name>`, on that page. `#top` needs no element, as in a browser. A fragment on a link
   to a file that is not a page is not checked.
-- A trailing slash matters: `/posts/a` and `/posts/a/` are different paths, and a link to
-  the first does not resolve to the second.
+- A trailing slash matters: under the default layout a page is served at `/posts/a/`, and
+  a link to `/posts/a` does not resolve to it, even though most hosts would redirect it.
 
 The links are on the error's `links` as `BrokenLink` values, so a tool can show them
 without parsing the message. Links inside `Markup`, such as raw HTML a markdown converter
@@ -141,24 +144,31 @@ browser fetches, then add those.
 ## Writing replaces the directory
 
 `write(files, directory)` replaces `directory` with a tree holding exactly `files`. How a
-page's URL becomes a file depends on the host, so it is an argument:
+page's URL becomes a file, and which URL the host then serves that file at, depends on
+the host, so it is an argument, a `Layout`:
 
 ```python
-write(files, Path("public"))  # directory_index: /posts/a/ -> posts/a/index.html
-write(files, Path("public"), file_for=html_suffix)  # /posts/a/ -> posts/a.html
+write(files, Path("public"))  # DIRECTORY_INDEX: /posts/a/ -> posts/a/index.html, at /posts/a/
+write(files, Path("public"), layout=HTML_SUFFIX)  # /posts/a/ -> posts/a.html, at /posts/a
 ```
 
 Under either, `/` is `index.html` and any other file is written at its own path. A host
-with another convention takes a function of your own from a URL path to a relative
-`PurePosixPath`.
+with another convention takes a `Layout` of your own: a `file_for` from a URL path to a
+relative `PurePosixPath`, and a `url_for` from a path to the URL a link to it has to use.
+The two are one value because they describe one host, and `check_links` takes the same
+one, so a site written for a host is checked against the URLs that host serves.
 
 Everything that could fail is decided before a byte is written. A key that could land
 outside the directory (`..`, an empty or `.` segment, a backslash) raises, and so do two
 keys that land on one file (`/a/` and `/a/index.html`) or on a file and a directory (`/a`
-and `/a/b`). The files are then written into a temporary directory (under `TMPDIR`), which
-takes `directory`'s place once every file is written, so a build that fails partway leaves
-the previous site where it was rather than half of a new one, and leaves nothing beside it
-in a repository's working tree.
+and `/a/b`). Files are compared the way macOS compares them by default, ignoring case
+and Unicode normalization, so `/Logo.png` and `/logo.png` are refused on every system
+rather than written over one another on the ones that fold them.
+
+The files are then written into a temporary directory (under `TMPDIR`), which takes
+`directory`'s place once every file is written, so a build that fails partway leaves the
+previous site where it was rather than half of a new one, and leaves nothing beside it in
+a repository's working tree.
 
 Whatever `directory` held before is deleted, so point it at a build's output and nothing
 else. It refuses a directory that holds the working directory, the likeliest way to point

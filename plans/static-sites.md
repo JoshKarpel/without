@@ -897,25 +897,33 @@ Which client-side library searches `search.json` is the site's choice.
 
 ```python
 from without_site import (
+    DIRECTORY_INDEX,
+    HTML_SUFFIX,
     check_links,
     check_media_types,
-    directory_index,
     disjoint,
-    html_suffix,
     sitemap,
     with_precompressed,
     write,
 )
 
 files = disjoint(files, {"/sitemap.xml": ElementTree.tostring(sitemap(pages.keys(), base="https://example.com"))})
-check_links(pages, known=files.keys())  # raises naming every internal href, src, or #fragment that does not resolve
+check_links(
+    pages, known=files.keys(), layout=DIRECTORY_INDEX
+)  # raises naming every internal href, src, or #fragment that does not resolve
 check_media_types(files)  # raises naming every path whose extension names no media type
 files = disjoint(files, {"/CNAME": b"example.com\n"})  # read by the host, not served, so added after the check
 files = with_precompressed(files, codings=("br", "zstd", "gzip"))  # adds /style.3f9a1c.css.br and friends
 
-write(files, Path("public"), file_for=directory_index)  # /posts/a/ -> posts/a/index.html
-write(files, Path("public"), file_for=html_suffix)  # /posts/a/ -> posts/a.html
+write(files, Path("public"), layout=DIRECTORY_INDEX)  # /posts/a/ -> posts/a/index.html, served at /posts/a/
+write(files, Path("public"), layout=HTML_SUFFIX)  # /posts/a/ -> posts/a.html, served at /posts/a
 ```
+
+The layout is one value passed to both calls,
+because the file a page is written as and the URL a host serves it at
+describe the same host:
+under `HTML_SUFFIX` a link to `/posts/a/` is broken,
+and `check_links` has to know that to say so.
 
 `with_precompressed` adds `.br`, `.zst`, and `.gz` copies beside each compressible file,
 the sidecar suffixes `inventory` already serves when a client accepts them,
