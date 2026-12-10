@@ -6,7 +6,8 @@
 
 - **`without-dag`**: `drive`, `evaluate`, and `Graph.build` take `pause_every`, a
   `timedelta` after which a run gives the event loop a turn before handling its next
-  completion. `timedelta(0)` gives one per node; the default, `None`, never does.
+  completion or starting its next node. `timedelta(0)` gives at least one per node;
+  the default, `None`, never does.
 
 ### Changed
 

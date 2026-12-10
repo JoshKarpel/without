@@ -40,9 +40,14 @@ async def streams_client(base: str, size: int) -> AsyncIterator[Fetch]:
             writer.write(b"GET %s HTTP/1.1\r\nhost: %s\r\n\r\n" % (path.encode(), host.encode()))
             head = await reader.readuntil(b"\r\n\r\n")
             start = head.lower().index(b"content-length:") + len(b"content-length:")
-            return await reader.readexactly(int(head[start : head.index(b"\r\n", start)]))
-        finally:
-            idle.put_nowait((reader, writer))
+            body = await reader.readexactly(int(head[start : head.index(b"\r\n", start)]))
+        except BaseException:
+            # A fetch that failed partway leaves the response half read, so the next
+            # fetch on this connection would read its tail as a new response head.
+            writer.close()
+            raise
+        idle.put_nowait((reader, writer))
+        return body
 
     try:
         yield fetch

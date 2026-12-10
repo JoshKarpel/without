@@ -70,6 +70,18 @@ def test_the_collector_stays_off_after_the_block_when_it_was_off_before() -> Non
         gc.enable()
 
 
+def test_the_collector_is_on_inside_the_block_when_asked_even_if_it_was_off_before() -> None:
+    gc.disable()
+    try:
+        with collector(enabled=True):
+            enabled_inside = gc.isenabled()
+        enabled_after = gc.isenabled()
+    finally:
+        gc.enable()
+
+    assert (enabled_inside, enabled_after) == (True, False)
+
+
 def test_the_comparison_lists_fastest_first_with_each_ratio_to_the_floor(capsys: pytest.CaptureFixture[str]) -> None:
     print_comparison(
         {"slow": Timing((3_000.0, 3_000.0)), "floor": Timing((1_000.0, 1_100.0, 1_100.0))},

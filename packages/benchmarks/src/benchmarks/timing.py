@@ -49,13 +49,17 @@ class Timing:
 def collector(*, enabled: bool) -> Iterator[None]:
     """Run the block with the garbage collector on or off, restoring its state after."""
     was_enabled = gc.isenabled()
-    if not enabled:
+    if enabled:
+        gc.enable()
+    else:
         gc.disable()
     try:
         yield
     finally:
         if was_enabled:
             gc.enable()
+        else:
+            gc.disable()
 
 
 def measure(call: Callable[[], object], *, number: int, repeat: int, collect: bool = True) -> Timing:

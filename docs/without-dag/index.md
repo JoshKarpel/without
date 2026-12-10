@@ -88,10 +88,13 @@ other tasks wait, and a timeout or cancellation aimed at the caller lands only
 once the run next awaits a node that did suspend.
 That is the default, because a turn per node more than doubles a no-op node's cost.
 `pause_every` (on `drive`, `evaluate`, and `Graph.build`) bounds it:
-the run gives the loop a turn before handling a completion once that long has
-passed since the last turn it gave,
-so `timedelta(milliseconds=10)` caps how long the run holds the loop at about
-10 ms plus one node, and `timedelta(0)` gives a turn after every node.
+the run gives the loop a turn before handling a completion,
+or before starting another node in a fill that already started one,
+once that long has passed since the run last gave the loop a turn
+(by pausing, or by waiting on a node that suspended).
+So `timedelta(milliseconds=10)` caps how long the run holds the loop at about
+10 ms plus one node, even across a fan-out of nodes that never suspend,
+and `timedelta(0)` gives at least one turn per node.
 Each node starts with `loop.create_task(..., eager_start=True)`,
 so an installed task factory receives `eager_start` among its keyword arguments
 and has to accept them, as asyncio's `set_task_factory` asks.

@@ -194,7 +194,7 @@ a quiet machine (check `uptime` first), with `--help` for each one's knobs.
   inside its lifespan,
   so only routing, extraction, the handler, and encoding run.
   The contenders are the todo app in without-web (as written, and cut to the
-  peers' three routes with no middleware),
+  peers' three routes with only a not-found mapping as middleware),
   Starlette, Litestar, and FastAPI over the same core,
   against a hand-written ASGI callable.
   Agreement is on each endpoint's status and parsed JSON body.

@@ -334,6 +334,34 @@ async def test_drive_gives_the_loop_a_turn_once_pause_every_has_passed() -> None
     assert turns == 3
 
 
+async def test_drive_gives_the_loop_a_turn_between_fanned_out_nodes_once_pause_every_has_passed() -> None:
+    # Every node is ready at once, so one fill starts them all; without a check inside
+    # the fill, the whole fan-out runs before the loop gets a turn.
+    turns = 0
+    turns_at_start: list[int] = []
+
+    async def count_turns() -> None:
+        nonlocal turns
+        while True:
+            await asyncio.sleep(0)
+            turns += 1
+
+    async def hold_the_loop(args: tuple[object, ...]) -> object:
+        turns_at_start.append(turns)
+        busy_until = time.perf_counter() + 0.002  # longer than the interval
+        while time.perf_counter() < busy_until:
+            pass
+        return args[0]
+
+    plan = Plan.of([Node(f"n{index}", ("in",), hold_the_loop) for index in range(3)])
+    counter = asyncio.create_task(count_turns())
+    await asyncio.sleep(0)
+    await evaluate(plan, "n0", inputs={"in": 0}, limit=None, pause_every=timedelta(milliseconds=1))
+    counter.cancel()
+
+    assert turns_at_start == sorted(set(turns_at_start)), "nodes in one fill started without a turn between them"
+
+
 async def test_a_timeout_lands_mid_run_when_pause_every_is_set() -> None:
     # Without a turn, nodes that never suspend finish the run before the expired
     # timeout's callback can cancel it, so the block exits normally.

@@ -134,8 +134,12 @@ async def drive(
     suspend. That is the same as awaiting a coroutine that never suspends, and it
     is the default because a turn per node more than doubles a no-op node's cost.
     `pause_every` bounds it: the run gives the loop a turn
-    (`await asyncio.sleep(0)`) before handling a completion once that long has
-    passed since the last turn it gave, so `timedelta(0)` gives one per node.
+    (`await asyncio.sleep(0)`) before handling a completion,
+    or before starting another node in a fill that already started one,
+    once that long has passed since the run last gave the loop a turn
+    (by pausing or by waiting for a node that suspended).
+    So the run holds the loop for at most about `pause_every` plus one node,
+    even across a fan-out, and `timedelta(0)` gives at least one turn per node.
     `None`, the default, never gives one.
     """
     if limit is not None and limit < 1:
@@ -176,6 +180,12 @@ async def drive(
 
     try:
         while True:
+            # Whether this fill has started a node yet. A fill can start a whole fan-out,
+            # each node running to its first suspension, so `pause_every` is checked
+            # before every node after the first too, or one fill could hold the loop for
+            # the whole fan-out. The first needs no check: one just ran before handling
+            # the completion that unlocked it.
+            spawned = False
             while ready and (limit is None or len(running) < limit):
                 key = ready.popleft()
                 if key in results:
@@ -190,10 +200,14 @@ async def drive(
                     continue
                 if key not in plan.by_key:
                     raise KeyError(f"{key!r} is neither a supplied input nor a defined node")
+                if spawned and interval is not None and loop.time() - paused_at >= interval:
+                    await asyncio.sleep(0)
+                    paused_at = loop.time()
                 node = plan.by_key[key]
                 args = tuple(results[dependency] for dependency in node.dependencies)
                 release_dependencies(key)
                 future = loop.create_task(_awaited(node.run(args)), eager_start=True)
+                spawned = True
                 running[future] = key
                 if future.done():
                     settled.append(future)
@@ -207,10 +221,16 @@ async def drive(
                 # still waiting on one that could finish. That holds at the end of every
                 # run, and early in one whose checkpoint covers a graph's last nodes.
                 return
-            if interval is not None and loop.time() - paused_at >= interval:
-                await asyncio.sleep(0)
+            if not settled and completed.empty():
+                # Nothing has finished yet, so this wait suspends the run, and that is
+                # the loop's turn: `pause_every` counts from here.
+                done = await completed.get()
                 paused_at = loop.time()
-            done = settled.popleft() if settled else await completed.get()
+            else:
+                if interval is not None and loop.time() - paused_at >= interval:
+                    await asyncio.sleep(0)
+                    paused_at = loop.time()
+                done = settled.popleft() if settled else completed.get_nowait()
             key = running.pop(done)
             value = done.result()
             results[key] = value
@@ -243,6 +263,12 @@ async def drive(
 
 
 async def _awaited(awaitable: Awaitable[object]) -> object:
+    """
+    Wrap a node's awaitable in a coroutine, the only thing `create_task` takes.
+
+    `Node.run` promises only an `Awaitable`,
+    which may be a future or any object with `__await__`.
+    """
     return await awaitable
 
 
