@@ -983,7 +983,10 @@ dependencies = [
     { name = "without-durability-redis" },
     { name = "without-durability-sqlite" },
     { name = "without-env" },
+    { name = "without-html" },
     { name = "without-http" },
+    { name = "without-markdown" },
+    { name = "without-site" },
     { name = "without-streams" },
     { name = "without-web" },
 ]
@@ -1003,7 +1006,10 @@ requires-dist = [
     { name = "without-durability-redis", editable = "packages/without_durability_redis" },
     { name = "without-durability-sqlite", editable = "packages/without_durability_sqlite" },
     { name = "without-env", editable = "packages/without_env" },
+    { name = "without-html", editable = "packages/without_html" },
     { name = "without-http", editable = "packages/without_http" },
+    { name = "without-markdown", editable = "packages/without_markdown" },
+    { name = "without-site", editable = "packages/without_site" },
     { name = "without-streams", editable = "packages/without_streams" },
     { name = "without-web", editable = "packages/without_web" },
 ]

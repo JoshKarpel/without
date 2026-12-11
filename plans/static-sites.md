@@ -322,7 +322,7 @@ So each piece of HTML is produced at the earliest point where the right answer i
   mermaid blocks, `post:` and `py:` cross-references, and embedded API entries.
 - **When an asset is computed**, as a value the script holds:
   a fingerprinted stylesheet's URL is computed from its bytes,
-  and the layout takes `style.path`
+  and the page function takes `style.path`
   the way a `without-web` handler links to a route with `url_for`.
 - **After the build**, only for what needs every page:
   the search index, the sitemap, and the link check.
@@ -333,10 +333,11 @@ every example that wants one knows its answer earlier.
 ### Shells
 
 - **`write(files, directory)`** writes a tree of files and nothing else.
-  It owns the mapping from URL path to file path
+  The mapping from URL path to file path
   (`/posts/foo/` to `posts/foo/index.html`, or to `posts/foo.html`,
-  with `/` going to `index.html` under either),
-  since that depends on the host and is not the script's business.
+  with `/` going to `index.html` under either)
+  depends on the host rather than on the script,
+  so it is a `Layout` argument, which `check_links` takes too.
   It writes every path it is given.
   Refusing a path whose extension names no media type is a check the author calls,
   `check_media_types(files)`, like `check_links`,
@@ -387,7 +388,7 @@ without-site  <──  a docs generator, a blog, a without-web app
   with the same per-node functions to restyle it,
   and with raw HTML escaped rather than passed through.
 - **`without-site`** holds functions over a site as a path-keyed mapping of bytes
-  (`write`, `develop`, `disjoint`, `hashed`, `copy_tree`, `with_precompressed`, `check_media_types`)
+  (`write`, `develop`, `disjoint`, `hashed`, `read_tree`, `with_precompressed`, `check_media_types`)
   and over its pages as a path-keyed mapping of trees (`check_links`, `sitemap`).
   It never sees markdown.
 
@@ -556,7 +557,7 @@ write({"/": html_document(build_home())}, Path("public"))
 `html_document` is the author's encoder for pages, one line long.
 A site that wants minified or pretty-printed HTML changes it in one place.
 
-### A layout is a function, and an asset is a value
+### A page is a function, and an asset is a value
 
 ```python
 from without_site import hashed
@@ -564,7 +565,7 @@ from without_site import hashed
 style = hashed("/style.css", Path("style.css").read_bytes())  # style.path == "/style.3f9a1c0b7d2e.css"
 
 
-def layout(page_title: str, content: Node, style: str) -> Element:
+def page(page_title: str, content: Node, style: str) -> Element:
     return html(
         attrs={"lang": "en"},
         children=[
@@ -591,9 +592,9 @@ def layout(page_title: str, content: Node, style: str) -> Element:
 ```
 
 There is no `{% extends %}` or `{% block %}`:
-a section with its own sidebar is another function that calls `layout`.
+a section with its own sidebar is another function that calls `page`.
 The stylesheet's fingerprinted URL is known from its bytes once `style` is computed,
-so the layout takes the final URL as an argument
+so `page` takes the final URL as an argument
 instead of a later pass searching every page for `/style.css`;
 if `style` is never added to the site's files, the link check fails.
 
@@ -687,7 +688,7 @@ def post_path(slug: str) -> str:
 @lru_cache(maxsize=4096)
 def build_post(post: Post, style: str) -> Element:
     published = time(attrs={"datetime": post.published.isoformat()}, children=post.published.strftime("%B %d, %Y"))
-    return layout(post.title, article(children=[h1(children=post.title), published, *post.body]), style)
+    return page(post.title, article(children=[h1(children=post.title), published, *post.body]), style)
 ```
 
 A path is an ordinary function of the slug,
@@ -735,7 +736,7 @@ from xml.etree import ElementTree
 
 from PIL import Image
 from without_html import render, svg
-from without_site import copy_tree, disjoint
+from without_site import disjoint, read_tree
 
 
 def build_feed(posts: Sequence[Post]) -> ElementTree.Element:
@@ -765,7 +766,7 @@ assets = disjoint(
     {"/feed.xml": ElementTree.tostring(build_feed(newest_first(posts)[:20]), encoding="utf-8", xml_declaration=True)},
     {"/logo.svg": render(build_logo()).encode()},
     {"/app.js": bundle(sorted(Path("scripts").glob("*.ts")))},
-    copy_tree(Path("static"), "/"),  # {"/robots.txt": b"...", ...}
+    read_tree(Path("static")),  # {"/robots.txt": b"...", ...}
 )
 ```
 
@@ -849,11 +850,11 @@ docs = converter({**RENDERERS, **RAW_HTML, "fence": fence, "link": link})
 def build_reference(package: str, style: str) -> Element:
     module = importlib.import_module(package)
     entries = [build_api_entry(f"{package}.{name}") for name in module.__all__]
-    return layout(f"{package} reference", [h1(children=package), *entries], style)
+    return page(f"{package} reference", [h1(children=package), *entries], style)
 
 
 def build_guide(source: str, style: str) -> Element:
-    return layout("Guide", docs(source).body, style)
+    return page("Guide", docs(source).body, style)
 ```
 
 A docstring goes through the same `docs` converter as the guide around it,
@@ -978,8 +979,8 @@ def comment_body(source: str) -> tuple[Child, ...]:
 async def show_post(state, post_id: int):
     post = await state.posts.get(post_id)
     replies = [article(cls="comment", children=comment_body(c.body)) for c in post.comments]
-    page = layout(post.title, [*post.body, *replies], state.style)
-    return Response.from_content(200, html_content(render([DOCTYPE, page])))
+    document = page(post.title, [*post.body, *replies], state.style)
+    return Response.from_content(200, html_content(render([DOCTYPE, document])))
 ```
 
 No static site is involved: the converter is a value library like `without-html`.
@@ -1023,10 +1024,11 @@ Two consumers, chosen to pull in different directions:
   A theme on `without-site` belongs in a third party's package,
   the way Material is a third party's package on mkdocs.
   It needs no mechanism from `without-site`:
-  a theme is layout functions (page, navigation, table of contents, header, footer)
+  a theme is functions that build a page's parts
+  (its frame, navigation, table of contents, header, and footer)
   and a function returning its CSS and JavaScript as a path-keyed mapping of bytes,
   which the author merges with `disjoint`
-  and whose hashed paths the author passes to the layout.
+  and whose hashed paths the author passes to those functions.
   Overriding part of a theme, which Material does with template blocks,
   is calling the theme's smaller functions and replacing one,
   so the guide's advice to theme authors is to expose those pieces separately
@@ -1115,7 +1117,7 @@ and `develop` does not have to change.
   about 8x the rendered HTML; real prose, with longer text runs, is probably lower.
   That puts this repository's docs at under 10 MB and a 1,000-post blog near 50 MB,
   and only a site in the tens of thousands of pages at hundreds of MB.
-  Trees are immutable, so a cached layout or navigation subtree is held once
+  Trees are immutable, so a cached header or navigation subtree is held once
   and referenced by every page.
   Once a page is encoded, the script can drop its tree and hold only the bytes.
 - **Build speed is measured in the first slice, before anything is optimized.**
@@ -1166,8 +1168,9 @@ Markdown to a written directory, end to end, for one small site.
   escaped raw HTML by default, and front matter returned as text
 - [x] `without-site`: `write` with the URL-to-file mapping as an argument,
   `disjoint`, `hashed`, `check_links`, and `check_media_types`, with tests on the pure functions
-- [ ] An `integration` example site: posts, an index, and tag pages,
-  written as a `site()` function in parse, build, and encode phases
+- [x] An `integration` example site (`integration.blog`): posts, a paginated index,
+  tag pages, and a feed, written as a `site()` function in parse, build, and encode phases,
+  with its static files read by `read_tree`
 - [ ] A benchmark of the example site,
   timing parsing, building, encoding, precompressing, and writing separately,
   cold and with warm caches, with a directory of binary assets alongside the posts

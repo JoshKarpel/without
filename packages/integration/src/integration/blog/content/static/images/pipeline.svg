@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 40" role="img">
+  <title>Parse, build, and encode, in order</title>
+  <text x="10" y="25">parse</text>
+  <text x="110" y="25">build</text>
+  <text x="210" y="25">encode</text>
+</svg>

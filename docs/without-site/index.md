@@ -1,15 +1,15 @@
 # without-site
 
 A static site as a mapping from URL paths to bytes. Your own script builds that mapping,
-and this package writes it to a directory, merges the pieces it is built from,
-fingerprints its assets, and checks its links. See the
+and this package writes it to a directory, reads static files into it, merges the
+pieces it is built from, fingerprints its assets, and checks its links. See the
 [`without_site` API reference](reference.md) for the full surface.
 
 ```python
 from pathlib import Path
 
 from without_html import DOCTYPE, Element, body, h1, head, html, link, render, title
-from without_site import check_links, check_media_types, disjoint, hashed, write
+from without_site import check_links, check_media_types, disjoint, hashed, read_tree, write
 
 
 def build_home(style: str) -> Element:
@@ -27,6 +27,7 @@ def site() -> dict[str, bytes]:
     files = disjoint(
         {path: render([DOCTYPE, page]).encode() for path, page in pages.items()},
         {style.path: style.content},
+        read_tree(Path("static")),
     )
     check_links(pages, known=files.keys())
     check_media_types(files)
@@ -40,6 +41,10 @@ It depends on [`without-html`](../without-html/index.md) and on nothing else in 
 workspace, and it never sees markdown: a site built from markdown converts it with
 [`without-markdown`](../without-markdown/index.md) in the author's own script, and a site
 built from Python alone installs no markdown parser.
+
+A complete site in this shape, a blog with posts, paginated indexes, tag pages, and an
+Atom feed, is `integration.blog` in the repository's `packages/integration`, written in
+the three phases below.
 
 ## A site is a mapping from paths to bytes
 
@@ -109,6 +114,23 @@ an argument, the way a `without-web` handler links to a route with `url_for`, so
 known where the page is built rather than found and replaced in every page afterwards. The
 `Hashed` value keeps the bytes with the path, so the file written is the one the
 fingerprint was computed from; if it is never added to the files, the link check fails.
+
+## Static files are read into the same mapping
+
+Files served as they are on disk (a `robots.txt`, images, fonts) come in through
+`read_tree`, which reads every file under a directory, keyed by its URL path:
+
+```python
+static = read_tree(Path("static"))  # {"/images/logo.png": b"...", "/robots.txt": b"..."}
+fonts = read_tree(Path("fonts"), at="/fonts/")  # {"/fonts/inter.woff2": b"..."}
+```
+
+They are then a mapping like any other part of the site, so `disjoint` refuses a static
+file at a path the build also makes, and `check_media_types` names one a browser could
+not be served. Every file is read, hidden ones included, since `/.well-known/` is a real
+place to serve from: leave out what should not be served with a comprehension over the
+result. A symlink to a file is read through it, and a symlink to a directory is not
+followed. A directory that does not exist raises rather than reading as nothing.
 
 ## Checking a site
 

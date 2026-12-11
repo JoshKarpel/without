@@ -90,3 +90,15 @@ OpenAPI, so `todos_openapi()` merges the router's path/method half with each
 endpoint's body/query/response half. `todos.core` is the pure, immutable
 `TodoList`; `todos.app` is the `without-web` wiring, where `Router.dispatch` snaps
 straight onto `make_asgi_app` because it already *is* an `HttpRouter`.
+
+`blog` is the example static site for `without-site` and `without-markdown`: a small
+blog with posts, paginated indexes, tag pages, and an Atom feed, built by one function,
+`site(source, base)`, that returns the blog's files as a mapping from URL paths to bytes.
+It is written in the three phases the `without-site` guide describes.
+`blog.parse` turns each markdown post into a typed `Post`: front matter is parsed by
+pydantic, and the post's own converter resolves `post:slug` links to URLs as it
+converts. `blog.build` turns posts into page trees and a feed `ElementTree`.
+`blog.site` encodes each value by the call that suits it, reads the static files with
+`read_tree`, and checks the links before returning. Its sources are in
+`blog/content`, and the tests build them end to end, then add a broken link or a
+colliding file to a copy of them and check that the build refuses it.

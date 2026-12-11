@@ -29,6 +29,9 @@ dependencies = [
     "without-durability-redis",
     "without-durability-postgres",
     "without-durability-sqlite",
+    "without-html",
+    "without-markdown",
+    "without-site",
     "pydantic>=2",
     "pydantic-settings>=2.7",
     "httpx>=0.28",
@@ -50,3 +53,6 @@ without-durability = { workspace = true }
 without-durability-redis = { workspace = true }
 without-durability-postgres = { workspace = true }
 without-durability-sqlite = { workspace = true }
+without-html = { workspace = true }
+without-markdown = { workspace = true }
+without-site = { workspace = true }

@@ -15,7 +15,8 @@
   which the author's own script builds. `write` replaces a directory with the site's
   files, laid out by a `Layout` (`DIRECTORY_INDEX` or `HTML_SUFFIX`) that `check_links`
   resolves links by too; `disjoint` merges mappings and
-  raises on a repeated path; `hashed` fingerprints an asset's path with its bytes; and
+  raises on a repeated path; `hashed` fingerprints an asset's path with its bytes;
+  `read_tree` reads a directory of static files into the same mapping; and
   `check_links` and `check_media_types` raise naming every internal link that does not
   resolve and every file a host could not give a media type.
 - **`without-html`** reads trees as well as building them: `elements_in` walks every

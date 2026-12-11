@@ -9,6 +9,7 @@ from without_site.links import check_links
 from without_site.paths import DIRECTORY_INDEX
 from without_site.paths import HTML_SUFFIX
 from without_site.paths import Layout
+from without_site.read import read_tree
 from without_site.write import write
 
 __all__ = [
@@ -23,5 +24,6 @@ __all__ = [
     "check_media_types",
     "disjoint",
     "hashed",
+    "read_tree",
     "write",
 ]
