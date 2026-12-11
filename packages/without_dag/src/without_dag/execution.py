@@ -9,6 +9,7 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from graphlib import TopologicalSorter
 
 # A *name*, not an identity. Any hashable would do to key a run in memory, but a
@@ -42,31 +43,56 @@ class Plan:
     A node set compiled into its input-independent scheduling structure.
 
     Everything a run needs that does *not* depend on the input values: the nodes
-    by key, the dependency edges (as the graph `graphlib` wants), and the number
-    of consumers per key (so a result can be freed once its last dependent has
-    read it). Computed once and reused across runs as a value, so a fixed graph
-    driven per event never rebuilds any of it.
+    by key; for every key (a node, or a source only ever depended on), how many
+    dependency edges it waits on and which keys wait on it, so a run unlocks a key
+    by counting down rather than re-deriving the order; and the number of
+    consumers per key (so a result can be freed once its last dependent has read
+    it). Computed once and reused across runs as a value, so a fixed graph driven
+    per event never rebuilds any of it, and never re-checks it for cycles.
     """
 
     by_key: Mapping[NodeKey, Node]
-    dependencies: Mapping[NodeKey, tuple[NodeKey, ...]]
+    waiting_on: Mapping[NodeKey, int]
+    successors: Mapping[NodeKey, tuple[NodeKey, ...]]
     consumers: Mapping[NodeKey, int]
 
     @classmethod
     def of(cls, nodes: Iterable[Node]) -> Plan:
-        """Compile a node set into a reusable `Plan`."""
+        """
+        Compile a node set into a reusable `Plan`, proving it acyclic.
+
+        A cycle raises `graphlib.CycleError` here, once, rather than on every run.
+        """
         by_key = {node.key: node for node in nodes}
-        dependencies = {key: node.dependencies for key, node in by_key.items()}
+        TopologicalSorter({key: node.dependencies for key, node in by_key.items()}).prepare()
+        # Built in `graphlib`'s order (each node, then its dependencies, by first
+        # appearance), so keys become ready in the order a `TopologicalSorter` over the
+        # same nodes would hand them out. A dependency listed twice is two edges.
+        waiting_on: dict[NodeKey, int] = {}
+        successors: dict[NodeKey, list[NodeKey]] = {}
+        for key, node in by_key.items():
+            waiting_on[key] = len(node.dependencies)
+            successors.setdefault(key, [])
+            for dependency in node.dependencies:
+                waiting_on.setdefault(dependency, 0)
+                successors.setdefault(dependency, []).append(key)
         consumers: Counter[NodeKey] = Counter()
         for node in by_key.values():
             consumers.update(node.dependencies)
-        return cls(by_key=by_key, dependencies=dependencies, consumers=consumers)
+        return cls(
+            by_key=by_key,
+            waiting_on=waiting_on,
+            successors={key: tuple(waiting) for key, waiting in successors.items()},
+            consumers=consumers,
+        )
 
 
 async def drive(
     plan: Plan,
     inputs: Mapping[NodeKey, object],
     limit: int | None,
+    *,
+    pause_every: timedelta | None = None,
 ) -> AsyncGenerator[tuple[NodeKey, object]]:
     """
     Run a compiled `Plan`, yielding each `(key, result)` the instant it completes.
@@ -86,28 +112,59 @@ async def drive(
     checkpoint captured from a run is closed under ancestry anyway, since a node
     completes only after its dependencies did.
 
-    Scheduling drains completions off an `asyncio.Queue` that each spawned future
-    feeds via a done-callback attached once at spawn, rather than
+    Each node starts eagerly: its task runs to its first suspension inside the
+    spawn, so a node that never suspends (a pure step, a cache hit) is finished
+    before the next is spawned and is handled inline, costing no event loop
+    iteration. A node that does suspend reports through a done-callback attached
+    once at spawn, onto an `asyncio.Queue` the scheduler drains, rather than
     `asyncio.wait(..., FIRST_COMPLETED)` re-registering a callback on every
     in-flight future each step (O(W) callback churn per completion for a graph W
     nodes wide). It reuses `without.limit_concurrency`'s bounded-concurrency shape
     but not its call, since the scheduler needs the completed task's `NodeKey` to
-    unlock successors, which that lazy source hides. Acyclicity is proven by `TopologicalSorter.prepare`,
-    which raises `graphlib.CycleError`. Each node runs once; a result is dropped
-    as soon as its last dependent has captured it. A node that raises fails the
-    whole run, cancelling in-flight siblings, which is also how closing the
-    iterator early tears the run down.
+    unlock successors, which that lazy source hides. Unlocking counts down a copy
+    of the plan's per-key wait counts, so a run neither rebuilds the order nor
+    re-checks for cycles, which `Plan.of` did once. Each node runs once; a result
+    is dropped as soon as its last dependent has captured it. A node that raises
+    fails the whole run, cancelling in-flight siblings, which is also how closing
+    the iterator early tears the run down.
+
+    Handling a node inline means a stretch of nodes that never suspend runs without
+    giving the event loop a turn: other tasks wait, and a timeout or cancellation
+    aimed at the caller lands only once the run next awaits a node that did
+    suspend. That is the same as awaiting a coroutine that never suspends, and it
+    is the default because a turn per node more than doubles a no-op node's cost.
+    `pause_every` bounds it: the run gives the loop a turn
+    (`await asyncio.sleep(0)`) before handling a completion,
+    or before starting another node in a fill that already started one,
+    once that long has passed since the run last gave the loop a turn
+    (by pausing or by waiting for a node that suspended).
+    So the run holds the loop for at most about `pause_every` plus one node,
+    even across a fan-out, and `timedelta(0)` gives at least one turn per node.
+    `None`, the default, never gives one.
     """
     if limit is not None and limit < 1:
         raise ValueError(f"limit must be at least 1 or None, but got {limit}")
+    if pause_every is not None and pause_every < timedelta(0):
+        raise ValueError(f"pause_every must not be negative, but got {pause_every}")
 
-    sorter: TopologicalSorter[NodeKey] = TopologicalSorter(plan.dependencies)
-    sorter.prepare()
+    waiting = dict(plan.waiting_on)
     consumers: Counter[NodeKey] = Counter(plan.consumers)
     results: dict[NodeKey, object] = dict(inputs)
     running: dict[asyncio.Future[object], NodeKey] = {}
     completed: asyncio.Queue[asyncio.Future[object]] = asyncio.Queue()
-    ready: deque[NodeKey] = deque(sorter.get_ready())
+    # Nodes that finished inside their own spawn, handled before awaiting the queue.
+    settled: deque[asyncio.Future[object]] = deque()
+    loop = asyncio.get_running_loop()
+    ready: deque[NodeKey] = deque(key for key, count in waiting.items() if not count)
+    interval = pause_every.total_seconds() if pause_every is not None else None
+    paused_at = loop.time()
+
+    def unlock(key: NodeKey) -> None:
+        """Count `key` off each key waiting on it, queueing those it was the last wait for."""
+        for successor in plan.successors[key]:
+            waiting[successor] -= 1
+            if not waiting[successor]:
+                ready.append(successor)
 
     def release_dependencies(key: NodeKey) -> None:
         """Drop the result of every dependency `key` was the last consumer of."""
@@ -122,7 +179,13 @@ async def drive(
                 del results[dependency]
 
     try:
-        while sorter.is_active():
+        while True:
+            # Whether this fill has started a node yet. A fill can start a whole fan-out,
+            # each node running to its first suspension, so `pause_every` is checked
+            # before every node after the first too, or one fill could hold the loop for
+            # the whole fan-out. The first needs no check: one just ran before handling
+            # the completion that unlocked it.
+            spawned = False
             while ready and (limit is None or len(running) < limit):
                 key = ready.popleft()
                 if key in results:
@@ -133,34 +196,45 @@ async def drive(
                     # checkpointed node for the whole run because nothing claimed to have
                     # read it.
                     release_dependencies(key)
-                    sorter.done(key)
-                    ready.extend(sorter.get_ready())
+                    unlock(key)
                     continue
                 if key not in plan.by_key:
                     raise KeyError(f"{key!r} is neither a supplied input nor a defined node")
+                if spawned and interval is not None and loop.time() - paused_at >= interval:
+                    await asyncio.sleep(0)
+                    paused_at = loop.time()
                 node = plan.by_key[key]
                 args = tuple(results[dependency] for dependency in node.dependencies)
                 release_dependencies(key)
-                future = asyncio.ensure_future(node.run(args))
+                future = loop.create_task(_awaited(node.run(args)), eager_start=True)
+                spawned = True
                 running[future] = key
-                future.add_done_callback(completed.put_nowait)
+                if future.done():
+                    settled.append(future)
+                else:
+                    future.add_done_callback(completed.put_nowait)
             if not running:
-                # Everything the sorter had ready was already supplied, so nothing is in
-                # flight and no completion is coming: awaiting one would hang the run
-                # forever. Nothing is left to do either, which is what a checkpoint
-                # covering a graph's last nodes reaches: an empty pool means the loop
-                # above drained `ready` (a free slot always takes the next key), and
-                # every key it drained was either marked done or spawned, so the sorter
-                # has nothing outstanding and nothing further to release. Ending here
-                # rather than re-testing `is_active` says that in the control flow, and
-                # cannot spin if the invariant is ever broken.
-                break
-            done = await completed.get()
+                # Nothing is in flight, so no completion is coming and awaiting one would
+                # hang the run forever. Nothing is left to do either: an empty pool means
+                # the loop above drained `ready` (a free slot always takes the next key),
+                # and every key it drained was either marked done or spawned, so no key is
+                # still waiting on one that could finish. That holds at the end of every
+                # run, and early in one whose checkpoint covers a graph's last nodes.
+                return
+            if not settled and completed.empty():
+                # Nothing has finished yet, so this wait suspends the run, and that is
+                # the loop's turn: `pause_every` counts from here.
+                done = await completed.get()
+                paused_at = loop.time()
+            else:
+                if interval is not None and loop.time() - paused_at >= interval:
+                    await asyncio.sleep(0)
+                    paused_at = loop.time()
+                done = settled.popleft() if settled else completed.get_nowait()
             key = running.pop(done)
             value = done.result()
             results[key] = value
-            sorter.done(key)
-            ready.extend(sorter.get_ready())
+            unlock(key)
             yield key, value
     finally:
         # Tearing the run down must not change what it is reporting, and this is the only
@@ -188,7 +262,24 @@ async def drive(
                 finished.exception()
 
 
-async def evaluate(plan: Plan, target: NodeKey, inputs: Mapping[NodeKey, object], limit: int | None) -> object:
+async def _awaited(awaitable: Awaitable[object]) -> object:
+    """
+    Wrap a node's awaitable in a coroutine, the only thing `create_task` takes.
+
+    `Node.run` promises only an `Awaitable`,
+    which may be a future or any object with `__await__`.
+    """
+    return await awaitable
+
+
+async def evaluate(
+    plan: Plan,
+    target: NodeKey,
+    inputs: Mapping[NodeKey, object],
+    limit: int | None,
+    *,
+    pause_every: timedelta | None = None,
+) -> object:
     """
     Run every node in `plan` and return `target`'s value: the *behavior* read.
 
@@ -200,6 +291,7 @@ async def evaluate(plan: Plan, target: NodeKey, inputs: Mapping[NodeKey, object]
 
     A `target` that is neither a defined node nor a supplied input raises
     `KeyError`, matching `drive`, rather than silently reading back as `None`.
+    `pause_every` is `drive`'s.
     """
     if target not in plan.by_key and target not in inputs:
         raise KeyError(f"{target!r} is neither a supplied input nor a defined node")
@@ -207,7 +299,7 @@ async def evaluate(plan: Plan, target: NodeKey, inputs: Mapping[NodeKey, object]
     # this), or a supplied input, which `drive` never yields: default to its value
     # so an identity graph (the output is an input) returns it.
     result: object = inputs.get(target)
-    async for key, value in drive(plan, inputs, limit):
+    async for key, value in drive(plan, inputs, limit, pause_every=pause_every):
         if key == target:
             result = value
     return result

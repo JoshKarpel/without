@@ -5,6 +5,7 @@ import gc
 import logging
 import socket
 import ssl
+import struct
 import warnings
 from collections.abc import AsyncIterator
 from collections.abc import Awaitable
@@ -596,6 +597,9 @@ class _LingerWriter:
     def can_write_eof(self) -> bool:
         return True
 
+    def is_closing(self) -> bool:
+        return self.closed
+
     def write_eof(self) -> None:
         if self.eof_error:
             raise OSError(9, "bad file descriptor")
@@ -649,6 +653,26 @@ async def test_lingering_close_swallows_a_close_oserror() -> None:
     writer = _LingerWriter(close_error=True)
 
     await _lingering_close(reader, cast(asyncio.StreamWriter, writer))
+
+
+async def test_lingering_close_after_the_peer_reset_the_connection_is_a_no_op() -> None:
+    # The peer resets after the response but before the server reaches the lingering close,
+    # so the transport is already closed. asyncio treats `write_eof` on a closed transport
+    # as a no-op, while uvloop raises `RuntimeError` (MagicStack/uvloop#506), which no
+    # `OSError` guard catches. A real loopback TCP socket, since only TCP has a reset.
+    listener = socket.create_server(("127.0.0.1", 0))
+    peer = socket.create_connection(listener.getsockname())
+    ours, _ = listener.accept()
+    listener.close()
+    reader, writer = await asyncio.open_connection(sock=ours)
+    peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # RST on close
+    peer.close()
+    with suppress(OSError):
+        await reader.read()  # wait until the transport has seen the reset and closed
+
+    await _lingering_close(reader, writer)
+
+    assert writer.is_closing()
 
 
 async def test_lingering_close_is_bounded_by_the_linger_timeout(mocker: MockerFixture) -> None:

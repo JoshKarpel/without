@@ -12,6 +12,31 @@ def test_narrow_headers_names_the_actual_type_of_a_non_iterable() -> None:
         narrow_headers(42)
 
 
+def test_narrow_headers_keeps_well_formed_tuple_pairs_as_they_are() -> None:
+    pair = (b"x-request-id", b"abc-123")
+
+    (narrowed,) = narrow_headers([pair])
+
+    assert narrowed is pair
+
+
+def test_narrow_headers_converts_a_list_pair_to_a_tuple() -> None:
+    assert narrow_headers([[b"accept", b"*/*"]]) == ((b"accept", b"*/*"),)
+
+
+@pytest.mark.parametrize(
+    ("item", "message"),
+    [
+        ((b"accept", b"*/*", b"extra"), r"^expected a \(bytes, bytes\) pair"),
+        (("accept", b"*/*"), r"^expected bytes, got str$"),
+        ((b"accept", "*/*"), r"^expected bytes, got str$"),
+    ],
+)
+def test_narrow_headers_rejects_a_malformed_tuple_pair(item: tuple[object, ...], message: str) -> None:
+    with pytest.raises(TypeError, match=message):
+        narrow_headers([(b"host", b"example.com"), item])
+
+
 def test_decode_websocket_data_reads_text() -> None:
     assert decode_websocket_data({"text": "hello"}) == WebsocketText(text="hello")
 

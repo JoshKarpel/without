@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import subprocess
 import sys
@@ -45,6 +44,22 @@ _TOP_LEVEL = {
     "pydantic_core": "pydantic-core",
     "pydantic": "pydantic",
     "integration": "integration(domain)",
+    "without_html": "without-html",
+    "htpy": "htpy",
+    "jinja2": "jinja2",
+    "markupsafe": "markupsafe",
+    "benchmarks": "benchmarks",
+}
+
+# Frames whose "file" is not a path. Tachyon samples the collector as a `<GC>` frame
+# in file `~`. Code compiled from a string at runtime (a dataclass's generated
+# `__init__`, a Jinja template made with `from_string`) reports the pseudo-filename it
+# was compiled under, so it would otherwise fall into `stdlib:other` beside genuine
+# interpreter internals and hide what it costs.
+_PSEUDO_FILES = {
+    "~": "gc",
+    "<string>": "generated code",
+    "<template>": "jinja2(template)",
 }
 
 
@@ -57,6 +72,8 @@ def package(file: str) -> str:
     `without/`) cannot be read as a top-level module. Frames without such a
     marker are interpreter internals or the stdlib.
     """
+    if (pseudo := _PSEUDO_FILES.get(file)) is not None:
+        return pseudo
     path = file.replace("\\", "/")
     for marker in ("/site-packages/", "/src/"):
         index = path.find(marker)
@@ -171,8 +188,6 @@ def main() -> None:
     parser.add_argument("--results", type=Path, default=Path(__file__).parent.parent.parent / "results")
     parser.add_argument("--top", type=int, default=12, help="how many packages and frames to show per profile")
     args = parser.parse_args()
-    if importlib.util.find_spec("profiling.sampling") is None:
-        parser.error("replaying a Tachyon profile needs Python 3.15: rerun with UV_PYTHON=3.15")
 
     profiles = args.profiles or sorted(args.results.glob("*-prof.tachyon"))
     if not profiles:

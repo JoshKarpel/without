@@ -28,6 +28,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 from typing import Protocol
 from typing import Self
+from typing import cast
 from urllib.parse import SplitResult
 from urllib.parse import urljoin
 from urllib.parse import urlsplit
@@ -63,7 +64,12 @@ from without_http.socket_options import tcp_keepalive
 from without_http.timeouts import Timeout
 from without_http.timeouts import WriteTimeout
 
-_BUFFER = 65536
+# How much of a response one read takes, and the `StreamReader` limit, which pauses the
+# socket once twice this much is buffered. At asyncio's 64 KiB default a 1 MiB body over
+# loopback paused and resumed the socket four times; at 256 KiB it never did, the body
+# streams about 40% faster in `just bench-client`, and a connection still holds at most
+# 512 KiB that nothing has read.
+_BUFFER = 262144
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _NO_TIMEOUT = Timeout()  # a shared immutable "no timeouts" value, safe as a default
 _DEFAULT_SOCKET_OPTIONS = tcp_keepalive()  # likewise: a shared immutable "keepalive on" default
@@ -439,9 +445,11 @@ def tcp_connect(
             sock = await start_connection(addr_infos, happy_eyeballs_delay=seconds)
             try:
                 if ssl_context is None:
-                    reader, writer = await asyncio.open_connection(sock=sock)
+                    reader, writer = await asyncio.open_connection(sock=sock, limit=_BUFFER)
                 else:
-                    reader, writer = await asyncio.open_connection(sock=sock, ssl=ssl_context, server_hostname=host)
+                    reader, writer = await asyncio.open_connection(
+                        sock=sock, ssl=ssl_context, server_hostname=host, limit=_BUFFER
+                    )
             except BaseException:
                 # The winning socket is ours until a transport owns it; a failed or
                 # cancelled handshake must not leak it.
@@ -583,7 +591,11 @@ class _Http11Connection:
                 self._conn.receive_data(data)
                 continue
             if isinstance(event, h11.Data):
-                yield bytes(event.data)
+                # h11 annotates `data` as `bytes`, but every body reader hands each chunk
+                # over as a fresh `bytearray` sliced off its receive buffer, which nothing
+                # else holds, so taking it whole as `bytes` moves it rather than copying it.
+                # Should h11 ever pass `bytes` here, this fails loudly in every body test.
+                yield cast("bytearray", event.data).take_bytes()
             elif isinstance(event, h11.EndOfMessage):
                 if event.headers:
                     yield ResponseTrailers(tuple((bytes(name), bytes(value)) for name, value in event.headers))
