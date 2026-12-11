@@ -61,7 +61,8 @@ packages). Each package is its own top-level import.
   markdown-it-py: one replaceable renderer per node type, raw HTML escaped unless a
   converter opts in, and front matter returned as text. Imported as `without_markdown`.
 - `packages/without_site` — a static site as a mapping from URL paths to bytes: `write`
-  it to a directory, merge with `disjoint`, fingerprint assets with `hashed`, and check
+  it to a directory, read static files with `read_tree`, merge with `disjoint`,
+  fingerprint assets with `hashed`, and check
   its links and media types. Imported as `without_site`.
 - `packages/without_dag` — bounded-concurrency execution of DAG-shaped async
   workflows: a `Graph` builder threads value types through the wiring, and a

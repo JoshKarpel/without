@@ -3,7 +3,8 @@
 A static site as a mapping from URL paths to bytes. Your own script builds that mapping
 (pages with [`without-html`](../without_html), markdown with
 [`without-markdown`](../without_markdown), and anything else with whatever library makes
-it), and this package writes it, merges it, fingerprints its assets, and checks it.
+it), and this package writes it, reads static files into it, merges it, fingerprints its
+assets, and checks it.
 
 ```python
 from pathlib import Path
