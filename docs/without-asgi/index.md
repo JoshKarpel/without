@@ -649,6 +649,10 @@ and served forever is far slower than one worth paying per process start:
 brotli at quality 11 runs at roughly a megabyte a second, so it belongs in the
 build, and a startup cost is paid again by every replica.
 
+`sidecar_suffix(coding)` is the suffix looked for, so a build can name its copies the
+same way; [`without-site`'s `with_precompressed`](../without-site/index.md#precompressing-for-the-host)
+does.
+
 Each coding carries its **own** strong validator. Sharing one tag across codings
 is a real defect rather than an untidiness: a client holding the gzip copy would
 send `If-None-Match`, receive a `304`, and go on using bytes that are a

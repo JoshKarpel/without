@@ -2,14 +2,15 @@
 
 A static site as a mapping from URL paths to bytes. Your own script builds that mapping,
 and this package writes it to a directory, reads static files into it, merges the
-pieces it is built from, fingerprints its assets, and checks its links. See the
+pieces it is built from, fingerprints and precompresses its assets, lists its pages in a
+sitemap, checks its links, and serves it while you edit it. See the
 [`without_site` API reference](reference.md) for the full surface.
 
 ```python
 from pathlib import Path
 
 from without_html import DOCTYPE, Element, body, h1, head, html, link, render, title
-from without_site import check_links, check_media_types, disjoint, hashed, read_tree, write
+from without_site import check_links, check_media_types, disjoint, hashed, read_tree, with_precompressed, write
 
 
 def build_home(style: str) -> Element:
@@ -31,20 +32,24 @@ def site() -> dict[str, bytes]:
     )
     check_links(pages, known=files.keys())
     check_media_types(files)
-    return files
+    return with_precompressed(files)
 
 
 write(site(), Path("public"))
 ```
 
-It depends on [`without-html`](../without-html/index.md) and on nothing else in the
-workspace, and it never sees markdown: a site built from markdown converts it with
-[`without-markdown`](../without-markdown/index.md) in the author's own script, and a site
-built from Python alone installs no markdown parser.
+It depends on [`without-html`](../without-html/index.md) for pages and on
+[`without-asgi`](../without-asgi/index.md), whose rules for serving files the
+precompressed copies follow, and it never sees markdown: a site built from markdown
+converts it with [`without-markdown`](../without-markdown/index.md) in the author's own
+script, and a site built from Python alone installs no markdown parser. The development
+server is the `without-site[dev]` extra, which adds `without-http`, `without-streams`, and
+[watchfiles](https://github.com/samuelcolvin/watchfiles).
 
-A complete site in this shape, a blog with posts, paginated indexes, tag pages, and an
-Atom feed, is `integration.blog` in the repository's `packages/integration`, written in
-the three phases below.
+A complete site in this shape, a blog with posts, paginated indexes, tag pages, an Atom
+feed, and a sitemap, is `integration.blog` in the repository's `packages/integration`,
+written in the three phases below. `python -m integration.blog` serves it with the
+development server.
 
 ## A site is a mapping from paths to bytes
 
@@ -132,6 +137,24 @@ place to serve from: leave out what should not be served with a comprehension ov
 result. A symlink to a file is read through it, and a symlink to a directory is not
 followed. A directory that does not exist raises rather than reading as nothing.
 
+## A sitemap lists the pages
+
+`sitemap(pages, base)` returns the [sitemaps protocol](https://www.sitemaps.org/protocol.html)
+document for a site's pages as an `xml.etree.ElementTree.Element`, so the script encodes
+it where it encodes its feed:
+
+```python
+document = ElementTree.tostring(sitemap(pages, "https://example.com"), xml_declaration=True, encoding="utf-8")
+files = disjoint(files, {"/sitemap.xml": document})
+```
+
+It lists only pages, the paths ending in `/`, so passing every path the site writes is
+fine. Each is listed at the absolute URL a host serves it at: `base` (a scheme and host
+with no trailing slash) and the URL the `layout` gives the page, percent-encoded, since a
+site's keys are decoded paths and a sitemap holds URLs. One sitemap holds at most
+`MAX_SITEMAP_URLS` (50,000) pages, and a larger site raises rather than writing one a
+search engine would reject.
+
 ## Checking a site
 
 `check_links(pages, known=files.keys())` raises `BrokenLinksError` naming every internal
@@ -162,6 +185,34 @@ as `application/octet-stream`, and a browser downloads what was meant to be show
 check rather than a refusal in `write`, because some such files are deliberate: a host
 reads `/CNAME` or `/_redirects` as configuration rather than serving it. Check the files a
 browser fetches, then add those.
+
+## Precompressing for the host
+
+A host that serves files from disk can negotiate `content-encoding` from compressed copies
+beside them: nginx's `gzip_static` serves `style.css.gz`, and
+[`without-asgi`'s `inventory`](../without-asgi/index.md) serves `style.css.br`, `.zst`, and
+`.gz`. `with_precompressed(files)` adds those copies, so the slow, thorough compression
+(brotli at quality 11, zstd at level 19, gzip at level 9) happens once in the build
+rather than per request or per process start:
+
+```python
+files = with_precompressed(files)  # adds /style.3f9a1c0b7d2e.css.br, .zst, and .gz
+```
+
+It follows `inventory`'s rules, so a site written with the copies is served from them
+rather than compressed again: a copy is made for a file whose media type is compressible
+(text, JSON, XML, JavaScript, SVG), whose bytes are not already in a coding
+(`logo.svgz`), and that the coding makes smaller. A page's copy goes beside the file the
+`layout` writes it as (`/posts/a/index.html.br`), so pass it the same `layout` as `write`.
+The copies come after every original, so `write` writes each after the file it encodes,
+and a host comparing modification times sees it as current.
+
+Call it last, after `check_links` and `check_media_types`: the copies add nothing to
+check, and `mimetypes` names no type for `.zst`. The second argument maps each coding to
+the function that compresses into it (`BUILD_COMPRESSORS` by default), which is where a
+build caches compression: wrapping each function in `functools.lru_cache` makes a rebuild
+in the same process compress only the files whose bytes changed, as `integration.blog`
+does.
 
 ## Writing replaces the directory
 
@@ -196,6 +247,44 @@ Whatever `directory` held before is deleted, so point it at a build's output and
 else. It refuses a directory that holds the working directory, the likeliest way to point
 it somewhere else by mistake, and a path that is a file rather than a directory. That guard is against a typo, not against a script set on
 deleting something; nothing else checks what the directory held.
+
+## Developing with live reload
+
+`develop` is the development server, in the `without-site[dev]` extra. It calls the same
+function a deploy writes, serves the result, rebuilds when a watched file changes, and
+reloads the browser:
+
+```python
+import asyncio
+
+from without_site.dev import develop
+
+asyncio.run(develop(site, watch=[Path("content"), Path("static"), Path(__file__)], port=8000))
+```
+
+`site` takes no arguments (`functools.partial` binds any), and is called in a worker
+thread, so serving and the reload stream carry on during a rebuild. The process stays
+alive between rebuilds, which is what lets the script's `lru_cache`s make a rebuild cost
+only what changed. A change to a watched `.py` file restarts the process instead, since
+no cache key holds a function's code; only watched files count, so put the script's own
+source in `watch`, and any code the build reads through `inspect`.
+
+Each build is written to a directory of its own and served the way a static host serves
+it: every file but the pages through `without-asgi`'s `inventory` and `serve_asset`, with
+their content coding, conditional, range, and trailing-slash handling, and the
+precompressed copies. Pages are served from memory instead, each with a small script
+added before its closing `</body>` that listens on an
+[SSE](../without-asgi/sse.md) stream and reloads the page when a new build is served.
+Pass the `layout` the site is deployed with, so pages are served at the URLs the host
+serves them at.
+
+A build that raises is logged, the last good build keeps serving, and the error is shown
+over the page in the browser until a build succeeds. When the first build fails, every
+request is answered with the error.
+
+`developing(site, watch=...)` is the same server as an async context manager that yields
+the running `Server`, for a script that runs it alongside something else, and
+`development_app` is its ASGI application alone, for any server.
 
 ## What this deliberately does not do
 

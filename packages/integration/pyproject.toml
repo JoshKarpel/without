@@ -31,7 +31,7 @@ dependencies = [
     "without-durability-sqlite",
     "without-html",
     "without-markdown",
-    "without-site",
+    "without-site[dev]",
     "pydantic>=2",
     "pydantic-settings>=2.7",
     "httpx>=0.28",

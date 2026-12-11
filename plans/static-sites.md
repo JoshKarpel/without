@@ -84,7 +84,7 @@ def site() -> dict[str, bytes]:
         {style.path: style.content},
     )
     check_links(pages, known=files.keys())
-    return with_precompressed(files, codings=("br", "zstd", "gzip"))
+    return with_precompressed(files)  # .br, .zst, and .gz copies, as inventory names them
 
 
 write(site(), Path("public"))
@@ -305,11 +305,11 @@ A helper that checked modification times would save that millisecond
 and add a way to be wrong, an edit that leaves the time unchanged,
 which a cache keyed on content cannot miss.
 The I/O that could matter is in copying large binary assets,
-precompressing every file, and `develop` writing the whole site on each rebuild;
-the first slice's benchmark measures those,
-and if one binds, the likely fix is caching on content
-(compressing or copying only bytes not seen before)
-rather than on file metadata.
+precompressing every file, and `develop` writing the whole site on each rebuild.
+The benchmark measured those (see [What the benchmark measured](#what-the-benchmark-measured)):
+precompression was most of a cold build,
+and caching it on content (an `lru_cache` on each compress function,
+so only bytes not seen before are compressed) took it to almost nothing on a rebuild.
 
 ### Insert where you know; search only when searching is the point
 
@@ -354,21 +354,30 @@ every example that wants one knows its answer earlier.
   It calls `site()` in a worker thread (`asyncio.to_thread`),
   so serving and the reload stream keep running during a rebuild,
   and a build that raises leaves the last good site serving and reports the error.
-  It writes the result to a temporary directory,
-  and serves it with `without-asgi`'s `inventory` and `serve_asset`,
+  It writes each build to a directory of its own under a temporary directory,
+  keeping the last two good ones so a request still reading the previous build is not cut short,
+  and serves every file but the pages with `without-asgi`'s `inventory` and `serve_asset`,
   so it serves the bytes a deploy would,
   with the existing conditional, range, compression, and trailing-slash handling,
   and the precompressed copies `with_precompressed` wrote.
   `Asset` is backed by a file (`path: Path`), so this needs no change to `without-asgi`.
+  Pages are served from memory instead,
+  each with a script added before its closing `</body>` that listens for reloads,
+  since the script is the dev server's and a deploy never writes it;
+  that the page is served uncompressed and unrevalidated costs nothing locally.
   This is where the stream vocabulary earns its place:
-  file changes are events, and the current site is a behavior the server samples.
-  The watcher is a `Stream` of change events over a set of directory trees,
-  written for this package:
+  file changes are events, and the current site is a behavior the server samples
+  (`without_streams.sample`).
+  The watcher is a `Stream` of change batches over a set of roots,
+  a thin wrapper over [watchfiles](https://github.com/samuelcolvin/watchfiles)' `awatch`:
   `without-configmap`'s `watch_config` watches one directory
   and reparses all of it on any change,
   while `develop` watches several roots and has to know *which* paths changed,
   since a `.py` edit restarts the process rather than rebuilding.
-  Live reload is an SSE stream (`event_stream`) announcing that the site moved on.
+  The watcher and the restart are arguments with those defaults,
+  so a test drives rebuilds and restarts without touching files or replacing its own process.
+  Live reload is an SSE stream (`event_stream`) announcing each build by an id,
+  and a failed build as a second event the page shows over itself.
 
 ## Packages
 
@@ -379,6 +388,8 @@ without-html  <──  without-markdown  (+ markdown-it-py, mdit-py-plugins)
      ^                   ^
      │                   │
 without-site  <──  a docs generator, a blog, a without-web app
+     │
+     └──>  without-asgi  (+ brotli; [dev] adds without-http, without-streams, watchfiles)
 ```
 
 - **`without-markdown`** turns markdown into `without_html` trees.
@@ -908,13 +919,14 @@ from without_site import (
     write,
 )
 
-files = disjoint(files, {"/sitemap.xml": ElementTree.tostring(sitemap(pages.keys(), base="https://example.com"))})
+sitemap_xml = ElementTree.tostring(sitemap(pages, "https://example.com"), encoding="utf-8", xml_declaration=True)
+files = disjoint(files, {"/sitemap.xml": sitemap_xml})
 check_links(
     pages, known=files.keys(), layout=DIRECTORY_INDEX
 )  # raises naming every internal href, src, or #fragment that does not resolve
 check_media_types(files)  # raises naming every path whose extension names no media type
 files = disjoint(files, {"/CNAME": b"example.com\n"})  # read by the host, not served, so added after the check
-files = with_precompressed(files, codings=("br", "zstd", "gzip"))  # adds /style.3f9a1c.css.br and friends
+files = with_precompressed(files, layout=DIRECTORY_INDEX)  # adds /style.3f9a1c.css.br and friends
 
 write(files, Path("public"), layout=DIRECTORY_INDEX)  # /posts/a/ -> posts/a/index.html, served at /posts/a/
 write(files, Path("public"), layout=HTML_SUFFIX)  # /posts/a/ -> posts/a.html, served at /posts/a
@@ -929,9 +941,13 @@ and `check_links` has to know that to say so.
 `with_precompressed` adds `.br`, `.zst`, and `.gz` copies beside each compressible file,
 the sidecar suffixes `inventory` already serves when a client accepts them,
 so the dev server and a static host serve the same precompressed bytes.
-The codings have to cover `inventory`'s own (brotli, zstd, and gzip by default):
-for a coding with no sidecar it compresses in memory and logs the missing file,
+Its codings default to `inventory`'s own (brotli, zstd, and gzip):
+for a coding with no sidecar `inventory` compresses in memory and logs the missing file,
 so a browser accepting zstd would get bytes from the dev server that the host never had.
+The codings are a mapping from each coding's name to the function that compresses into it,
+which is where a build caches compression.
+A page's copy goes beside the file the layout writes it as,
+so it takes the same `layout` as `write`.
 
 ### A dev server
 
@@ -945,7 +961,7 @@ asyncio.run(develop(site, watch=watched, port=8123))
 ```
 
 `develop` calls `site()` when a watched file changes,
-writes the result, serves it through `inventory` and `serve_asset`,
+writes the result, serves its files through `inventory` and `serve_asset` and its pages from memory,
 and pushes a reload over SSE.
 It calls the same function `write(site(), ...)` does,
 so the dev build and the production build cannot drift.
@@ -1073,8 +1089,9 @@ detect duplicate paths on every add, key a cache on each resource's arguments,
 and build only the page a dev server was asked for.
 The first two are the author's (`disjoint` and `functools.lru_cache`),
 which makes overriding a path, or caching more or less finely, the author's choice too.
-The third waits for the benchmark,
-and the `Mapping[str, bytes]` contract leaves room for it:
+The benchmark found no need for the third:
+a warm rebuild of a 1,000-post site takes under a second, most of it writing.
+The `Mapping[str, bytes]` contract still leaves room for it:
 a script that needs laziness can return a mapping that builds each value on lookup,
 and `develop` does not have to change.
 
@@ -1090,11 +1107,20 @@ and `develop` does not have to change.
   It refuses `element("link")`, since `link` is an HTML void element,
   and both Atom and RSS need a `link` element,
   so a feed is an `ElementTree.Element` the author encodes with `ElementTree.tostring`.
+- **The core depends on `without-asgi`, for precompression.**
+  `with_precompressed` names its copies with `inventory`'s `sidecar_suffix`
+  and chooses which files get them with `inventory`'s `is_compressible`,
+  so a site written with them is served from them rather than compressed again.
+  A copy of those rules in `without-site` would drift from the server that reads the files,
+  and the failure would be silent: a missing copy is compressed in memory and logged, not refused.
+  It costs the core `without-asgi`'s own dependencies (`without-async`, `without-streams`, brotli),
+  none of which a build imports beyond what precompression calls.
 - **The dev server is an optional extra, `without-site[dev]`.**
   It passes the package's membership rule (it takes the author's `site` function),
-  but it needs `without-asgi` and `without-streams`,
-  while the rest of the package needs only `without-html`.
+  but it needs `without-http` to serve and watchfiles to watch,
+  which a build that only writes files does not.
   It becomes a package of its own only if it grows into one.
+  The release script pins an extra's siblings as it pins required ones.
 - **Reading a tree is `without-html`'s job.**
   The search index and link check need
   `elements_in(node)`, `attribute(element, name)`, and `text_of(node)`,
@@ -1121,13 +1147,50 @@ and `develop` does not have to change.
   and referenced by every page.
   Once a page is encoded, the script can drop its tree and hold only the bytes.
 - **Build speed is measured in the first slice, before anything is optimized.**
-  Rendering is cheap per
-  [`just bench-render`](../docs/without-html/index.md#what-it-costs),
-  and markdown parsing is probably the larger cost, but neither is measured on a site.
-  A benchmark of the example site times
-  parsing, building, encoding, precompressing, and writing separately,
+  `just bench-site` builds the example blog from a generated corpus
+  and times parsing, building, encoding, checking, precompressing, and writing separately,
   cold and with warm caches,
   with a directory of binary assets large enough that copying them is not free.
+
+### What the benchmark measured
+
+One run of `just bench-site --repeat 2` at its defaults
+(1,000 posts and 100 random-byte images of 500 kB,
+1,109 pages and 4,553 files with the precompressed copies, 56 MB written),
+on a 4-core Linux VM with a load average under 1,
+best of two runs per phase:
+
+| phase       | cold     | share | warm    |
+|-------------|----------|-------|---------|
+| parse       | 1,243 ms | 19%   | 48 ms   |
+| build       | 61 ms    | 1%    | 22 ms   |
+| encode      | 52 ms    | 1%    | 66 ms   |
+| check       | 98 ms    | 2%    | 104 ms  |
+| precompress | 4,562 ms | 71%   | 33 ms   |
+| write       | 438 ms   | 7%    | 433 ms  |
+| total       | 6,455 ms |       | 706 ms  |
+
+Peak resident memory was 234 MB.
+What it says about each question this plan left to it:
+
+- **Precompression dominates a cold build, and caching on content fixes a rebuild.**
+  Brotli at quality 11 is about 90% of it:
+  timed apart over the same 1,114 compressible files (2.8 MB),
+  brotli took 4.9 s, zstd at level 19 0.4 s, and gzip at level 9 0.06 s.
+  The blog wraps each compress function in an `lru_cache` keyed on the bytes,
+  which is the content-keyed cache [the caching section](#duplicates-and-caching-are-the-authors) predicted,
+  and the warm phase is 1% of the cold one.
+- **`build_post` hashing its tree is not a cost.**
+  The whole warm build phase, every page's cache lookup included, is 22 ms,
+  so `build_post` keeps its `Post` argument.
+- **Writing is most of a warm rebuild**,
+  61% of it, because `write` writes every file again, the unchanged images included.
+  This is the measurement [Serving from memory](#future-work) waits for;
+  at well under a second for this site, it does not yet bind.
+- **A full rebuild is fast enough with warm caches**,
+  so the lazy site mapping is not needed.
+- **Memory is in line with the estimate** in [Other decisions](#other-decisions):
+  the trees, the encoded files, and every cache's entries fit in a quarter of a gigabyte.
 
 ## Future work
 
@@ -1135,7 +1198,8 @@ Deferred until a consumer or a measurement asks for them:
 
 - **A lazy site mapping for the dev server**,
   building only the page a browser asked for,
-  if the benchmark shows a full rebuild is too slow even with warm caches.
+  if a full rebuild is too slow even with warm caches;
+  the benchmark's warm rebuild of 1,000 posts is under a second.
 - **A streaming build**, if memory ever binds:
   a site as an iterable of `(path, bytes)` pairs that `write` consumes as they come,
   with whole-site checks keeping only what they need
@@ -1150,8 +1214,11 @@ Deferred until a consumer or a measurement asks for them:
   so content can move between themes,
   once two themes exist and agree on one.
   The first theme discovers it; `without-site` adopts what they share.
-- **Serving from memory**, by teaching `without-asgi`'s `Asset` to hold bytes,
+- **Serving every file from memory**, by teaching `without-asgi`'s `Asset` to hold bytes,
   if writing the dev build to disk shows up as a cost.
+  Writing is most of a warm rebuild in the benchmark, but under half a second;
+  writing only the files whose bytes changed since the last build
+  is the smaller fix to try first.
 
 ## Open questions
 
@@ -1171,9 +1238,10 @@ Markdown to a written directory, end to end, for one small site.
 - [x] An `integration` example site (`integration.blog`): posts, a paginated index,
   tag pages, and a feed, written as a `site()` function in parse, build, and encode phases,
   with its static files read by `read_tree`
-- [ ] A benchmark of the example site,
+- [x] A benchmark of the example site,
   timing parsing, building, encoding, precompressing, and writing separately,
   cold and with warm caches, with a directory of binary assets alongside the posts
-- [ ] `develop`: rebuild on file change in a worker thread,
+- [x] `develop`: rebuild on file change in a worker thread,
   serve through `inventory` and `serve_asset`, reload over SSE,
   shipped as the `without-site[dev]` extra
+- [x] `with_precompressed` and `sitemap`, used by the example site

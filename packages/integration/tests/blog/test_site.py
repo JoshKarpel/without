@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -21,10 +22,14 @@ def source(tmp_path: Path) -> Path:
     return Path(shutil.copytree(CONTENT, tmp_path / "content"))
 
 
+SIDECARS = (".br", ".zst", ".gz")
+
+
 def test_the_example_blog_is_every_page_its_posts_make_and_its_files() -> None:
     style = hashed("/style.css", (CONTENT / "style.css").read_bytes())
+    files = site(CONTENT, BASE, per_page=2)
 
-    assert sorted(site(CONTENT, BASE, per_page=2)) == sorted(
+    assert sorted(path for path in files if not path.endswith(SIDECARS)) == sorted(
         [
             "/",
             "/page/2/",
@@ -38,11 +43,43 @@ def test_the_example_blog_is_every_page_its_posts_make_and_its_files() -> None:
             "/tags/markdown/",
             "/tags/meta/",
             "/feed.xml",
+            "/sitemap.xml",
             style.path,
             "/images/pipeline.svg",
             "/robots.txt",
         ]
     )
+
+
+def test_each_compressible_file_has_its_precompressed_copies_beside_the_file_it_is_written_as() -> None:
+    style = hashed("/style.css", (CONTENT / "style.css").read_bytes())
+    files = site(CONTENT, BASE)
+
+    for written in ("/posts/trees/index.html", "/feed.xml", style.path, "/images/pipeline.svg"):
+        assert [f"{written}{suffix}" in files for suffix in SIDECARS] == [True, True, True], written
+
+
+def test_the_sitemap_lists_every_page_at_its_absolute_url() -> None:
+    urlset = ET.fromstring(site(CONTENT, BASE, per_page=2)["/sitemap.xml"])
+
+    assert sorted(loc.text or "" for loc in urlset.iter("{http://www.sitemaps.org/schemas/sitemap/0.9}loc")) == [
+        f"{BASE}{path}"
+        for path in sorted(
+            [
+                "/",
+                "/page/2/",
+                "/posts/hello/",
+                "/posts/links/",
+                "/posts/markdown/",
+                "/posts/trees/",
+                "/tags/",
+                "/tags/design/",
+                "/tags/html/",
+                "/tags/markdown/",
+                "/tags/meta/",
+            ]
+        )
+    ]
 
 
 def test_pages_link_the_fingerprinted_stylesheet() -> None:

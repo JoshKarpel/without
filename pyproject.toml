@@ -175,15 +175,17 @@ omit = [
     # than unit-tested, per functional-core/imperative-shell: the process-launch and
     # orchestration modules (they spawn the server, vegeta, and Tachyon as
     # subprocesses), the run-by-hand result-analysis CLIs (plot, hotspots), which
-    # read `results/` and render/print, and the render benchmark, which times in
-    # process and prints its own tables. Their pure cores (hotspots' frame
-    # classifier, the render benchmark's `measure` and `agreed_output`) are still
+    # read `results/` and render/print, and the render and site benchmarks, which time
+    # in process and print their own tables. Their pure cores (hotspots' frame
+    # classifier, the render benchmark's `measure` and `agreed_output`, the site
+    # benchmark's corpus) are still
     # unit-tested directly; only the CLI shell is uncovered.
     "*/benchmarks/todos/servers.py",
     "*/benchmarks/harness.py",
     "*/benchmarks/plot.py",
     "*/benchmarks/hotspots.py",
     "*/benchmarks/render/bench.py",
+    "*/benchmarks/site/bench.py",
     # The store-backed half of the durable-workflow toy and the tests that drive it,
     # omitted only when the run *cannot* cover them. Coverage substitutes `${VAR-default}` from
     # the environment as it reads this file, and the `test` recipe sets

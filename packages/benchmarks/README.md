@@ -165,3 +165,24 @@ cell that has results. `just hotspots` reads the `--profile` runs and prints eac
 saturated server's self-time by package and by frame, so a flamegraph is not the
 only way to read a profile. (For the uvloop-backed servers the loop is C, so its
 socket I/O surfaces as `asyncio.Runner.run` rather than as a pure-Python hotspot.)
+
+## Building a site: phases, cold and warm
+
+`benchmarks.site` times a static-site build rather than a server: the example blog,
+`integration.blog`, built from a generated corpus of posts (`--posts`) beside a directory
+of random-byte images (`--assets`, `--asset-kb`) that compress no better than photos do.
+Run it with `just bench-site`.
+
+It times each phase of the blog's `site` function on its own (parse, build, encode,
+check, precompress, and write), because the questions a build raises are about which
+phase dominates, not about the total. Each build runs twice: cold, with the
+`lru_cache`s on parsing, building, and compression emptied, and warm, with them as a
+previous build left them, which is what a rebuild in the development server pays. The
+best of `--repeat` runs is reported per phase, for the same one-sided-noise reason as the
+render benchmark, along with the process's peak resident memory.
+
+The corpus is seeded, so two runs time the same work, and generated rather than copied,
+so it can be any size. Each post has front matter, headings, a code block, a list, a
+table, and `post:` links to other posts and their headings, so the link check resolves
+real cross-references; `benchmarks.site.corpus` is unit-tested, and the timing shell is
+run by hand.

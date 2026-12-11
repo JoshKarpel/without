@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from contextlib import suppress
 from datetime import timedelta
+from typing import NoReturn
 
 
 @asynccontextmanager
@@ -28,7 +29,7 @@ async def timeout(duration: timedelta | None) -> AsyncIterator[None]:
         yield
 
 
-async def sleep_forever() -> None:
+async def sleep_forever() -> NoReturn:
     """
     Suspend the current task until it is cancelled.
 
@@ -37,7 +38,8 @@ async def sleep_forever() -> None:
     process that should idle until signalled. It awaits a future that never
     resolves, so it consumes nothing and ends only on cancellation.
     """
-    await asyncio.get_running_loop().create_future()
+    never: asyncio.Future[NoReturn] = asyncio.get_running_loop().create_future()
+    await never
 
 
 async def settled[T](future: asyncio.Future[T]) -> T:

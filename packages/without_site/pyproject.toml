@@ -5,7 +5,7 @@ build-backend = "uv_build"
 [project]
 name = "without-site"
 version = "0.0.0"
-description = "A static site as a mapping from URL paths to bytes: write it, merge it, fingerprint its assets, and check its links."
+description = "A static site as a mapping from URL paths to bytes: write it, merge it, fingerprint and precompress its assets, check its links, and serve it while you edit."
 readme = "README.md"
 license = "MIT"
 authors = [
@@ -25,8 +25,25 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "without-asgi",
     "without-html",
+    "brotli>=1.2.1",  # 1.2.1 fixes a decoder out-of-bounds write (PYSEC-2026-4322)
+]
+
+[project.optional-dependencies]
+# The development server, `without_site.dev.develop`: it serves the site with
+# without-http, samples the current build with without-streams, and watches the
+# sources with watchfiles, none of which a build that only writes files needs.
+dev = [
+    "without-async",
+    "without-http",
+    "without-streams",
+    "watchfiles>=0.21",
 ]
 
 [tool.uv.sources]
+without-asgi = { workspace = true }
+without-async = { workspace = true }
 without-html = { workspace = true }
+without-http = { workspace = true }
+without-streams = { workspace = true }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -71,8 +72,12 @@ def test_a_prefix_that_is_not_a_directorys_url_path_is_refused(tmp_path: Path, a
         read_tree(tmp_path, at=at)
 
 
-def test_a_name_a_site_path_cannot_hold_is_refused(tmp_path: Path) -> None:
-    (tmp_path / "back\\slash.txt").write_bytes(b"")
+# Windows cannot name a file with a backslash, which it reads as a separator. Excluded
+# from the coverage gate because no single platform runs both arms.
+if sys.platform != "win32":  # pragma: no cover
 
-    with pytest.raises(ValueError, match="holds no backslash"):
-        read_tree(tmp_path)
+    def test_a_name_a_site_path_cannot_hold_is_refused(tmp_path: Path) -> None:
+        (tmp_path / "back\\slash.txt").write_bytes(b"")
+
+        with pytest.raises(ValueError, match="holds no backslash"):
+            read_tree(tmp_path)

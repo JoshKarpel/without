@@ -16,9 +16,16 @@
   files, laid out by a `Layout` (`DIRECTORY_INDEX` or `HTML_SUFFIX`) that `check_links`
   resolves links by too; `disjoint` merges mappings and
   raises on a repeated path; `hashed` fingerprints an asset's path with its bytes;
-  `read_tree` reads a directory of static files into the same mapping; and
+  `read_tree` reads a directory of static files into the same mapping;
   `check_links` and `check_media_types` raise naming every internal link that does not
-  resolve and every file a host could not give a media type.
+  resolve and every file a host could not give a media type; `with_precompressed` adds
+  the brotli, zstd, and gzip copies a host serves to a client that accepts them, named
+  and chosen by `without-asgi`'s `inventory` rules; and `sitemap` lists the site's pages
+  at their absolute URLs. The `without-site[dev]` extra adds `develop`, a development
+  server that rebuilds the site in the same process when a watched file changes,
+  restarts it when a watched `.py` file changes, and reloads the browser over SSE.
+- **`without-asgi`**: `sidecar_suffix(coding)` names the suffix of the precompressed
+  copy `inventory` looks for beside an asset (`.br`, `.zst`, `.gz`, or `.<coding>`).
 - **`without-html`** reads trees as well as building them: `elements_in` walks every
   element in document order, `attribute` returns an attribute's value as it was given,
   and `text_of` returns a tree's text the way the DOM's `textContent` does.
@@ -40,6 +47,9 @@
   on every frame and `capture` dropped most of its records. The docstring says how to
   size it: cover the largest burst, or match the bounded queue upstream. Pass
   `buffer=1` to keep the old behavior.
+- **`without-async`**: `sleep_forever` is annotated `-> NoReturn`, which it always was in
+  practice, so a type checker accepts it as the last statement of a function that
+  never returns.
 - **`without-http`**, **`without-asgi`**: both require `brotli>=1.2.1`, up from
   `>=1.1`. Brotli 1.2.1 fixes an out-of-bounds write in the decoder
   ([PYSEC-2026-4322](https://nvd.nist.gov/vuln/detail/CVE-2026-111497)), which

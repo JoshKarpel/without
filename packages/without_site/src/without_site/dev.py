@@ -1,0 +1,386 @@
+"""
+The development server: build the site, serve it, rebuild it whenever a watched source
+changes, and reload the browser. Installed with the `without-site[dev]` extra.
+
+It calls the same `site` function a deploy writes with, so the two cannot drift: a
+rebuild calls it again in the same process, where the author's caches make it cost only
+what changed. File changes are events and the current build is a behavior the server
+samples (`without_streams.sample`), so serving and the reload stream never wait on a
+rebuild, and a build that raises leaves the last good one serving.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import secrets
+import shutil
+import sys
+import time
+import traceback
+from collections.abc import AsyncIterator
+from collections.abc import Callable
+from collections.abc import Mapping
+from collections.abc import Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import MappingProxyType
+from typing import NoReturn
+
+from watchfiles import awatch
+from without_asgi import ASGIApp
+from without_asgi import Event
+from without_asgi import HttpHandler
+from without_asgi import HttpScope
+from without_asgi import Inventory
+from without_asgi import Outbound
+from without_asgi import Response
+from without_asgi import Retry
+from without_asgi import ServerSentEvent
+from without_asgi import encode_response
+from without_asgi import event_stream
+from without_asgi import inventory
+from without_asgi import make_asgi_app
+from without_asgi import serve_asset
+from without_asgi import with_heartbeat
+from without_async import Milliseconds
+from without_async import sleep_forever
+from without_html import Markup
+from without_html import body
+from without_html import h1
+from without_html import head
+from without_html import html
+from without_html import meta
+from without_html import pre
+from without_html import render
+from without_html import title
+from without_http import Server
+from without_http import serving
+from without_streams import Sample
+from without_streams import Stream
+from without_streams import sample
+from without_streams import stream_from_iterable
+
+from without_site.paths import DIRECTORY_INDEX
+from without_site.paths import INDEX_FILE
+from without_site.paths import Layout
+from without_site.paths import is_page
+from without_site.write import write
+
+logger = logging.getLogger(__name__)
+
+# The event stream a page's reload script listens on. A path no site writes, under a
+# segment named for this package, so it cannot shadow one of the site's own files.
+RELOAD_PATH = "/_without-site/events"
+
+# How soon a browser reconnects to the event stream after losing it, which is how long a
+# page waits to reload after the process restarts.
+RECONNECT_AFTER = Milliseconds(500)
+
+# The script added to every page the server sends. It remembers the first build it is
+# told about and reloads when told about a different one, which covers both a rebuild
+# and a restart (a new process numbers its builds under a new session). A failed build
+# is shown over the page it broke, which stays as it was.
+RELOAD_SCRIPT = f"""<script type="module">
+const events = new EventSource("{RELOAD_PATH}");
+let served = null;
+events.addEventListener("built", (event) => {{
+  if (served !== null && event.data !== served) location.reload();
+  served = event.data;
+}});
+events.addEventListener("failed", (event) => {{
+  let overlay = document.getElementById("without-site-failed");
+  if (overlay === null) {{
+    overlay = document.createElement("pre");
+    overlay.id = "without-site-failed";
+    overlay.style.cssText =
+      "position:fixed;inset:0;margin:0;padding:1rem;overflow:auto;z-index:2147483647;" +
+      "background:#fff;color:#a00;white-space:pre-wrap;font:14px/1.4 monospace";
+    document.body.append(overlay);
+  }}
+  overlay.textContent = event.data;
+}});
+</script>""".encode()
+
+# Every site this serves, as a function from nothing to its files.
+type Site = Callable[[], Mapping[str, bytes]]
+
+# The batches of changed paths under the watched roots, one batch per settled burst of
+# edits. Injectable, so a test can say which files changed without touching any.
+type Changes = Callable[[Sequence[Path]], Stream[frozenset[Path]]]
+
+NO_ASSETS = Inventory(assets=MappingProxyType({}))
+
+
+@dataclass(frozen=True, slots=True)
+class Build:
+    """
+    What the server is serving: one build of the site, and whether the latest attempt
+    to rebuild it failed.
+
+    `id` names the build to browsers, which reload when it changes. `pages` maps each
+    URL a page is served at to its bytes, reload script included, since they are served
+    from memory; every other file is served from `assets`, an inventory over the
+    directory the build was written to. A failed rebuild keeps the last good build's
+    `id`, `pages`, and `assets`, and sets `error`. A first build that fails has no pages
+    and no assets, so every request is answered with the error.
+    """
+
+    id: str
+    pages: Mapping[str, bytes]
+    assets: Inventory
+    error: str | None = None
+
+
+def with_reload_script(page: bytes) -> bytes:
+    """
+    `page` with `RELOAD_SCRIPT` before its last `</body>`, or after everything when it
+    has none, which a browser still runs.
+    """
+    end = page.lower().rfind(b"</body>")
+    if end == -1:
+        return page + RELOAD_SCRIPT
+    return page[:end] + RELOAD_SCRIPT + page[end:]
+
+
+def failed_page(error: str) -> bytes:
+    """The page every request gets when the first build failed: the error, and the reload script."""
+    document = html(
+        attrs={"lang": "en"},
+        children=[
+            head(children=[meta(attrs={"charset": "utf-8"}), title(children="Build failed")]),
+            body(children=[h1(children="The build failed"), pre(children=error), Markup(RELOAD_SCRIPT.decode())]),
+        ],
+    )
+    return f"<!doctype html>{render(document)}".encode()
+
+
+def page_response(page: bytes, *, status: int, method: str) -> Response:
+    """A page served from memory, never cached, since the next build may change it."""
+    return Response(
+        status=status,
+        headers=(
+            (b"content-type", b"text/html; charset=utf-8"),
+            (b"content-length", b"%d" % len(page)),
+            (b"cache-control", b"no-store"),
+        ),
+        body=b"" if method == "HEAD" else page,
+    )
+
+
+def needs_restart(changed: frozenset[Path]) -> bool:
+    """
+    Whether a change can only take effect in a new process: an edited `.py` file.
+
+    A cache keyed on a function's arguments does not know the function's code changed,
+    so a rebuild in the same process would serve output from the old code.
+    """
+    return any(path.suffix == ".py" for path in changed)
+
+
+async def watched(roots: Sequence[Path]) -> AsyncIterator[frozenset[Path]]:
+    """Each settled batch of changes under `roots`, as `watchfiles` reports them."""
+    async for batch in awatch(*roots):  # pragma: no branch - with no stop event, the watch never ends
+        yield frozenset(Path(path) for _, path in batch)
+
+
+def restart_process() -> NoReturn:  # pragma: no cover - replaces the test process; tests inject their own
+    """Replace this process with a fresh run of the same command, so edited code is imported anew."""
+    logger.info("a watched .py file changed, so the process is restarting")
+    os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+
+
+async def build(site: Site, directory: Path, build_id: str, layout: Layout, previous: Build | None) -> Build:
+    """
+    Build the site into `directory` and inventory it, off the event loop.
+
+    A build that raises is logged and becomes `previous` with the error set, so the
+    last good build goes on serving; with no previous build there is nothing to serve
+    but the error.
+    """
+    start = time.perf_counter()
+    try:
+        files = await asyncio.to_thread(site)
+        await asyncio.to_thread(write, files, directory, layout=layout)
+        index = INDEX_FILE if layout == DIRECTORY_INDEX else None
+        assets = await asyncio.to_thread(inventory, directory, index=index)
+    except Exception:
+        error = traceback.format_exc()
+        logger.exception("the build failed; the last good build is still being served")
+        if previous is None:
+            return Build(id=build_id, pages={}, assets=NO_ASSETS, error=error)
+        return replace(previous, error=error)
+    pages = {layout.url_for(path): with_reload_script(content) for path, content in files.items() if is_page(path)}
+    logger.info(f"built {len(files)} files in {time.perf_counter() - start:.2f}s")
+    return Build(id=build_id, pages=MappingProxyType(pages), assets=assets)
+
+
+async def builds(
+    site: Site,
+    roots: Sequence[Path],
+    output: Path,
+    *,
+    layout: Layout,
+    changes: Changes,
+    restart: Callable[[], None],
+) -> AsyncIterator[Build]:
+    """
+    The first build, then a rebuild after each batch of changes under `roots`.
+
+    Each build is written to a directory of its own under `output`, so a request still
+    reading the previous one is not cut short; once a build succeeds, only it and the
+    one before it are kept. A changed `.py` file calls `restart` instead, which does not
+    return unless a test injected it, in which case the stream ends.
+    """
+    session = secrets.token_hex(4)
+    kept: list[Path] = []
+    number = 0
+    latest = await build(site, output / "0", f"{session}-0", layout, None)
+    if latest.error is None:
+        kept.append(output / "0")
+    yield latest
+    async for changed in changes(roots):
+        if needs_restart(changed):
+            restart()
+            return
+        number += 1
+        directory = output / str(number)
+        latest = await build(site, directory, f"{session}-{number}", layout, latest)
+        if latest.error is None:
+            kept.append(directory)
+            while len(kept) > 2:
+                await asyncio.to_thread(shutil.rmtree, kept.pop(0))
+        yield latest
+
+
+async def reload_events(current: Sample[Build]) -> AsyncIterator[ServerSentEvent]:
+    """
+    What a page's reload script hears: the build being served when it connects, and
+    every build after, as a `built` event naming it, followed by a `failed` event
+    carrying the error when the latest attempt failed.
+    """
+    yield Retry(RECONNECT_AFTER)
+    latest = current.current()
+    while True:
+        yield Event(data=latest.id, type="built")
+        if latest.error is not None:
+            yield Event(data=latest.error, type="failed")
+        latest = await current.updated()
+
+
+async def asset_events(scope: HttpScope, assets: Inventory) -> AsyncIterator[Outbound]:
+    """A file from the build's directory, by its path, with everything `serve_asset` handles."""
+    async for event in await serve_asset(scope, assets, scope.path.removeprefix("/")):
+        yield event
+
+
+def route(current: Sample[Build], scope: HttpScope) -> HttpHandler:
+    """
+    Answer a request from the build being served: the reload stream, a page from
+    memory, or any other file through `serve_asset`.
+    """
+    if scope.path == RELOAD_PATH:
+        return lambda inputs: event_stream(with_heartbeat(reload_events(current)))
+    latest = current.current()
+    page = latest.pages.get(scope.path)
+    if page is not None:
+        return lambda inputs: stream_from_iterable(
+            encode_response(page_response(page, status=200, method=scope.method))
+        )
+    if latest.error is not None and not latest.pages:
+        failed = page_response(failed_page(latest.error), status=500, method=scope.method)
+        return lambda inputs: stream_from_iterable(encode_response(failed))
+    return lambda inputs: asset_events(scope, latest.assets)
+
+
+def development_app(
+    site: Site,
+    *,
+    watch: Sequence[Path],
+    layout: Layout = DIRECTORY_INDEX,
+    changes: Changes = watched,
+    restart: Callable[[], None] = restart_process,
+) -> ASGIApp:
+    """
+    The ASGI app `develop` serves: its lifespan builds the site and keeps rebuilding it,
+    and each request is answered from the build being served (see `route`).
+
+    Any ASGI server can run it; `develop` runs it on `without_http.serving`.
+    """
+
+    @asynccontextmanager
+    async def lifespan() -> AsyncIterator[Sample[Build]]:
+        with TemporaryDirectory(prefix="without-site-develop-") as output:
+            stream = builds(site, watch, Path(output), layout=layout, changes=changes, restart=restart)
+            async with sample(stream) as current:
+                yield current
+
+    return make_asgi_app(lifespan, http=route)
+
+
+@asynccontextmanager
+async def developing(
+    site: Site,
+    *,
+    watch: Sequence[Path],
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    layout: Layout = DIRECTORY_INDEX,
+    changes: Changes = watched,
+    restart: Callable[[], None] = restart_process,
+) -> AsyncIterator[Server]:
+    """
+    Serve `site` for the `with` block, rebuilding it whenever a file under `watch`
+    changes; yields the `Server`, whose `port` is the one bound (`port=0` picks one).
+
+    `develop` is this held open. It is a context manager of its own so a test, or a
+    script that does something else while serving, can drive it; see `develop` for
+    what it does.
+    """
+    app = development_app(site, watch=watch, layout=layout, changes=changes, restart=restart)
+    async with serving(app, host=host, port=port) as server:
+        logger.info(f"serving the site at http://{server.host}:{server.port}/")
+        yield server
+
+
+async def develop(
+    site: Site,
+    *,
+    watch: Sequence[Path],
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    layout: Layout = DIRECTORY_INDEX,
+) -> NoReturn:
+    """
+    Serve `site` at `http://host:port/`, rebuilding it and reloading the browser
+    whenever a file under `watch` changes, until cancelled.
+
+    ```python
+    asyncio.run(develop(site, watch=[Path("content"), Path("style.css"), Path(__file__)]))
+    ```
+
+    `site` is the function a deploy writes from, `write(site(), ...)`, and is called
+    in a worker thread, so the server keeps answering during a rebuild. It is called
+    again in the same process on each change, which is what lets an `lru_cache` on a
+    parse or build function make a rebuild cost only what changed. A changed `.py`
+    file restarts the process instead, since no cache knows its function's code
+    changed, so put the script's own source in `watch`, along with any code the build
+    reads through `inspect`.
+
+    A build is written to a temporary directory and served the way a static host
+    serves it: every file but the pages through `without_asgi.inventory` and
+    `serve_asset`, with their content coding, conditional, range, and trailing-slash
+    handling, and the precompressed copies `with_precompressed` made. Pages are served
+    from memory instead, each with a script added that reloads it when a new build is
+    served, so they are not compressed or revalidated. A build that raises is logged
+    and shown over the page in the browser, and the last good build keeps serving.
+
+    `layout` is the one the site is deployed with, so pages are served at the URLs the
+    host serves them at.
+    """
+    async with developing(site, watch=watch, host=host, port=port, layout=layout):
+        await sleep_forever()

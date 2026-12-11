@@ -1,0 +1,332 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from collections.abc import AsyncIterator
+from collections.abc import Mapping
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+from without_asgi import ReceivedEvent
+from without_asgi import parse_events
+from without_http import ConnectionPool
+from without_http import request
+from without_http.testing import asgi_client
+from without_site import BUILD_COMPRESSORS
+from without_site import DIRECTORY_INDEX
+from without_site import HTML_SUFFIX
+from without_site import Layout
+from without_site import with_precompressed
+from without_site.dev import RELOAD_PATH
+from without_site.dev import RELOAD_SCRIPT
+from without_site.dev import Build
+from without_site.dev import builds
+from without_site.dev import develop
+from without_site.dev import developing
+from without_site.dev import development_app
+from without_site.dev import needs_restart
+from without_site.dev import watched
+from without_site.dev import with_reload_script
+
+PAGE = b"<!doctype html><html><body><p>first</p></body></html>"
+EDITED = b"<!doctype html><html><body><p>edited</p></body></html>"
+STYLE = b"body { margin: 0 auto; max-width: 40rem; }\n" * 20
+ORIGIN = "http://testserver"
+
+
+class Versions:
+    """A site that returns each of `versions` in turn, then the last one forever; an exception is raised."""
+
+    def __init__(self, *versions: Mapping[str, bytes] | Exception) -> None:
+        self.versions = versions
+        self.calls = 0
+
+    def __call__(self) -> Mapping[str, bytes]:
+        version = self.versions[min(self.calls, len(self.versions) - 1)]
+        self.calls += 1
+        if isinstance(version, Exception):
+            raise version
+        return version
+
+
+class Edits:
+    """The changes a test announces, in place of watching any files."""
+
+    def __init__(self) -> None:
+        self.queue: asyncio.Queue[frozenset[Path]] = asyncio.Queue()
+        self.restarts = 0
+
+    async def changes(self, roots: Sequence[Path]) -> AsyncIterator[frozenset[Path]]:
+        while True:
+            yield await self.queue.get()
+
+    def restart(self) -> None:
+        self.restarts += 1
+
+    def edit(self, *names: str) -> None:
+        self.queue.put_nowait(frozenset(Path(name) for name in names))
+
+
+def test_the_reload_script_goes_before_the_last_closing_body_tag() -> None:
+    page = b"<html><body><p>&lt;/body&gt;</p></BODY></html>"
+
+    assert with_reload_script(page) == b"<html><body><p>&lt;/body&gt;</p>" + RELOAD_SCRIPT + b"</BODY></html>"
+
+
+def test_the_reload_script_is_appended_to_a_page_with_no_closing_body_tag() -> None:
+    assert with_reload_script(b"<p>fragment") == b"<p>fragment" + RELOAD_SCRIPT
+
+
+@pytest.mark.parametrize(
+    ("changed", "restart"),
+    [({"content/a.md"}, False), ({"content/a.md", "build.py"}, True), ({"style.css"}, False), ({"site.pyc"}, False)],
+)
+def test_only_a_changed_python_source_restarts_the_process(changed: set[str], restart: bool) -> None:
+    assert needs_restart(frozenset(Path(name) for name in changed)) is restart
+
+
+async def get(
+    client: ConnectionPool | object, path: str, *headers: tuple[bytes, bytes]
+) -> tuple[int, dict[bytes, bytes], bytes]:
+    """The status, headers, and body of a `GET` for `path`."""
+    async with request(client, "GET", f"{ORIGIN}{path}", headers=headers) as (head, body):  # type: ignore[arg-type]
+        return head.status, dict(head.headers), await body.read()
+
+
+async def next_events(events: AsyncIterator[ReceivedEvent], count: int) -> list[tuple[str, str]]:
+    """The next `count` events on the reload stream, as their types and data."""
+    received = []
+    async with asyncio.timeout(10):
+        for _ in range(count):
+            event = await anext(events)
+            received.append((event.type, event.data))
+    return received
+
+
+async def test_a_page_is_served_from_memory_with_the_reload_script() -> None:
+    edits = Edits()
+    app = development_app(Versions({"/": PAGE}), watch=[], changes=edits.changes, restart=edits.restart)
+
+    async with asgi_client(app) as client:
+        status, headers, page = await get(client, "/")
+
+    assert (status, page) == (200, with_reload_script(PAGE))
+    assert headers[b"content-type"] == b"text/html; charset=utf-8"
+    assert headers[b"cache-control"] == b"no-store"
+
+
+async def test_a_head_request_for_a_page_has_its_headers_and_no_body() -> None:
+    edits = Edits()
+    app = development_app(Versions({"/": PAGE}), watch=[], changes=edits.changes, restart=edits.restart)
+
+    async with asgi_client(app) as client, request(client, "HEAD", f"{ORIGIN}/") as (head, body):
+        assert head.status == 200
+        assert dict(head.headers)[b"content-length"] == b"%d" % len(with_reload_script(PAGE))
+        assert await body.read() == b""
+
+
+async def test_any_other_file_is_served_as_a_host_serves_it_precompressed_copies_included() -> None:
+    edits = Edits()
+    files = with_precompressed({"/": PAGE, "/style.css": STYLE}, {"br": BUILD_COMPRESSORS["br"]})
+    app = development_app(Versions(files), watch=[], changes=edits.changes, restart=edits.restart)
+
+    async with asgi_client(app) as client:
+        status, headers, body = await get(client, "/style.css", (b"accept-encoding", b"br"))
+        missing, _, _ = await get(client, "/nowhere.css")
+
+    assert (status, headers[b"content-encoding"], body) == (200, b"br", files["/style.css.br"])
+    assert missing == 404
+
+
+async def test_a_page_asked_for_without_its_trailing_slash_is_redirected_as_a_host_would() -> None:
+    edits = Edits()
+    app = development_app(
+        Versions({"/": PAGE, "/posts/a/": PAGE}), watch=[], changes=edits.changes, restart=edits.restart
+    )
+
+    async with asgi_client(app) as client:
+        status, headers, _ = await get(client, "/posts/a")
+
+    assert (status, headers[b"location"]) == (302, b"a/")
+
+
+@pytest.mark.parametrize(("layout", "url"), [(DIRECTORY_INDEX, "/posts/a/"), (HTML_SUFFIX, "/posts/a")])
+async def test_a_page_is_served_at_the_url_its_layout_gives_it(layout: Layout, url: str) -> None:
+    edits = Edits()
+    app = development_app(
+        Versions({"/": PAGE, "/posts/a/": EDITED}),
+        watch=[],
+        layout=layout,
+        changes=edits.changes,
+        restart=edits.restart,
+    )
+
+    async with asgi_client(app) as client:
+        status, _, page = await get(client, url)
+
+    assert (status, page) == (200, with_reload_script(EDITED))
+
+
+async def test_a_change_rebuilds_the_site_and_tells_the_browser_the_build_changed() -> None:
+    edits = Edits()
+    site = Versions({"/": PAGE}, {"/": EDITED})
+    app = development_app(site, watch=[], changes=edits.changes, restart=edits.restart)
+
+    async with asgi_client(app) as client, request(client, "GET", f"{ORIGIN}{RELOAD_PATH}") as (head, body):
+        events = aiter(parse_events(body))
+        [(kind, first)] = await next_events(events, 1)
+        edits.edit("content/a.md")
+        [(kind_after, second)] = await next_events(events, 1)
+        _, _, page = await get(client, "/")
+
+    assert head.status == 200
+    assert (kind, kind_after) == ("built", "built")
+    assert first != second
+    assert page == with_reload_script(EDITED)
+
+
+async def test_a_failed_rebuild_keeps_the_last_good_build_and_reports_the_error() -> None:
+    edits = Edits()
+    site = Versions({"/": PAGE}, RuntimeError("the post has no title"))
+    app = development_app(site, watch=[], changes=edits.changes, restart=edits.restart)
+
+    async with asgi_client(app) as client, request(client, "GET", f"{ORIGIN}{RELOAD_PATH}") as (_, body):
+        events = aiter(parse_events(body))
+        [(_, first)] = await next_events(events, 1)
+        edits.edit("content/a.md")
+        [built, (failed, error)] = await next_events(events, 2)
+        _, _, page = await get(client, "/")
+
+    assert built == ("built", first)
+    assert failed == "failed"
+    assert "RuntimeError: the post has no title" in error
+    assert page == with_reload_script(PAGE)
+
+
+async def test_a_failed_first_build_answers_every_request_with_the_error_until_a_build_succeeds() -> None:
+    edits = Edits()
+    site = Versions(RuntimeError("the post has no title"), {"/": PAGE})
+    app = development_app(site, watch=[], changes=edits.changes, restart=edits.restart)
+
+    async with asgi_client(app) as client, request(client, "GET", f"{ORIGIN}{RELOAD_PATH}") as (_, body):
+        status, _, failed_page = await get(client, "/style.css")
+        events = aiter(parse_events(body))
+        await next_events(events, 2)
+        edits.edit("content/a.md")
+        await next_events(events, 1)
+        fixed, _, page = await get(client, "/")
+
+    assert status == 500
+    assert b"RuntimeError: the post has no title" in failed_page
+    assert RELOAD_SCRIPT in failed_page
+    assert (fixed, page) == (200, with_reload_script(PAGE))
+
+
+async def test_a_changed_python_file_restarts_the_process_instead_of_rebuilding() -> None:
+    edits = Edits()
+    site = Versions({"/": PAGE}, {"/": EDITED})
+    app = development_app(site, watch=[], changes=edits.changes, restart=edits.restart)
+
+    async with asgi_client(app) as client:
+        edits.edit("content/a.md", "build.py")
+        async with asyncio.timeout(10):
+            while edits.restarts == 0:
+                await asyncio.sleep(0)
+        _, _, page = await get(client, "/")
+
+    assert (edits.restarts, site.calls) == (1, 1)
+    assert page == with_reload_script(PAGE)
+
+
+async def collect_builds(stream: AsyncIterator[Build], edits: Edits, count: int) -> list[Build]:
+    """The first build from `stream` and the next `count`, announcing one edit before each."""
+    built = [await anext(stream)]
+    for _ in range(count):
+        edits.edit("content/a.md")
+        built.append(await anext(stream))
+    return built
+
+
+def build_directories(output: Path) -> list[str]:
+    """The names of the build directories left under `output`, in order."""
+    return sorted(entry.name for entry in output.iterdir())
+
+
+async def test_only_the_latest_two_good_builds_are_kept_on_disk(tmp_path: Path) -> None:
+    edits = Edits()
+    stream = builds(
+        Versions({"/": PAGE}), [], tmp_path, layout=DIRECTORY_INDEX, changes=edits.changes, restart=edits.restart
+    )
+
+    await collect_builds(stream, edits, 3)
+
+    assert build_directories(tmp_path) == ["2", "3"]
+
+
+async def test_a_failed_build_does_not_make_room_by_deleting_the_one_being_served(tmp_path: Path) -> None:
+    edits = Edits()
+    site = Versions({"/": PAGE}, {"/": EDITED}, RuntimeError("broken"))
+    stream = builds(site, [], tmp_path, layout=DIRECTORY_INDEX, changes=edits.changes, restart=edits.restart)
+
+    built = await collect_builds(stream, edits, 3)
+
+    assert [build.error is None for build in built] == [True, True, False, False]
+    assert build_directories(tmp_path) == ["0", "1"]
+
+
+async def test_the_watcher_reports_the_files_that_changed(tmp_path: Path) -> None:
+    changes = watched([tmp_path])
+    pending = asyncio.ensure_future(anext(changes))
+    async with asyncio.timeout(10):
+        while not pending.done():
+            (tmp_path / "post.md").write_text("edited")
+            await asyncio.wait({pending}, timeout=0.1)
+
+    assert tmp_path / "post.md" in pending.result()
+    await changes.aclose()  # type: ignore[attr-defined]
+
+
+async def test_developing_serves_the_site_over_a_socket() -> None:
+    edits = Edits()
+
+    async with (
+        developing(Versions({"/": PAGE}), watch=[], port=0, changes=edits.changes, restart=edits.restart) as server,
+        ConnectionPool() as pool,
+        request(pool, "GET", f"http://{server.host}:{server.port}/") as (head, body),
+    ):
+        assert head.status == 200
+        assert await body.read() == with_reload_script(PAGE)
+
+
+class Announcements(logging.Handler):
+    """Each message logged while attached, in a queue a test can wait on."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.messages: asyncio.Queue[str] = asyncio.Queue()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.messages.put_nowait(record.getMessage())
+
+
+async def test_develop_serves_the_site_until_it_is_cancelled(tmp_path: Path) -> None:
+    announcements = Announcements()
+    logger = logging.getLogger("without_site.dev")
+    logger.addHandler(announcements)
+    logger.setLevel(logging.INFO)
+    running = asyncio.create_task(develop(Versions({"/": PAGE}), watch=[tmp_path], port=0))
+    try:
+        async with asyncio.timeout(10):
+            while not (served := re.search(r"http://\S+", await announcements.messages.get())):
+                pass
+        async with ConnectionPool() as pool, request(pool, "GET", served.group()) as (head, body):
+            assert head.status == 200
+            assert await body.read() == with_reload_script(PAGE)
+    finally:
+        running.cancel()
+        logger.removeHandler(announcements)
+        logger.setLevel(logging.NOTSET)
+    with pytest.raises(asyncio.CancelledError):
+        await running

@@ -211,6 +211,10 @@ alias b := bench
 bench-render *args:
     uv run python -m benchmarks.render.bench {{ args }}
 
+[doc('Benchmark building the example blog from a generated corpus, phase by phase, cold and warm')]
+bench-site *args:
+    uv run python -m benchmarks.site.bench {{ args }}
+
 [doc('Plot latency + throughput vs rate from the vegeta results in results/')]
 plot *args:
     mise exec -- uv run python -m benchmarks.plot {{ args }}

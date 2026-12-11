@@ -49,8 +49,9 @@ def stamp_and_pin(pyproject_text: str, version: str, siblings: frozenset[str], p
     """
     Set the member's own version to `version` and pin each sibling dependency to it.
 
-    Only dependencies naming a `sibling` are rewritten; third-party requirements
-    are left untouched. Editing the raw text (rather than re-serializing the
+    Only dependencies naming a `sibling` are rewritten, in `dependencies` and in
+    every extra under `optional-dependencies`; third-party requirements are left
+    untouched. Editing the raw text (rather than re-serializing the
     parsed document) keeps formatting and comments stable.
 
     Raises `ValueError` naming `path` if any expected substitution finds no
@@ -66,7 +67,11 @@ def stamp_and_pin(pyproject_text: str, version: str, siblings: frozenset[str], p
         path=path,
         what=f"stamp version {version}",
     )
-    for requirement in project.get("dependencies", []):
+    # An extra's siblings ship unpinned as surely as a required one's would. A
+    # requirement in both lists is one string in the text, so each is pinned once.
+    extras = project.get("optional-dependencies", {}).values()
+    requirements = dict.fromkeys([*project.get("dependencies", []), *(each for extra in extras for each in extra)])
+    for requirement in requirements:
         name = requirement_name(requirement)
         if name in siblings:
             pinned = replace_once(

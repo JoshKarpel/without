@@ -71,6 +71,7 @@ __all__ = [
     "content_hash",
     "inventory",
     "serve_asset",
+    "sidecar_suffix",
     "size_and_mtime",
 ]
 
@@ -447,7 +448,7 @@ def _without_sidecars(
     `(".gz", ".br")` rather than anything configurable. A coding outside the table still
     suppresses its own sidecars, so a custom one loses nothing.
     """
-    suffixes = frozenset(_SIDECAR_SUFFIXES.values()) | {_sidecar_suffix(coding) for coding in policy.encodings}
+    suffixes = frozenset(_SIDECAR_SUFFIXES.values()) | {sidecar_suffix(coding) for coding in policy.encodings}
     return {
         key: entry
         for key, entry in found.items()
@@ -464,7 +465,15 @@ def _has_variants(found: Mapping[str, tuple[Path, os.stat_result]], key: str, po
     return policy.encodable(path)
 
 
-def _sidecar_suffix(coding: bytes) -> str:
+def sidecar_suffix(coding: bytes) -> str:
+    """
+    The suffix of the file holding an asset's bytes in `coding`, beside the asset:
+    `.br`, `.zst`, and `.gz` for the codings nginx and WhiteNoise name that way, and a
+    dot plus the coding's own name for any other.
+
+    Public so a build that writes sidecars (`without_site.with_precompressed`) names
+    them the way `inventory` looks for them, from this one table.
+    """
     return _SIDECAR_SUFFIXES.get(coding, f".{coding.decode(_ASCII)}")
 
 
@@ -535,7 +544,7 @@ def _encodings(
 
 
 def _sidecar(path: Path, coding: bytes, stat: os.stat_result) -> bytes | None:
-    candidate = path.with_name(path.name + _sidecar_suffix(coding))
+    candidate = path.with_name(path.name + sidecar_suffix(coding))
     try:
         sidecar = candidate.stat()
     except OSError:
