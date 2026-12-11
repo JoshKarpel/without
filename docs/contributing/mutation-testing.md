@@ -218,7 +218,9 @@ ways: the `"XXasciiXX"` wrap is an invalid codec (`LookupError`) and the `.decod
 site is a `TypeError`, both killed by any test that exercises the path. Only the *case swap*
 (`"ascii"` → `"ASCII"`) survives, because codec lookup is case-insensitive so the emitted bytes are
 identical. That leaves one survivor per constant, in `h11_wire`, `h2_wire`, `ws_wire`, `server`, and
-`client` (`without-http`) and `files`, `selection`, and `assets` (`without-asgi`). Hoisting the name
+`client` (`without-http`) and `files`, `selection`, and `assets` (`without-asgi`), and two in
+`without-site`'s `compress`, which encodes a coding's name and a media type to ASCII once each
+rather than on any wire. Hoisting the name
 is what keeps this to one documented survivor per module instead of a `# pragma: no mutate` on every
 call site (which would also blind the killable `LookupError`/`TypeError` mutants).
 
@@ -361,6 +363,13 @@ message. What a subclass must do is carry the kind of wait as a *type*, which ev
 matches on and the tests assert, and for `ScheduledWakeup` to carry the deadline as `due`,
 which the worker schedules from.
 
+`without-site`'s development server logs to the terminal its author is watching, and is pinned
+the same way: each build's line names how many files it built, which kills `logger.info(None)`,
+and a failed build's line carries the exception, which is what the author reads. What survives
+is the wording of the failure line and of `restart_process`'s, and the elapsed time on the
+build line (`perf_counter() - start` → `+ start`), which no test can observe without a clock it
+controls.
+
 ### Policy boundaries no fixture can sit exactly on
 
 `assets._encodings` drops a coding whose output is `>= ` the identity size, and the `>`
@@ -460,6 +469,15 @@ name: value if isinstance(value, str | int) else str(value)  # mutant: `or True`
 
 The other two mutants on the line are killed by a `1.5` and a `True` set by a test plugin.
 
+`without-site`'s compressors pass the level each was chosen at, and for two of them that is the
+library's own default: `brotli.compress` defaults to quality 11, and on Python 3.14
+`gzip.compress` defaults to `compresslevel=9` and `mtime=0`. Dropping either argument writes the
+same bytes. They stay explicit because the levels are the decision the docstrings explain. zstd's
+level is not in this class: its default is 3, which
+`test_a_zstd_copy_is_compressed_harder_than_zstds_default` catches, and level 20 asks for a window
+over the 8 MB beyond which RFC 9659 lets a browser refuse a frame, which
+`test_a_zstd_copy_decodes_within_the_window_a_browser_allows` catches by decoding with that cap.
+
 ### Names nothing reads back
 
 `without-site`'s `write` names its scratch space and its renames, and nothing reads the names:
@@ -476,6 +494,23 @@ moved away before anyone sees it, and `beside` needs a name no other file has, w
 of random hex gives. The tests pin what is observable instead: the site lands at the target,
 nothing is left beside it, and the build happens away from the target's parent.
 
+Its development server names each build `<session>-<n>`, where the session is `token_hex(4)`
+drawn once per process, so a page open across a restart sees a new id and reloads. `token_hex(5)`
+and `token_hex(None)` (32 bytes) are as unique, so they survive; `session = None` repeats the
+last process's ids and is killed by `test_a_restarted_process_names_its_builds_apart_from_the_last_ones`.
+A first build that fails holds `NO_ASSETS` in place of an inventory, and `assets=None` survives
+there, because a build with an error and no pages answers every request with the error before
+anything reads its assets.
+
+### Defaults only a test that leaves loopback can see
+
+`without-site`'s `develop` defaults to `host="127.0.0.1"` and `port=8000`, and passes `host`
+through to the server. Its tests run it on loopback, at an unused port they pick, so they cannot
+tell the default host from a dropped argument without listening on a public interface, nor test
+the default port without taking the one a developer is likeliest to be using. The `port=None`
+and dropped-`layout` mutants are killed by a test that passes both and fetches a page at the
+URL the layout serves it at.
+
 ### Escapes that spell the same string
 
 mutmut's case swap upper-cases a string literal, and in one whose letters are all inside escapes
@@ -490,6 +525,11 @@ asserts exactly that teardown fails the mutmut baseline while passing the real s
 marked `@pytest.mark.no_mutation` and excluded. A mutant whose *only* killing test is excluded then
 survives — e.g. in `without-http`'s `_with_release`, `if not fully_read:` → `if fully_read:` is a
 real behavior change the excluded test would otherwise catch.
+
+A test run in a subprocess is excluded the same way, because the subprocess imports the unmutated
+source rather than mutmut's copy. `without-site`'s `restart_process` replaces the process with
+`os.execv`, so `test_a_restart_runs_the_same_command_again` runs it in one, and mutmut reports
+its mutants as having no tests.
 
 ## Writing tests that kill mutants
 

@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import socket
+import subprocess
+import sys
 from collections.abc import AsyncIterator
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -26,6 +29,7 @@ from without_site.dev import builds
 from without_site.dev import develop
 from without_site.dev import developing
 from without_site.dev import development_app
+from without_site.dev import failed_page
 from without_site.dev import needs_restart
 from without_site.dev import watched
 from without_site.dev import with_reload_script
@@ -73,6 +77,21 @@ def test_the_reload_script_goes_before_the_last_closing_body_tag() -> None:
     page = b"<html><body><p>&lt;/body&gt;</p></BODY></html>"
 
     assert with_reload_script(page) == b"<html><body><p>&lt;/body&gt;</p>" + RELOAD_SCRIPT + b"</BODY></html>"
+
+
+def test_the_reload_script_goes_before_the_closing_body_tag_not_one_written_out_earlier() -> None:
+    page = b'<body><script>document.write("</body>")</script></body>'
+
+    assert with_reload_script(page) == b'<body><script>document.write("</body>")</script>' + RELOAD_SCRIPT + b"</body>"
+
+
+def test_the_failed_page_shows_the_error_escaped_with_the_reload_script() -> None:
+    assert failed_page("Traceback: <bad> & worse") == (
+        b'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Build failed</title></head>'
+        b"<body><h1>The build failed</h1><pre>Traceback: &lt;bad&gt; &amp; worse</pre>"
+        + RELOAD_SCRIPT
+        + b"</body></html>"
+    )
 
 
 def test_the_reload_script_is_appended_to_a_page_with_no_closing_body_tag() -> None:
@@ -330,3 +349,130 @@ async def test_develop_serves_the_site_until_it_is_cancelled(tmp_path: Path) -> 
         logger.setLevel(logging.NOTSET)
     with pytest.raises(asyncio.CancelledError):
         await running
+
+
+async def test_a_site_with_no_pages_serves_its_files() -> None:
+    edits = Edits()
+    app = development_app(Versions({"/style.css": STYLE}), watch=[], changes=edits.changes, restart=edits.restart)
+
+    async with asgi_client(app) as client:
+        status, _, body = await get(client, "/style.css")
+
+    assert (status, body) == (200, STYLE)
+
+
+async def test_a_site_its_layout_cannot_write_fails_to_build_as_it_would_on_deploy() -> None:
+    edits = Edits()
+    colliding = {"/": PAGE, "/posts/a/": PAGE, "/posts/a.html": PAGE}  # both are posts/a.html under HTML_SUFFIX
+    app = development_app(
+        Versions(colliding), watch=[], layout=HTML_SUFFIX, changes=edits.changes, restart=edits.restart
+    )
+
+    async with asgi_client(app) as client:
+        status, _, page = await get(client, "/")
+
+    assert status == 500
+    assert b"posts/a.html" in page
+
+
+async def test_a_restarted_process_names_its_builds_apart_from_the_last_ones(tmp_path: Path) -> None:
+    edits = Edits()
+
+    first = await anext(
+        builds(
+            Versions({"/": PAGE}),
+            [],
+            tmp_path / "a",
+            layout=DIRECTORY_INDEX,
+            changes=edits.changes,
+            restart=edits.restart,
+        )
+    )
+    again = await anext(
+        builds(
+            Versions({"/": PAGE}),
+            [],
+            tmp_path / "b",
+            layout=DIRECTORY_INDEX,
+            changes=edits.changes,
+            restart=edits.restart,
+        )
+    )
+
+    assert first.id != again.id
+
+
+async def test_each_build_is_logged_with_its_file_count_and_a_failure_with_its_traceback(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    edits = Edits()
+    stream = builds(
+        Versions({"/": PAGE, "/style.css": STYLE}, RuntimeError("the post has no title")),
+        [],
+        tmp_path,
+        layout=DIRECTORY_INDEX,
+        changes=edits.changes,
+        restart=edits.restart,
+    )
+
+    with caplog.at_level(logging.INFO, logger="without_site.dev"):
+        await collect_builds(stream, edits, 1)
+
+    built, failed = (record for record in caplog.records if record.name == "without_site.dev")
+    assert built.getMessage().startswith("built 2 files in ")
+    assert failed.exc_info is not None
+    assert repr(failed.exc_info[1]) == "RuntimeError('the post has no title')"
+
+
+def unused_port() -> int:
+    """A port nothing is listening on, for a server that cannot be asked which one it bound."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port: int = probe.getsockname()[1]
+        return port
+
+
+async def test_develop_serves_at_the_port_and_layout_it_is_given(tmp_path: Path) -> None:
+    announcements = Announcements()
+    logger = logging.getLogger("without_site.dev")
+    logger.addHandler(announcements)
+    logger.setLevel(logging.INFO)
+    port = unused_port()
+    site = Versions({"/": PAGE, "/posts/a/": EDITED})
+    running = asyncio.create_task(develop(site, watch=[tmp_path], port=port, layout=HTML_SUFFIX))
+    try:
+        async with asyncio.timeout(10):
+            while not (served := re.search(r"http://\S+", await announcements.messages.get())):
+                pass
+        async with ConnectionPool() as pool, request(pool, "GET", f"{served.group()}posts/a") as (head, body):
+            assert head.status == 200
+            assert await body.read() == with_reload_script(EDITED)
+    finally:
+        running.cancel()
+        logger.removeHandler(announcements)
+        logger.setLevel(logging.NOTSET)
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert served.group() == f"http://127.0.0.1:{port}/"
+
+
+RESTARTING = """
+import os, sys
+from without_site.dev import restart_process
+if os.environ.get("RESTARTED"):
+    print(sys.orig_argv[1:])
+else:
+    os.environ["RESTARTED"] = "1"
+    restart_process()
+"""
+
+
+def test_a_restart_runs_the_same_command_again(tmp_path: Path) -> None:
+    script = tmp_path / "serve.py"
+    script.write_text(RESTARTING)
+
+    ran = subprocess.run(
+        [sys.executable, "-I", str(script), "--port", "8123"], capture_output=True, text=True, check=True, timeout=60
+    )
+
+    assert ran.stdout.strip() == repr(["-I", str(script), "--port", "8123"])

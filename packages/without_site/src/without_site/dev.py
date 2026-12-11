@@ -159,8 +159,13 @@ def failed_page(error: str) -> bytes:
     return f"<!doctype html>{render(document)}".encode()
 
 
-def page_response(page: bytes, *, status: int, method: str) -> Response:
-    """A page served from memory, never cached, since the next build may change it."""
+def page_response(page: bytes, *, status: int) -> Response:
+    """
+    A page served from memory, never cached, since the next build may change it.
+
+    A `HEAD` request gets the same response, whose body the transport drops, as it does
+    for every file `serve_asset` answers.
+    """
     return Response(
         status=status,
         headers=(
@@ -168,7 +173,7 @@ def page_response(page: bytes, *, status: int, method: str) -> Response:
             (b"content-length", b"%d" % len(page)),
             (b"cache-control", b"no-store"),
         ),
-        body=b"" if method == "HEAD" else page,
+        body=page,
     )
 
 
@@ -206,8 +211,8 @@ async def build(site: Site, directory: Path, build_id: str, layout: Layout, prev
     try:
         files = await asyncio.to_thread(site)
         await asyncio.to_thread(write, files, directory, layout=layout)
-        index = INDEX_FILE if layout == DIRECTORY_INDEX else None
-        assets = await asyncio.to_thread(inventory, directory, index=index)
+        # A directory's index.html answers for it under either layout, as static hosts do.
+        assets = await asyncio.to_thread(inventory, directory, index=INDEX_FILE)
     except Exception:
         error = traceback.format_exc()
         logger.exception("the build failed; the last good build is still being served")
@@ -288,11 +293,9 @@ def route(current: Sample[Build], scope: HttpScope) -> HttpHandler:
     latest = current.current()
     page = latest.pages.get(scope.path)
     if page is not None:
-        return lambda inputs: stream_from_iterable(
-            encode_response(page_response(page, status=200, method=scope.method))
-        )
+        return lambda inputs: stream_from_iterable(encode_response(page_response(page, status=200)))
     if latest.error is not None and not latest.pages:
-        failed = page_response(failed_page(latest.error), status=500, method=scope.method)
+        failed = page_response(failed_page(latest.error), status=500)
         return lambda inputs: stream_from_iterable(encode_response(failed))
     return lambda inputs: asset_events(scope, latest.assets)
 

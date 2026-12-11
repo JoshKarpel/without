@@ -115,3 +115,33 @@ def test_inventory_serves_the_copies_rather_than_compressing_again(
             b"zstd": files[f"{path}.zst"],
             b"gzip": files[f"{path}.gz"],
         }
+
+
+def test_a_file_that_gets_no_copy_does_not_stop_the_files_after_it_getting_theirs() -> None:
+    files = with_precompressed({"/logo.png": b"\x89PNG", "/style.css": STYLE}, {"gzip": BUILD_COMPRESSORS["gzip"]})
+
+    assert list(files) == ["/logo.png", "/style.css", "/style.css.gz"]
+
+
+def test_a_coding_that_adds_no_copy_does_not_stop_the_codings_after_it() -> None:
+    compressors = {"identity-ish": lambda content: content, "gzip": BUILD_COMPRESSORS["gzip"]}
+
+    assert list(with_precompressed({"/style.css": STYLE}, compressors)) == ["/style.css", "/style.css.gz"]
+
+
+def test_a_zstd_copy_decodes_within_the_window_a_browser_allows() -> None:
+    # RFC 9659 lets a browser refuse a zstd frame needing more than an 8 MB window, so
+    # decode with that cap; a large input is what makes a higher level ask for more.
+    content = bytes(range(256)) * 40_000
+
+    copy = with_precompressed({"/big.txt": content}, {"zstd": BUILD_COMPRESSORS["zstd"]})["/big.txt.zst"]
+
+    assert zstd.decompress(copy, options={zstd.DecompressionParameter.window_log_max: 23}) == content
+
+
+def test_a_zstd_copy_is_compressed_harder_than_zstds_default() -> None:
+    prose = b" ".join(b"word%d" % (n * 7919 % 1013) for n in range(20_000))
+
+    copy = with_precompressed({"/prose.txt": prose}, {"zstd": BUILD_COMPRESSORS["zstd"]})["/prose.txt.zst"]
+
+    assert len(copy) < len(zstd.compress(prose))
