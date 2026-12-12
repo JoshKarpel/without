@@ -196,7 +196,7 @@ flowchart TD
 The author's script falls into three phases.
 They are a convention the guide teaches, not types the library defines:
 nothing checks that a script has them,
-and a site with no markdown skips the first.
+and a site whose pages are written in Python, with no inputs to read, skips the first.
 
 - **Parse** turns inputs into typed data:
   a markdown file into a `Post` with its front matter in typed fields

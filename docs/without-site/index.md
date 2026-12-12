@@ -79,7 +79,8 @@ a mapping from URL paths to bytes or to trees.
 ## A build parses, builds, and encodes
 
 A build script falls into three phases. They are a convention, not types the package
-defines, and a site with no markdown skips the first:
+defines, and a site whose pages are written in Python, with no inputs to read, skips the
+first:
 
 - **Parse** turns inputs into typed data: a markdown file into a `Post` with its front
   matter in typed fields, a Python module into a description of its API.
