@@ -82,19 +82,24 @@ RELOAD_PATH = "/_without-site/events"
 # page waits to reload after the server is restarted.
 RECONNECT_AFTER = Milliseconds(500)
 
-# The script added to every page the server sends. Each `built` event names the build
-# being served and the last build that changed anything but a stylesheet; the page
-# remembers the first it is told about, reloads when the second changes, and otherwise
-# reloads only its stylesheets when the first does. Both ids are numbered under the
-# process's session, so a restart reloads every page. A failed build is shown over the
-# page it broke, which stays as it was.
+# Where `reload_script` writes the ids of the build a page was served from.
+SERVED = "/* served */"
+
+# The script added to every page the server sends, by `reload_script`. Each `built` event
+# names the build being served and the last build that changed anything but a
+# stylesheet; the page compares them with the build it was served from, reloads when the
+# second changes, and otherwise reloads only its stylesheets when the first does. The
+# page starts from its own build rather than from the first event it hears, since a
+# build can be published between the page's response and the stream's first event. Both
+# ids are numbered under the process's session, so a restart reloads every page. A
+# failed build is shown over the page it broke, which stays as it was.
 RELOAD_SCRIPT = f"""<script type="module">
 const events = new EventSource("{RELOAD_PATH}");
-let served = null;
+let served = {SERVED};
 events.addEventListener("built", (event) => {{
   const latest = JSON.parse(event.data);
-  if (served !== null && latest.content !== served.content) return location.reload();
-  if (served !== null && latest.build !== served.build) {{
+  if (latest.content !== served.content) return location.reload();
+  if (latest.build !== served.build) {{
     // A new id is a new good build, since a failed one keeps the last good id, so the
     // failure it fixed is no longer shown even when the page itself did not change.
     document.getElementById("without-site-failed")?.remove();
@@ -159,24 +164,33 @@ class Build:
     error: str | None = None
 
 
-def with_reload_script(page: bytes) -> bytes:
+def reload_script(build: str, content: str) -> bytes:
     """
-    `page` with `RELOAD_SCRIPT` before its last `</body>`, or after everything when it
-    has none, which a browser still runs.
+    `RELOAD_SCRIPT` for a page served from the build named `build`, whose content id is
+    `content`, so the page compares every later build with the one it shows.
+    """
+    served = json.dumps({"build": build, "content": content})
+    return RELOAD_SCRIPT.replace(SERVED.encode(), served.encode())
+
+
+def with_reload_script(page: bytes, script: bytes) -> bytes:
+    """
+    `page` with `script` before its last `</body>`, or after everything when it has
+    none, which a browser still runs.
     """
     end = page.lower().rfind(b"</body>")
     if end == -1:
-        return page + RELOAD_SCRIPT
-    return page[:end] + RELOAD_SCRIPT + page[end:]
+        return page + script
+    return page[:end] + script + page[end:]
 
 
-def failed_page(error: str) -> bytes:
-    """The page every request gets when the first build failed: the error, and the reload script."""
+def failed_page(error: str, script: bytes) -> bytes:
+    """The page every request gets when the first build failed: the error, and the reload `script`."""
     document = html(
         attrs={"lang": "en"},
         children=[
             head(children=[meta(attrs={"charset": "utf-8"}), title(children="Build failed")]),
-            body(children=[h1(children="The build failed"), pre(children=error), Markup(RELOAD_SCRIPT.decode())]),
+            body(children=[h1(children="The build failed"), pre(children=error), Markup(script.decode())]),
         ],
     )
     return f"<!doctype html>{render(document)}".encode()
@@ -249,11 +263,13 @@ async def build(site: Site, directory: Path, build_id: str, layout: Layout, prev
         if previous is None:
             return Build(id=build_id, content=build_id, files={}, pages={}, assets=NO_ASSETS, error=error)
         return replace(previous, error=error)
-    pages = {layout.url_for(path): with_reload_script(content) for path, content in files.items() if is_page(path)}
+    content = content_id(build_id, files, previous)
+    script = reload_script(build_id, content)
+    pages = {layout.url_for(path): with_reload_script(page, script) for path, page in files.items() if is_page(path)}
     logger.info(f"built {len(files)} files in {time.perf_counter() - start:.2f}s")
     return Build(
         id=build_id,
-        content=content_id(build_id, files, previous),
+        content=content,
         files=files,
         pages=frozendict(pages),
         assets=assets,
@@ -332,7 +348,7 @@ def route(current: Sample[Build], scope: HttpScope) -> HttpHandler:
     if page is not None:
         return lambda inputs: stream_from_iterable(encode_response(page_response(page, status=200)))
     if latest.error is not None and not latest.pages:
-        failed = page_response(failed_page(latest.error), status=500)
+        failed = page_response(failed_page(latest.error, reload_script(latest.id, latest.content)), status=500)
         return lambda inputs: stream_from_iterable(encode_response(failed))
     return lambda inputs: asset_events(scope, latest.assets)
 

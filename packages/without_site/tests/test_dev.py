@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import socket
@@ -24,6 +25,7 @@ from without_site import with_precompressed
 from without_site.dev import NO_ASSETS
 from without_site.dev import RELOAD_PATH
 from without_site.dev import RELOAD_SCRIPT
+from without_site.dev import SERVED
 from without_site.dev import Build
 from without_site.dev import builds
 from without_site.dev import develop
@@ -32,6 +34,7 @@ from without_site.dev import development_app
 from without_site.dev import failed_page
 from without_site.dev import is_stylesheet
 from without_site.dev import reload_events
+from without_site.dev import reload_script
 from without_site.dev import watched
 from without_site.dev import with_reload_script
 from without_streams import sample
@@ -41,6 +44,25 @@ EDITED = b"<!doctype html><html><body><p>edited</p></body></html>"
 STYLE = b"body { margin: 0 auto; max-width: 40rem; }\n" * 20
 RESTYLED = b"body { margin: 0 auto; max-width: 50rem; }\n" * 20
 ORIGIN = "http://testserver"
+# A stand-in for a reload script, where a test is about where one goes rather than what it says.
+SCRIPT = b"<script>reload()</script>"
+SERVED_IDS = re.compile(rb"let served = (\{.*?\});")
+
+
+def served_from(page: bytes) -> tuple[str, str]:
+    """The build id and content id the reload script in `page` starts from."""
+    found = SERVED_IDS.search(page)
+    assert found is not None
+    served = json.loads(found.group(1))
+    return served["build"], served["content"]
+
+
+def reloading(expected: bytes, page: bytes) -> bytes:
+    """
+    `expected` as the server sends it, with the reload script starting from the build
+    `page` names, for a test about the page rather than which build served it.
+    """
+    return with_reload_script(expected, reload_script(*served_from(page)))
 
 
 class Versions:
@@ -75,26 +97,30 @@ class Edits:
 def test_the_reload_script_goes_before_the_last_closing_body_tag() -> None:
     page = b"<html><body><p>&lt;/body&gt;</p></BODY></html>"
 
-    assert with_reload_script(page) == b"<html><body><p>&lt;/body&gt;</p>" + RELOAD_SCRIPT + b"</BODY></html>"
+    assert with_reload_script(page, SCRIPT) == b"<html><body><p>&lt;/body&gt;</p>" + SCRIPT + b"</BODY></html>"
 
 
 def test_the_reload_script_goes_before_the_closing_body_tag_not_one_written_out_earlier() -> None:
     page = b'<body><script>document.write("</body>")</script></body>'
 
-    assert with_reload_script(page) == b'<body><script>document.write("</body>")</script>' + RELOAD_SCRIPT + b"</body>"
+    assert with_reload_script(page, SCRIPT) == b'<body><script>document.write("</body>")</script>' + SCRIPT + b"</body>"
 
 
 def test_the_failed_page_shows_the_error_escaped_with_the_reload_script() -> None:
-    assert failed_page("Traceback: <bad> & worse") == (
+    assert failed_page("Traceback: <bad> & worse", SCRIPT) == (
         b'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Build failed</title></head>'
-        b"<body><h1>The build failed</h1><pre>Traceback: &lt;bad&gt; &amp; worse</pre>"
-        + RELOAD_SCRIPT
-        + b"</body></html>"
+        b"<body><h1>The build failed</h1><pre>Traceback: &lt;bad&gt; &amp; worse</pre>" + SCRIPT + b"</body></html>"
     )
 
 
 def test_the_reload_script_is_appended_to_a_page_with_no_closing_body_tag() -> None:
-    assert with_reload_script(b"<p>fragment") == b"<p>fragment" + RELOAD_SCRIPT
+    assert with_reload_script(b"<p>fragment", SCRIPT) == b"<p>fragment" + SCRIPT
+
+
+def test_a_pages_reload_script_starts_from_the_build_it_was_served_from() -> None:
+    script = reload_script("3f9a1c0b-2", "3f9a1c0b-1")
+
+    assert script == RELOAD_SCRIPT.replace(SERVED.encode(), b'{"build": "3f9a1c0b-2", "content": "3f9a1c0b-1"}')
 
 
 async def get(
@@ -122,7 +148,7 @@ async def test_a_page_is_served_from_memory_with_the_reload_script() -> None:
     async with asgi_client(app) as client:
         status, headers, page = await get(client, "/")
 
-    assert (status, page) == (200, with_reload_script(PAGE))
+    assert (status, page) == (200, reloading(PAGE, page))
     assert headers[b"content-type"] == b"text/html; charset=utf-8"
     assert headers[b"cache-control"] == b"no-store"
 
@@ -131,10 +157,12 @@ async def test_a_head_request_for_a_page_has_its_headers_and_no_body() -> None:
     edits = Edits()
     app = development_app(Versions({"/": PAGE}), watch=[], changes=edits.changes)
 
-    async with asgi_client(app) as client, request(client, "HEAD", f"{ORIGIN}/") as (head, body):
-        assert head.status == 200
-        assert dict(head.headers)[b"content-length"] == b"%d" % len(with_reload_script(PAGE))
-        assert await body.read() == b""
+    async with asgi_client(app) as client:
+        _, _, page = await get(client, "/")
+        async with request(client, "HEAD", f"{ORIGIN}/") as (head, body):
+            assert head.status == 200
+            assert dict(head.headers)[b"content-length"] == b"%d" % len(page)
+            assert await body.read() == b""
 
 
 async def test_any_other_file_is_served_as_a_host_serves_it_precompressed_copies_included() -> None:
@@ -173,7 +201,7 @@ async def test_a_page_is_served_at_the_url_its_layout_gives_it(layout: Layout, u
     async with asgi_client(app) as client:
         status, _, page = await get(client, url)
 
-    assert (status, page) == (200, with_reload_script(EDITED))
+    assert (status, page) == (200, reloading(EDITED, page))
 
 
 async def test_a_change_rebuilds_the_site_and_tells_the_browser_the_build_changed() -> None:
@@ -191,7 +219,7 @@ async def test_a_change_rebuilds_the_site_and_tells_the_browser_the_build_change
     assert head.status == 200
     assert (kind, kind_after) == ("built", "built")
     assert first != second
-    assert page == with_reload_script(EDITED)
+    assert page == with_reload_script(EDITED, reload_script(**json.loads(second)))
 
 
 async def test_a_failed_rebuild_keeps_the_last_good_build_and_reports_the_error() -> None:
@@ -209,7 +237,7 @@ async def test_a_failed_rebuild_keeps_the_last_good_build_and_reports_the_error(
     assert built == ("built", first)
     assert failed == "failed"
     assert "RuntimeError: the post has no title" in error
-    assert page == with_reload_script(PAGE)
+    assert page == with_reload_script(PAGE, reload_script(**json.loads(first)))
 
 
 async def test_a_failed_first_build_answers_every_request_with_the_error_until_a_build_succeeds() -> None:
@@ -220,15 +248,15 @@ async def test_a_failed_first_build_answers_every_request_with_the_error_until_a
     async with asgi_client(app) as client, request(client, "GET", f"{ORIGIN}{RELOAD_PATH}") as (_, body):
         status, _, failed_page = await get(client, "/style.css")
         events = aiter(parse_events(body))
-        await next_events(events, 2)
+        [(_, failed), _] = await next_events(events, 2)
         edits.edit("content/a.md")
-        await next_events(events, 1)
+        [(_, built)] = await next_events(events, 1)
         fixed, _, page = await get(client, "/")
 
     assert status == 500
     assert b"RuntimeError: the post has no title" in failed_page
-    assert RELOAD_SCRIPT in failed_page
-    assert (fixed, page) == (200, with_reload_script(PAGE))
+    assert reload_script(**json.loads(failed)) in failed_page
+    assert (fixed, page) == (200, with_reload_script(PAGE, reload_script(**json.loads(built))))
 
 
 async def collect_builds(stream: AsyncIterator[Build], edits: Edits, count: int) -> list[Build]:
@@ -286,7 +314,8 @@ async def test_developing_serves_the_site_over_a_socket() -> None:
         request(pool, "GET", f"http://{server.host}:{server.port}/") as (head, body),
     ):
         assert head.status == 200
-        assert await body.read() == with_reload_script(PAGE)
+        served = await body.read()
+        assert served == reloading(PAGE, served)
 
 
 class Announcements(logging.Handler):
@@ -312,7 +341,8 @@ async def test_develop_serves_the_site_until_it_is_cancelled(tmp_path: Path) -> 
                 pass
         async with ConnectionPool() as pool, request(pool, "GET", served.group()) as (head, body):
             assert head.status == 200
-            assert await body.read() == with_reload_script(PAGE)
+            served_page = await body.read()
+            assert served_page == reloading(PAGE, served_page)
     finally:
         running.cancel()
         logger.removeHandler(announcements)
@@ -411,7 +441,8 @@ async def test_develop_serves_at_the_port_and_layout_it_is_given(tmp_path: Path)
                 pass
         async with ConnectionPool() as pool, request(pool, "GET", f"{served.group()}posts/a") as (head, body):
             assert head.status == 200
-            assert await body.read() == with_reload_script(EDITED)
+            served_page = await body.read()
+            assert served_page == reloading(EDITED, served_page)
     finally:
         running.cancel()
         logger.removeHandler(announcements)
@@ -456,6 +487,21 @@ async def test_a_rebuild_that_changes_only_stylesheets_keeps_the_content_of_the_
 
     assert second.id != first.id
     assert second.content == first.content == first.id
+
+
+async def test_each_builds_pages_start_their_reload_script_from_that_build(tmp_path: Path) -> None:
+    first, restyled, edited = await builds_of(
+        tmp_path,
+        {"/": PAGE, "/style.css": STYLE},
+        {"/": PAGE, "/style.css": RESTYLED},
+        {"/": EDITED, "/style.css": RESTYLED},
+    )
+
+    assert [build.pages["/"] for build in (first, restyled, edited)] == [
+        with_reload_script(PAGE, reload_script(first.id, first.id)),
+        with_reload_script(PAGE, reload_script(restyled.id, first.id)),
+        with_reload_script(EDITED, reload_script(edited.id, edited.id)),
+    ]
 
 
 async def test_a_rebuild_that_changes_a_page_changes_the_content(tmp_path: Path) -> None:
