@@ -11,13 +11,15 @@ and how much memory the whole build holds.
 from __future__ import annotations
 
 import argparse
-import resource
 import sys
 import tempfile
 import time
 from collections.abc import Callable
 from collections.abc import Sequence
 from pathlib import Path
+
+if sys.platform != "win32":
+    import resource
 
 from integration.blog.build import build_post
 from integration.blog.parse import parse_post
@@ -102,9 +104,11 @@ def report(cold: Timings, warm: Timings, files: dict[str, bytes], posts: int) ->
             f"{warm[phase] * 1e3:>8.0f}ms{warm[phase] / cold[phase]:>10.0%}"
         )
     print(f"  {'total':<13}{total_cold * 1e3:>8.0f}ms{'':>8}{total_warm * 1e3:>8.0f}ms{total_warm / total_cold:>10.0%}")
-    # `ru_maxrss` is kilobytes on Linux and bytes on macOS.
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
-    print(f"  peak resident memory: {peak / 1e6:,.0f} MB")
+    # Windows has no `resource` module, so its runs report no peak.
+    if sys.platform != "win32":
+        # `ru_maxrss` is kilobytes on Linux and bytes on macOS.
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+        print(f"  peak resident memory: {peak / 1e6:,.0f} MB")
 
 
 def main() -> None:
