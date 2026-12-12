@@ -54,6 +54,12 @@
   a cached subtree rendered many times pays its escaping on each render.
 - Every package requires Python 3.15, up from 3.14, and CI tests it on Linux, macOS,
   and Windows.
+- Every read-only mapping a package exports or returns is a `frozendict`, 3.15's
+  immutable and hashable mapping, where it was a `MappingProxyType`: among them
+  `without-asgi`'s `DEFAULT_COMPRESSORS` and `PADDED_COMPRESSORS`, `without-http`'s
+  `DEFAULT_DECOMPRESSORS`, and the fields of a `without-logging` record. Reading one is
+  unchanged, and a value holding only hashable items can now be hashed, so it can key a
+  cache.
 - **`without-streams`**: `tee` requires `buffer`, which defaulted to `1`. A buffer
   shallower than the bursts a source delivers between yields to the event loop caps
   the `tee`'s throughput by how often the program yields, so a program logging a

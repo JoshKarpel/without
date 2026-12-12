@@ -5,7 +5,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 from pathlib import Path
-from types import MappingProxyType
 from typing import Generic
 from typing import TypeVar
 
@@ -23,8 +22,8 @@ from without_cli.usage import usage
 
 # Shared empty defaults, so `parse_argv` can be called with only an argv while
 # keeping its signature free of a mutable default.
-_NO_ENV: Mapping[str, str] = MappingProxyType({})
-_NO_FILES: Mapping[Path, str] = MappingProxyType({})
+_NO_ENV: Mapping[str, str] = frozendict({})
+_NO_FILES: Mapping[Path, str] = frozendict({})
 
 # Contravariant, matching `Action`: `Bound[Never]` is the type of "a bound
 # invocation, whatever state it wants". The legacy `TypeVar` is needed because

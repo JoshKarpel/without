@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import MappingProxyType
 from typing import NoReturn
 
 from watchfiles import awatch
@@ -129,7 +128,7 @@ type Site = Callable[[], Mapping[str, bytes]]
 # edits. Injectable, so a test can say which files changed without touching any.
 type Changes = Callable[[Sequence[Path]], Stream[frozenset[Path]]]
 
-NO_ASSETS = Inventory(assets=MappingProxyType({}))
+NO_ASSETS = Inventory(assets=frozendict({}))
 
 # The suffixes of the copies `with_precompressed` makes, which are stylesheets when what
 # they copy is one.
@@ -256,7 +255,7 @@ async def build(site: Site, directory: Path, build_id: str, layout: Layout, prev
         id=build_id,
         content=content_id(build_id, files, previous),
         files=files,
-        pages=MappingProxyType(pages),
+        pages=frozendict(pages),
         assets=assets,
     )
 

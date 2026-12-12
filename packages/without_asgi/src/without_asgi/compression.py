@@ -11,7 +11,6 @@ from compression import zstd
 from dataclasses import dataclass
 from dataclasses import replace
 from functools import cache
-from types import MappingProxyType
 from typing import Protocol
 from typing import runtime_checkable
 
@@ -355,7 +354,7 @@ def brotli_compressor(
 # cannot reach in and change what every other caller's table starts from, and it
 # supports `|`, so extending it reads as `DEFAULT_COMPRESSORS | {...}` and yields a
 # fresh `dict` rather than touching this one.
-DEFAULT_COMPRESSORS: MappingProxyType[bytes, Callable[[], Compressor]] = MappingProxyType(
+DEFAULT_COMPRESSORS: frozendict[bytes, Callable[[], Compressor]] = frozendict(
     {
         b"br": brotli_compressor,
         b"zstd": zstd_compressor,
@@ -505,7 +504,7 @@ def padded_zstd_compressor(
 # The trade is stated so it can be taken deliberately: this costs the best-compressing
 # coding on the routes that use it, so mount it where responses reflect input back
 # beside credentials and leave `DEFAULT_COMPRESSORS` everywhere else.
-PADDED_COMPRESSORS: MappingProxyType[bytes, Callable[[], Compressor]] = MappingProxyType(
+PADDED_COMPRESSORS: frozendict[bytes, Callable[[], Compressor]] = frozendict(
     {
         b"zstd": padded_zstd_compressor,
         b"gzip": padded_gzip_compressor,

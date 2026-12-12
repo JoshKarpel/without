@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from collections.abc import Mapping
 from functools import partial
-from types import MappingProxyType
 
 from markdown_it.common.utils import unescapeAll
 from markdown_it.tree import SyntaxTreeNode
@@ -150,7 +149,7 @@ def paragraph(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
     return p(cls=cls, attrs=attrs, children=children)
 
 
-HEADINGS: Mapping[str, ElementConstructor] = {"h1": h1, "h2": h2, "h3": h3, "h4": h4, "h5": h5, "h6": h6}
+HEADINGS: Mapping[str, ElementConstructor] = frozendict({"h1": h1, "h2": h2, "h3": h3, "h4": h4, "h5": h5, "h6": h6})
 
 
 def heading(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
@@ -295,7 +294,7 @@ def footnote_anchor(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
 # (`{**RENDERERS, "table": striped_table}`) rather than an edit every other converter in
 # the process would see. The defaults are named here so that a renderer of your own can
 # delegate to one for the cases it does not handle.
-RENDERERS: Mapping[str, Renderer] = MappingProxyType(
+RENDERERS: Mapping[str, Renderer] = frozendict(
     {
         "inline": unwrapped,
         "text": text,
@@ -338,4 +337,4 @@ RENDERERS: Mapping[str, Renderer] = MappingProxyType(
 # for that markdown only: an application that shows both an author's posts and its
 # visitors' comments holds two converters, so which markdown is trusted is decided by
 # which converter a call site uses, not by a flag threaded through one of them.
-RAW_HTML: Mapping[str, Renderer] = MappingProxyType({"html_block": html_verbatim, "html_inline": html_verbatim})
+RAW_HTML: Mapping[str, Renderer] = frozendict({"html_block": html_verbatim, "html_inline": html_verbatim})

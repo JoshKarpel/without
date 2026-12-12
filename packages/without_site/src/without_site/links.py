@@ -30,21 +30,23 @@ from without_site.redirects import Redirect
 # holds several URLs, so it is read by `srcset_urls`; the rest hold one. Attributes that
 # name a URL nobody fetches (`cite` on a blockquote) are left out, since a stale one
 # breaks nothing a reader sees.
-LINKING_ATTRIBUTES: Mapping[str, tuple[str, ...]] = {
-    "a": ("href",),
-    "area": ("href",),
-    "link": ("href",),
-    "img": ("src", "srcset"),
-    "source": ("src", "srcset"),
-    "script": ("src",),
-    "iframe": ("src",),
-    "embed": ("src",),
-    "audio": ("src",),
-    "video": ("src", "poster"),
-    "track": ("src",),
-    "input": ("src",),
-    "object": ("data",),
-}
+LINKING_ATTRIBUTES: Mapping[str, tuple[str, ...]] = frozendict(
+    {
+        "a": ("href",),
+        "area": ("href",),
+        "link": ("href",),
+        "img": ("src", "srcset"),
+        "source": ("src", "srcset"),
+        "script": ("src",),
+        "iframe": ("src",),
+        "embed": ("src",),
+        "audio": ("src",),
+        "video": ("src", "poster"),
+        "track": ("src",),
+        "input": ("src",),
+        "object": ("data",),
+    }
+)
 
 # The fragment a browser resolves with no element to match: `#top` scrolls to the top of
 # the page, by the HTML standard's rule for indicated parts of a document, matched

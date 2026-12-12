@@ -71,9 +71,9 @@ EVERY_RESPONSE = HeaderRule("/*", {"Referrer-Policy": "strict-origin-when-cross-
 # most of a cold build (see `just bench-site`), and a page whose post did not change
 # renders to the same bytes, so this is what makes a rebuild cheap. The bound has to
 # exceed the files one build compresses, for the same reason `build_post`'s does.
-COMPRESSORS: Mapping[str, Compress] = {
-    coding: lru_cache(maxsize=16_384)(compress) for coding, compress in BUILD_COMPRESSORS.items()
-}
+COMPRESSORS: Mapping[str, Compress] = frozendict(
+    (coding, lru_cache(maxsize=16_384)(compress)) for coding, compress in BUILD_COMPRESSORS.items()
+)
 
 
 @dataclass(frozen=True, slots=True)

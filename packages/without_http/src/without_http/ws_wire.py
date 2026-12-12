@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from types import MappingProxyType
 from typing import assert_never
 from urllib.parse import unquote
 
@@ -34,7 +33,7 @@ _ASCII = "ascii"
 # the handshake is accepted becomes a full HTTP denial response on the wire
 # (`ws_events_from_outbound` renders it as a rejection), which is exactly the
 # `websocket.http.response` extension.
-WEBSOCKET_EXTENSIONS: Mapping[str, Mapping[str, object]] = MappingProxyType({"websocket.http.response": {}})
+WEBSOCKET_EXTENSIONS: Mapping[str, Mapping[str, object]] = frozendict({"websocket.http.response": {}})
 
 
 def is_websocket_upgrade(request: h11.Request) -> bool:

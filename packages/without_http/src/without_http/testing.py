@@ -11,7 +11,6 @@ from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
-from types import MappingProxyType
 from typing import assert_never
 from urllib.parse import unquote
 from urllib.parse import urlsplit
@@ -64,7 +63,7 @@ _ASGI = Asgi(version="3.0", spec_version="2.4")
 # rather than being dropped. The server-offload extensions (server push, zero-copy and
 # path send) have a kernel or a proxy to offload to and nothing in memory does, so they
 # stay unadvertised, as they are over HTTP/1.1.
-_EXTENSIONS: Mapping[str, Mapping[str, object]] = MappingProxyType({"http.response.trailers": {}})
+_EXTENSIONS: Mapping[str, Mapping[str, object]] = frozendict({"http.response.trailers": {}})
 _ASCII = "ascii"
 _CLIENT_ADDRESS = ("127.0.0.1", 51234)
 _BUFFER = 65536

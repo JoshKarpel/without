@@ -18,7 +18,6 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from compression import zstd
 from pathlib import PurePosixPath
-from types import MappingProxyType
 
 import brotli
 from without_asgi import sidecar_suffix
@@ -56,7 +55,7 @@ def gzip_compress(content: bytes) -> bytes:
 # The codings `inventory` serves by default, each at the level worth paying once at
 # build time. A host that accepts a coding with no sidecar either compresses it again
 # or never offers it, so this covers all three.
-BUILD_COMPRESSORS: Mapping[str, Compress] = MappingProxyType(
+BUILD_COMPRESSORS: Mapping[str, Compress] = frozendict(
     {"br": brotli_compress, "zstd": zstd_compress, "gzip": gzip_compress}
 )
 

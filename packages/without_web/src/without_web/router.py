@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
 from string.templatelib import Template
-from types import MappingProxyType
 from typing import Protocol
 from typing import assert_never
 from typing import overload
@@ -381,7 +380,7 @@ def _remount(scope: HttpScope, prefix: str) -> HttpScope:
     return replace(scope, path=_strip_mount(scope.path, prefix), root_path=scope.root_path + prefix)
 
 
-_NO_VALUES: Mapping[str, object] = MappingProxyType({})
+_NO_VALUES: Mapping[str, object] = frozendict({})
 
 
 def url_for(route: Reversible, values: Mapping[str, object] = _NO_VALUES) -> str:

@@ -5,7 +5,6 @@ from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
-from types import MappingProxyType
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
@@ -101,7 +100,7 @@ def converter(
     which happens when the parser has a plugin enabled that the mapping does not cover,
     and `ValueError` for a document nesting deeper than `MAX_DEPTH`.
     """
-    table = MappingProxyType(dict(renderers))
+    table = frozendict(renderers)
     markdown = gfm() if parser is None else parser
 
     def convert(source: str) -> Document:

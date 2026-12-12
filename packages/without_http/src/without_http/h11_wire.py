@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from types import MappingProxyType
 from urllib.parse import unquote
 
 import h11
@@ -30,7 +29,7 @@ _EARLY_HINT = "http.response.early_hint"
 # the spec tells it to, finds the extension. The server-offload extensions (server push,
 # zero-copy and path send, trailers, debug) raise `NotImplementedError` in the wire
 # layers and stay unadvertised.
-HTTP_EXTENSIONS: Mapping[str, Mapping[str, object]] = MappingProxyType({_EARLY_HINT: {}})
+HTTP_EXTENSIONS: Mapping[str, Mapping[str, object]] = frozendict({_EARLY_HINT: {}})
 
 # The wire is ASCII: request/response tokens (method, path, version) decode with it.
 # Naming the codec once keeps mutmut's codec-name mutations (an invalid `"XXasciiXX"`
@@ -86,7 +85,7 @@ def _offered(extensions: Mapping[str, Mapping[str, object]], http_version: str) 
     """
     if http_version == "1.1" or _EARLY_HINT not in extensions:
         return extensions
-    return MappingProxyType({name: value for name, value in extensions.items() if name != _EARLY_HINT})
+    return frozendict({name: value for name, value in extensions.items() if name != _EARLY_HINT})
 
 
 def inbound_from_event(event: h11.Event) -> Inbound | None:
