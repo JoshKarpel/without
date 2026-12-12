@@ -340,6 +340,11 @@ def raw_text_of(tag: str, children: Node) -> tuple[Child, ...]:
 #   costs 247 bytes instead of 142, and since collection is what bends this package's
 #   scaling curve, the trade inverts exactly where it matters: measured per element on a
 #   table build, 508 ns against 579 at 1,000 rows, but 1,225 against 721 at 30,000.
+# - A hand-written `__init__` storing each field through its slot's member descriptor
+#   (`Element.tag.__set__`, bound once) keeps `frozen` and `slots` and does help: 159 ns
+#   against 244 on 3.15, and a table render about 14% faster. It is declined anyway, as
+#   one more hand-maintained `__init__` per class working around the generated one, and
+#   the place to fix this is `dataclasses` itself.
 #
 # So the choice is binary: pay for immutability at runtime, or drop `frozen` and rely on
 # the type checker. It stays on, because these are values.

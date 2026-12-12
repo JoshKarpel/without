@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
+from datetime import timedelta
 
 import pytest
 from without_dag import Graph
@@ -109,6 +111,60 @@ async def test_stream_yields_each_node_result_under_the_key_it_was_given() -> No
     assert collected[negated.key] == -5
 
 
+@pytest.mark.parametrize(("limit", "expected_peak"), [(1, 1), (None, 2)])
+async def test_a_built_graph_runs_at_most_limit_nodes_at_once(limit: int | None, expected_peak: int) -> None:
+    graph, (number,) = Graph.of(int)
+    active = 0
+    peak = 0
+
+    async def track(value: int) -> int:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)  # suspend, so a sibling allowed to start alongside does
+        active -= 1
+        return value
+
+    async def add(left: int, right: int) -> int:
+        return left + right
+
+    total = graph.node("total", add, graph.node("left", track, number), graph.node("right", track, number))
+    run = graph.build(output=total, limit=limit)
+
+    called = await run(3)
+    called_peak, peak = peak, 0
+    streamed = [key async for key, _ in run.stream(3)]
+
+    assert (called, called_peak, sorted(streamed), peak) == (
+        6,
+        expected_peak,
+        ["left", "right", "total"],
+        expected_peak,
+    )
+
+
+async def test_build_keeps_the_recorded_nodes_in_order() -> None:
+    graph, (number,) = Graph.of(int)
+    doubled = graph.node("doubled", double, number)
+    quadrupled = graph.node("quadrupled", double, doubled)
+
+    run = graph.build(output=quadrupled)
+
+    assert [(node.key, node.dependencies) for node in run.nodes] == [
+        ("doubled", (number.key,)),
+        ("quadrupled", ("doubled",)),
+    ]
+
+
+@pytest.mark.parametrize("values", [(), (1, 2)])
+async def test_a_built_graph_rejects_a_value_count_unlike_its_inputs(values: tuple[int, ...]) -> None:
+    graph, (number,) = Graph.of(int)
+    run = graph.build(output=graph.node("doubled", double, number))
+
+    with pytest.raises(ValueError, match=r"^zip\(\) argument 2 is (shorter|longer) than argument 1$"):
+        await run(*values)
+
+
 async def test_build_defaults_to_unbounded_concurrency() -> None:
     graph, (number,) = Graph.of(int)
 
@@ -117,6 +173,36 @@ async def test_build_defaults_to_unbounded_concurrency() -> None:
 
     assert run.limit is None
     assert await run(21) == 42
+
+
+async def test_build_defaults_to_never_pausing_for_the_loop() -> None:
+    graph, (number,) = Graph.of(int)
+
+    run = graph.build(output=graph.node("doubled", double, number))
+
+    assert run.pause_every is None
+
+
+async def test_build_passes_pause_every_to_each_run() -> None:
+    graph, (number,) = Graph.of(int)
+    doubled = graph.node("doubled", double, number)
+    quadrupled = graph.node("quadrupled", double, doubled)
+    run = graph.build(output=quadrupled, pause_every=timedelta(0))
+    turns = 0
+
+    async def count_turns() -> None:
+        nonlocal turns
+        while True:
+            await asyncio.sleep(0)
+            turns += 1
+
+    counter = asyncio.create_task(count_turns())
+    await asyncio.sleep(0)
+    streamed = [key async for key, _ in run.stream(1)]
+    called = await run(1)
+    counter.cancel()
+
+    assert (streamed, called, turns) == (["doubled", "quadrupled"], 4, 4)
 
 
 async def test_build_with_output_equal_to_an_input_returns_that_input() -> None:
@@ -131,6 +217,13 @@ async def test_build_rejects_a_limit_below_one() -> None:
 
     with pytest.raises(ValueError, match="limit must be at least 1 or None"):
         graph.build(output=number, limit=0)
+
+
+async def test_build_rejects_a_negative_pause_every() -> None:
+    graph, (number,) = Graph.of(int)
+
+    with pytest.raises(ValueError, match="pause_every must not be negative"):
+        graph.build(output=number, pause_every=timedelta(microseconds=-1))
 
 
 async def test_node_rejects_a_key_another_node_already_took() -> None:

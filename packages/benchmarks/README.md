@@ -4,7 +4,8 @@ Not a real package, and never published: like `integration`, the name sits
 outside the `without*` family the publish workflow globs, and a `Private :: Do
 Not Upload` classifier makes PyPI reject it as a backstop. It is where the
 whole stack is put under load and compared, apples-to-apples, against a peer
-framework.
+framework, and where single packages are timed in process against the libraries
+a project would otherwise reach for.
 
 ## What it measures, and why the shape
 
@@ -77,9 +78,7 @@ The Python side comes from `uv`. The vegeta *binary* is managed by
 mise install        # vegeta (load generator)
 ```
 
-`--profile` needs Python 3.15, where Tachyon lives; profiling on older Pythons
-isn't supported. Run the profiled sweep, and `just hotspots` on its results, with
-`UV_PYTHON=3.15`. Because the harness launches the server *under* Tachyon (rather
+Because the harness launches the server *under* Tachyon (rather
 than attaching to a running PID), `--profile` needs no `ptrace` relaxation. Each
 profiled rate leaves a `.tachyon` (Tachyon's binary profile) and a
 `.flamegraph.html` replayed from it. Any of Tachyon's other formats replays from
@@ -97,8 +96,8 @@ uv run python -m benchmarks.harness without --endpoint list
 uv run python -m benchmarks.harness without --endpoint list --server uvicorn
 
 # The FastAPI peer, the write path, custom rates, and a saturation ceiling,
-# with a flamegraph of the server (profiling needs Python 3.15).
-UV_PYTHON=3.15 uv run python -m benchmarks.harness fastapi --endpoint create \
+# with a flamegraph of the server.
+uv run python -m benchmarks.harness fastapi --endpoint create \
     --rate 2000 --rate 8000 --saturate 40000 --profile
 
 # The same list endpoint over HTTP/2 cleartext instead of HTTP/1.1.
@@ -127,8 +126,17 @@ rate coexists rather than overwrites. Each run leaves a `.bin` (raw vegeta) and
 shares none of the above machinery. The thing under test is a pure function from
 data to a string, so there is no server, no socket, and no load generator: the
 only honest way to time one is to call it many times in a tight loop and take the
-best result. Run it with `just bench-render` (add `--phases`, `--scaling`, or
-`--profile`).
+best result. Run it with `just bench-render` (add `--phases` or `--scaling`, and
+`--workload` to run fewer than all four).
+
+`--profile RENDERER` samples that renderer on each selected workload with Tachyon,
+the same way the load harness samples a server: the renderer loops in its own
+process (`benchmarks.render.loop`) launched under the sampler, so nothing
+instruments the calls and a function called once per element is not charged for
+being called. Each profile prints self-time by package and by frame, and leaves a
+`render-{workload}-{renderer}-prof.tachyon` and flamegraph in `results/`, where
+`just hotspots` finds them too. The collector appears as `gc` and
+dataclass-generated code as `generated code`, so neither hides in `stdlib:other`.
 
 The methodology that matters here is different too:
 
@@ -165,6 +173,59 @@ cell that has results. `just hotspots` reads the `--profile` runs and prints eac
 saturated server's self-time by package and by frame, so a flamegraph is not the
 only way to read a profile. (For the uvloop-backed servers the loop is C, so its
 socket I/O surfaces as `asyncio.Runner.run` rather than as a pure-Python hotspot.)
+
+## The other in-process benchmarks
+
+Five more benchmarks share the rendering benchmark's shape and its methodology,
+which lives in `benchmarks.timing`:
+contenders are checked to agree before anything is timed,
+the minimum of many batches is reported with the median's spread beside it,
+the collector stays on (`--gc-off` where it matters),
+and each table has a floor written without any library.
+Each is a subpackage whose `contenders` module (the contenders and the agreement
+check) is tested in the normal suite at a size that costs nothing, and whose
+`bench` module times and prints.
+None runs in CI: timings from a shared runner mean little, so run them by hand on
+a quiet machine (check `uptime` first), with `--help` for each one's knobs.
+
+- **`just bench-asgi`**:
+  framework cost with no server.
+  Each app's ASGI callable is called directly with a prebuilt scope,
+  inside its lifespan,
+  so only routing, extraction, the handler, and encoding run.
+  The contenders are the todo app in without-web (as written, and cut to the
+  peers' three routes with only a not-found mapping as middleware),
+  Starlette, Litestar, and FastAPI over the same core,
+  against a hand-written ASGI callable.
+  Agreement is on each endpoint's status and parsed JSON body.
+- **`just bench-client`**:
+  keep-alive GETs from without-http, httpx, aiohttp, and niquests,
+  against raw asyncio stream connections,
+  hitting a canned-response server in its own process.
+  It reports requests per second and client CPU per request with one request in
+  flight and with many, and bytes per second on a 1 MiB body.
+  The server's CPU per request is printed beside the client's,
+  so a run limited by the server is visible.
+- **`just bench-streams`**:
+  the cost of moving one item across one stage boundary,
+  through stages that each add one.
+  without-streams and aiostream are pull chains, like the async-generator floor;
+  `asyncio.Queue` and anyio memory object streams are push chains, a task per stage.
+  A second table sweeps `tee`'s `buffer`.
+- **`just bench-dag`**:
+  per-node scheduling overhead on chain, wide, and lattice graphs of no-op nodes,
+  and the makespan of a lattice of seeded sleeps against its critical path.
+  without-dag is compared with tasks that await their dependencies' tasks,
+  `graphlib` with `asyncio.wait`, a `gather` per topological level,
+  and plain sequential awaits as the floor.
+- **`just bench-logs`**:
+  one JSON line per call, rendered into memory,
+  from without-logging, stdlib `logging` with a JSON formatter, structlog,
+  and loguru, against a hand-built `json.dumps` line.
+  without-logging is timed until its queue has drained,
+  so the cost of a line is counted wherever it is paid.
+  A second table times calls below the threshold.
+  Agreement is on the parsed lines, less the timestamp and the case of the level.
 
 ## Building a site: phases, cold and warm
 

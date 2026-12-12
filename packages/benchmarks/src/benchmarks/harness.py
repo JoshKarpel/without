@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import importlib.util
 import signal
 import subprocess
 import sys
@@ -41,7 +40,7 @@ _ENDPOINTS: dict[str, tuple[str, str, bool]] = {
 # readiness probe without adding an asymmetric route to either hot path.
 _READINESS_PATH = "/todos"
 
-# Tachyon, the stdlib sampling profiler (Python 3.15+), run as this interpreter's module.
+# Tachyon, the stdlib sampling profiler, run as this interpreter's module.
 _TACHYON = (sys.executable, "-m", "profiling.sampling")
 
 
@@ -233,13 +232,11 @@ async def main() -> None:
     parser.add_argument(
         "--profile",
         action="store_true",
-        help="run each rate's server under Tachyon (Python 3.15+) for a per-rate profile",
+        help="run each rate's server under Tachyon for a per-rate profile",
     )
     parser.add_argument("--sampling-rate", type=int, default=10_000, help="Tachyon samples per second")
     parser.add_argument("--results", type=Path, default=Path(__file__).parent.parent.parent / "results")
     args = parser.parse_args()
-    if args.profile and importlib.util.find_spec("profiling.sampling") is None:
-        parser.error("--profile needs Tachyon, Python 3.15's sampling profiler: rerun with UV_PYTHON=3.15")
 
     args.server = args.server or DEFAULT_SERVER[args.framework]
     rates = args.rates or [1000, 2000, 5000, 10000]

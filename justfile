@@ -201,7 +201,7 @@ docs-build *args:
 bootstrap-pypi +names:
     uv run --script scripts/bootstrap_pypi.py {{ names }}
 
-[doc('Benchmark one framework (without|fastapi) with vegeta on PATH; add --server to pick the server; --profile needs UV_PYTHON=3.15; extra args pass to the harness')]
+[doc('Benchmark one framework (without|fastapi) with vegeta on PATH; add --server to pick the server; extra args pass to the harness')]
 bench framework *args:
     mise exec -- uv run python -m benchmarks.harness {{ framework }} {{ args }}
 
@@ -211,6 +211,26 @@ alias b := bench
 bench-render *args:
     uv run python -m benchmarks.render.bench {{ args }}
 
+[doc('Benchmark framework cost in-process (no server) against Starlette, Litestar, FastAPI, and raw ASGI')]
+bench-asgi *args:
+    uv run python -m benchmarks.asgi.bench {{ args }}
+
+[doc('Benchmark the HTTP client against httpx, aiohttp, niquests, and raw asyncio streams')]
+bench-client *args:
+    uv run python -m benchmarks.client.bench {{ args }}
+
+[doc('Benchmark per-stage stream cost against async generators, queues, anyio, and aiostream')]
+bench-streams *args:
+    uv run python -m benchmarks.streams.bench {{ args }}
+
+[doc('Benchmark DAG scheduling overhead and makespan against hand-written schedulers')]
+bench-dag *args:
+    uv run python -m benchmarks.dag.bench {{ args }}
+
+[doc('Benchmark structured logging against stdlib, structlog, and loguru')]
+bench-logs *args:
+    uv run python -m benchmarks.logs.bench {{ args }}
+
 [doc('Benchmark building the example blog from a generated corpus, phase by phase, cold and warm')]
 bench-site *args:
     uv run python -m benchmarks.site.bench {{ args }}
@@ -219,7 +239,7 @@ bench-site *args:
 plot *args:
     mise exec -- uv run python -m benchmarks.plot {{ args }}
 
-[doc('Summarize per-package + per-frame self-time from the Tachyon profiles in results/ (needs UV_PYTHON=3.15)')]
+[doc('Summarize per-package + per-frame self-time from the Tachyon profiles in results/')]
 hotspots *args:
     uv run python -m benchmarks.hotspots {{ args }}
 

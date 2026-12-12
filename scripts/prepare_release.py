@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.14"
+# requires-python = ">=3.15"
 # ///
 """
 Stamp the shared release version and pin intra-workspace dependencies.

@@ -28,11 +28,22 @@ class Plan:
 
 
 async def drive(
-    plan: Plan, inputs: Mapping[NodeKey, object], limit: int | None
+    plan: Plan,
+    inputs: Mapping[NodeKey, object],
+    limit: int | None,
+    *,
+    pause_every: timedelta | None = None,
 ) -> AsyncGenerator[tuple[NodeKey, object]]: ...
 
 
-async def evaluate(plan: Plan, target: NodeKey, inputs: Mapping[NodeKey, object], limit: int | None) -> object: ...
+async def evaluate(
+    plan: Plan,
+    target: NodeKey,
+    inputs: Mapping[NodeKey, object],
+    limit: int | None,
+    *,
+    pause_every: timedelta | None = None,
+) -> object: ...
 ```
 
 A `Node` is the interface: a value carrying its `key`, its ordered `dependencies`, and
@@ -46,23 +57,47 @@ when it collects a heterogeneous mix of `object`-valued `Extractor`s; the typed 
 restores precision above it. There is only the compiled form: a caller runs a
 graph by compiling a `Plan` and reusing it, the way an HTTP client owns one
 pooled session rather than a fresh connection per request. The input-independent
-work (nodes by key, dependency edges, consumer counts) is done once in `Plan.of`,
-so a graph driven per event never repeats it.
+work (nodes by key, each key's dependency count and dependents, consumer counts, and
+the cycle check) is done once in `Plan.of`, so a graph driven per event never repeats
+it: a run unlocks each key by counting down a copy of those dependency counts.
 
 Two properties fall out of the model:
 
 - **Each node runs once.** Its result is memoized and fed to every dependent, so
   a diamond's shared ancestor executes a single time with no glitch.
-- **Acyclicity is proven at the boundary.** The scheduler sits on stdlib
-  [`graphlib.TopologicalSorter`](https://docs.python.org/3/library/graphlib.html),
-  whose `prepare` raises `graphlib.CycleError` on a cycle. Scheduling drains
-  completions off an `asyncio.Queue` fed by a done-callback attached once per
-  spawned node, rather than `asyncio.wait(..., return_when=FIRST_COMPLETED)`
-  re-registering a callback on every in-flight future each step (which is
-  quadratic in the width of a graph). It keeps the bounded-concurrency shape of
-  `without.limit_concurrency` rather than calling it, because the scheduler needs
-  the completed task's key to unlock its successors, and that per-completion
-  identity is what `limit_concurrency`'s lazy source hides.
+- **Acyclicity is proven at the boundary.** `Plan.of` runs stdlib
+  [`graphlib.TopologicalSorter`](https://docs.python.org/3/library/graphlib.html)'s
+  `prepare`, which raises `graphlib.CycleError` on a cycle, once per plan rather
+  than once per run.
+
+Each node starts eagerly, running to its first suspension as it is spawned, so a
+node that never suspends finishes on the spot and costs the scheduler no trip
+through the event loop. A node that does suspend reports back through a
+done-callback attached once at spawn onto an `asyncio.Queue`, rather than
+`asyncio.wait(..., return_when=FIRST_COMPLETED)` re-registering a callback on every
+in-flight future each step (which is quadratic in the width of a graph). The
+scheduler keeps the bounded-concurrency shape of `without.limit_concurrency` rather
+than calling it, because it needs the completed task's key to unlock its
+successors, and that per-completion identity is what `limit_concurrency`'s lazy
+source hides.
+
+The flip side of handling a node inline is that a stretch of nodes that never
+suspend runs without giving the event loop a turn,
+just as awaiting a coroutine that never suspends does:
+other tasks wait, and a timeout or cancellation aimed at the caller lands only
+once the run next awaits a node that did suspend.
+That is the default, because a turn per node more than doubles a no-op node's cost.
+`pause_every` (on `drive`, `evaluate`, and `Graph.build`) bounds it:
+the run gives the loop a turn before handling a completion,
+or before starting another node in a fill that already started one,
+once that long has passed since the run last gave the loop a turn
+(by pausing, or by waiting on a node that suspended).
+So `timedelta(milliseconds=10)` caps how long the run holds the loop at about
+10 ms plus one node, even across a fan-out of nodes that never suspend,
+and `timedelta(0)` gives at least one turn per node.
+Each node starts with `loop.create_task(..., eager_start=True)`,
+so an installed task factory receives `eager_start` among its keyword arguments
+and has to accept them, as asyncio's `set_task_factory` asks.
 
 A node that raises fails the whole run: the exception surfaces and any in-flight
 siblings are cancelled via `without.cancel_futures`.

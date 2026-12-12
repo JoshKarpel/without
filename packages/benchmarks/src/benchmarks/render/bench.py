@@ -1,18 +1,15 @@
 from __future__ import annotations
 
 import argparse
-import cProfile
-import gc
-import pstats
-import statistics
-import time
-from collections.abc import Callable
+import subprocess
+import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 
 from without_html import render
 
+from benchmarks.hotspots import report
 from benchmarks.render.workloads import Workload
 from benchmarks.render.workloads import runs
 from benchmarks.render.workloads import table_htpy
@@ -20,6 +17,10 @@ from benchmarks.render.workloads import table_tree_htpy
 from benchmarks.render.workloads import table_tree_without
 from benchmarks.render.workloads import table_without
 from benchmarks.render.workloads import workloads
+from benchmarks.timing import measure
+
+# Tachyon, the stdlib sampling profiler, run as this interpreter's module.
+TACHYON = (sys.executable, "-m", "profiling.sampling")
 
 # An in-process CPU benchmark, which is a different shape from this package's whole-stack
 # load benchmarks and so does not reuse their harness. There is no server, no socket, and
@@ -27,57 +28,11 @@ from benchmarks.render.workloads import workloads
 # the only honest way to time one is to call it many times in a tight loop and take the
 # best result.
 #
-# Three decisions carry the methodology:
-#
-# - **Byte-identical output is checked before timing.** Four renderers that disagree about
-#   their output are not comparable at any speed, so `compare` fails rather than reports.
-# - **The minimum sample, not the mean.** Noise on a machine that is also doing other
-#   things is one-sided: it can only make a run slower. The minimum of many repeats is
-#   therefore the closest estimate of the true cost, and the spread is reported beside it
-#   so a run polluted by something else is visible rather than silently averaged in.
-# - **The garbage collector stays on.** `timeit` disables it, which is right for comparing
-#   unrelated snippets and wrong here: building a tree allocates thousands of objects, so
-#   collection is part of what the approach costs. `--gc-off` measures the other way, and
-#   the difference is itself a result.
-
-
-@dataclass(frozen=True, slots=True)
-class Timing:
-    """The distribution of per-call times for one renderer, in nanoseconds."""
-
-    samples: tuple[float, ...]
-
-    @property
-    def best(self) -> float:
-        return min(self.samples)
-
-    @property
-    def median(self) -> float:
-        return statistics.median(self.samples)
-
-    @property
-    def spread(self) -> float:
-        """How far the median sits above the best, as a fraction: a noise indicator."""
-        return (self.median - self.best) / self.best
-
-
-def measure(call: Callable[[], object], *, number: int, repeat: int, collect: bool = True) -> Timing:
-    """Time `call` over `repeat` batches of `number` calls, returning per-call nanoseconds."""
-    call()  # warm up: first-call imports, memoized tag markup, template globals
-    samples = []
-    was_enabled = gc.isenabled()
-    if not collect:
-        gc.disable()
-    try:
-        for _ in range(repeat):
-            start = time.perf_counter_ns()
-            for _ in range(number):
-                call()
-            samples.append((time.perf_counter_ns() - start) / number)
-    finally:
-        if was_enabled:
-            gc.enable()
-    return Timing(tuple(samples))
+# It times with `benchmarks.timing`'s shared discipline (best of many batches, collector
+# on). What is specific to rendering is the agreement check: output is compared byte for
+# byte, and a mismatch is reported at the byte where two renderers diverge. Collection
+# matters more here than in most places, since building a tree allocates thousands of
+# objects; `--gc-off` measures the other way, and the difference is itself a result.
 
 
 def agreed_output(workload: Workload) -> str:
@@ -170,22 +125,46 @@ def scaling(*, sizes: Sequence[int], number: int, repeat: int, collect: bool) ->
         )
 
 
-def profile(*, rows: int, number: int) -> None:
+def profile(
+    workload: Workload,
+    renderer: str,
+    *,
+    sizes: Sequence[str],
+    seconds: float,
+    sampling_rate: int,
+    results: Path,
+    top: int,
+) -> None:
     """
-    Attribute time within `without-html` by function, using a deterministic profiler.
+    Sample one renderer of one workload with Tachyon, and print where its time goes.
 
-    Its absolute numbers are inflated by per-call instrumentation, and it charges that
-    overhead in proportion to call count, so a function called once per element looks
-    worse here than it is. Read the *call counts* and the ordering, not the times.
+    The renderer runs in its own process (`benchmarks.render.loop`) launched *under*
+    Tachyon, so the sampler reads it from outside and nothing instruments the calls:
+    unlike a deterministic profiler, a function called once per element is not charged
+    a per-call overhead, so the proportions are the real ones. `--blocking` freezes the
+    process for each read, without which about a sixth of samples fail to read and the
+    failures are not spread evenly across frames. The collector is sampled as its own
+    `<GC>` frame, so collection shows up as part of what the renderer costs.
+
+    Leaves a binary profile and a flamegraph in `results`, named so that
+    `just hotspots` finds them beside the load harness's.
     """
-    rows_data = runs(rows)
-    profiler = cProfile.Profile()
-    profiler.enable()
-    for _ in range(number):
-        table_without(rows_data)
-    profiler.disable()
-    print(f"\nprofile: {number} renders of a {rows}-row table (times inflated by instrumentation)")
-    pstats.Stats(profiler).sort_stats("tottime").print_stats(12)
+    results.mkdir(parents=True, exist_ok=True)
+    out = results / f"render-{workload.name}-{renderer}-prof.tachyon"
+    loop = ["-m", "benchmarks.render.loop", workload.name, renderer, "--seconds", str(seconds), *sizes]
+    sampled = subprocess.run(
+        [*TACHYON, "run", "--blocking", "--sampling-rate", str(sampling_rate), "--binary", "-o", str(out), *loop],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if sampled.returncode:
+        raise SystemExit(f"profiling {workload.name} with {renderer} failed:\n{sampled.stderr}")
+    flamegraph = out.with_suffix(".flamegraph.html")
+    subprocess.run(
+        [*TACHYON, "replay", "--flamegraph", "-o", str(flamegraph), str(out)], check=True, capture_output=True
+    )
+    print(f"\n{report(out, top)}\n  flamegraph: {flamegraph}")
 
 
 def main() -> None:
@@ -199,24 +178,60 @@ def main() -> None:
     parser.add_argument("--gc-off", action="store_true", help="measure with the collector disabled")
     parser.add_argument("--phases", action="store_true", help="split build from render")
     parser.add_argument("--scaling", action="store_true", help="sweep the table size")
-    parser.add_argument("--profile", action="store_true", help="attribute time by function")
+    parser.add_argument(
+        "--workload",
+        action="append",
+        help="run only this workload (table, fragment, page, deep); repeat for several (default: all)",
+    )
+    parser.add_argument(
+        "--profile",
+        action="append",
+        metavar="RENDERER",
+        help="sample this renderer on each workload with Tachyon; repeat for several",
+    )
+    parser.add_argument("--profile-seconds", type=float, default=5.0, help="seconds to sample each profiled renderer")
+    parser.add_argument("--sampling-rate", type=int, default=10_000, help="Tachyon samples per second")
+    parser.add_argument("--top", type=int, default=12, help="packages and frames to show per profile")
+    parser.add_argument("--results", type=Path, default=Path(__file__).parent.parent.parent.parent / "results")
     arguments = parser.parse_args()
+
+    sizes = {
+        "rows": arguments.rows,
+        "cards": arguments.cards,
+        "fragment_rows": arguments.fragment_rows,
+        "depth": arguments.depth,
+    }
+    every = workloads(**sizes)
+    unknown = set(arguments.workload or ()) - {workload.name for workload in every}
+    if unknown:
+        parser.error(f"unknown workload(s): {', '.join(sorted(unknown))}")
+    selected = [workload for workload in every if arguments.workload is None or workload.name in arguments.workload]
 
     collect = not arguments.gc_off
     print(f"garbage collection {'off' if arguments.gc_off else 'on'}, best of {arguments.repeat} batches")
-    for workload in workloads(
-        rows=arguments.rows,
-        cards=arguments.cards,
-        fragment_rows=arguments.fragment_rows,
-        depth=arguments.depth,
-    ):
+    for workload in selected:
         compare(workload, number=arguments.number, repeat=arguments.repeat, collect=collect)
     if arguments.phases:
         phases(rows=arguments.rows, number=arguments.number, repeat=arguments.repeat, collect=collect)
     if arguments.scaling:
         scaling(sizes=(10, 100, 1_000, 10_000), number=max(1, arguments.number // 4), repeat=5, collect=collect)
-    if arguments.profile:
-        profile(rows=arguments.rows, number=arguments.number)
+    loop_sizes = [f"--{name.replace('_', '-')}={value}" for name, value in sizes.items()]
+    if arguments.gc_off:
+        loop_sizes.append("--gc-off")
+    for renderer in arguments.profile or ():
+        for workload in selected:
+            if renderer not in workload.renderers:
+                print(f"\n{workload.name}: no {renderer} renderer, so nothing to profile")
+                continue
+            profile(
+                workload,
+                renderer,
+                sizes=loop_sizes,
+                seconds=arguments.profile_seconds,
+                sampling_rate=arguments.sampling_rate,
+                results=arguments.results,
+                top=arguments.top,
+            )
 
 
 if __name__ == "__main__":

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import time
 import weakref
 from collections.abc import Awaitable
 from collections.abc import Callable
+from datetime import timedelta
 from graphlib import CycleError
 
 import pytest
@@ -239,19 +241,140 @@ async def test_evaluate_cancels_in_flight_nodes_when_cancelled() -> None:
     assert cancelled.is_set()
 
 
-async def test_evaluate_raises_cycle_error_on_a_cyclic_graph() -> None:
+def test_plan_of_records_each_keys_wait_count_dependents_and_consumers() -> None:
+    nodes = [
+        Node("left", ("in",), returning("left-value")),
+        Node("right", ("in",), returning("right-value")),
+        Node("tip", ("left", "right"), returning("tip-value")),
+    ]
+
+    plan = Plan.of(nodes)
+
+    assert (plan.waiting_on, plan.successors, plan.consumers) == (
+        {"left": 1, "in": 0, "right": 1, "tip": 2},
+        {"left": ("tip",), "in": ("left", "right"), "right": ("tip",), "tip": ()},
+        {"in": 2, "left": 1, "right": 1},
+    )
+
+
+def test_compiling_a_cyclic_graph_raises_cycle_error() -> None:
     nodes = [
         Node("a", ("b",), returning(1)),
         Node("b", ("a",), returning(2)),
     ]
 
     with pytest.raises(CycleError):
-        await evaluate(Plan.of(nodes), "a", inputs={}, limit=2)
+        Plan.of(nodes)
 
 
 async def test_evaluate_rejects_a_nonpositive_limit() -> None:
     with pytest.raises(ValueError, match="at least 1"):
         await evaluate(Plan.of([]), "entry", inputs={"entry": 1}, limit=0)
+
+
+def chain(length: int, run: Callable[[tuple[object, ...]], Awaitable[object]]) -> Plan:
+    """A plan of `length` nodes, each consuming the one before it, from the input `in`."""
+    return Plan.of([Node(f"n{index}", (f"n{index - 1}" if index else "in",), run) for index in range(length)])
+
+
+async def turns_given_during(run: Awaitable[object]) -> int:
+    """How many times another task got the event loop while `run` was awaited."""
+    turns = 0
+
+    async def count_turns() -> None:
+        nonlocal turns
+        while True:
+            await asyncio.sleep(0)
+            turns += 1
+
+    counter = asyncio.create_task(count_turns())
+    await asyncio.sleep(0)  # let the counter reach its first suspension before the run starts
+    await run
+    counter.cancel()
+    return turns
+
+
+async def test_drive_gives_the_loop_no_turn_during_nodes_that_never_suspend_by_default() -> None:
+    plan = chain(5, returning("value"))
+
+    turns = await turns_given_during(evaluate(plan, "n4", inputs={"in": 0}, limit=None))
+
+    assert turns == 0
+
+
+async def test_drive_gives_the_loop_a_turn_per_node_when_pause_every_is_zero() -> None:
+    plan = chain(5, returning("value"))
+
+    turns = await turns_given_during(evaluate(plan, "n4", inputs={"in": 0}, limit=None, pause_every=timedelta(0)))
+
+    assert turns == 5
+
+
+async def test_drive_gives_the_loop_no_turn_before_pause_every_has_passed() -> None:
+    plan = chain(5, returning("value"))
+
+    turns = await turns_given_during(evaluate(plan, "n4", inputs={"in": 0}, limit=None, pause_every=timedelta(hours=1)))
+
+    assert turns == 0
+
+
+async def test_drive_gives_the_loop_a_turn_once_pause_every_has_passed() -> None:
+    async def hold_the_loop(args: tuple[object, ...]) -> object:
+        busy_until = time.perf_counter() + 0.002  # a node that computes for longer than the interval
+        while time.perf_counter() < busy_until:
+            pass
+        return args[0]
+
+    plan = chain(3, hold_the_loop)
+
+    turns = await turns_given_during(
+        evaluate(plan, "n2", inputs={"in": 0}, limit=None, pause_every=timedelta(milliseconds=1))
+    )
+
+    assert turns == 3
+
+
+async def test_drive_gives_the_loop_a_turn_between_fanned_out_nodes_once_pause_every_has_passed() -> None:
+    # Every node is ready at once, so one fill starts them all; without a check inside
+    # the fill, the whole fan-out runs before the loop gets a turn.
+    turns = 0
+    turns_at_start: list[int] = []
+
+    async def count_turns() -> None:
+        nonlocal turns
+        while True:
+            await asyncio.sleep(0)
+            turns += 1
+
+    async def hold_the_loop(args: tuple[object, ...]) -> object:
+        turns_at_start.append(turns)
+        busy_until = time.perf_counter() + 0.002  # longer than the interval
+        while time.perf_counter() < busy_until:
+            pass
+        return args[0]
+
+    plan = Plan.of([Node(f"n{index}", ("in",), hold_the_loop) for index in range(3)])
+    counter = asyncio.create_task(count_turns())
+    await asyncio.sleep(0)
+    await evaluate(plan, "n0", inputs={"in": 0}, limit=None, pause_every=timedelta(milliseconds=1))
+    counter.cancel()
+
+    assert turns_at_start == sorted(set(turns_at_start)), "nodes in one fill started without a turn between them"
+
+
+async def test_a_timeout_lands_mid_run_when_pause_every_is_set() -> None:
+    # Without a turn, nodes that never suspend finish the run before the expired
+    # timeout's callback can cancel it, so the block exits normally.
+    plan = chain(5, returning("value"))
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0):
+            await evaluate(plan, "n4", inputs={"in": 0}, limit=None, pause_every=timedelta(0))
+
+
+async def test_drive_rejects_a_negative_pause_every() -> None:
+    with pytest.raises(ValueError, match="pause_every must not be negative"):
+        await evaluate(Plan.of([]), "entry", inputs={"entry": 1}, limit=None, pause_every=timedelta(seconds=-1))
 
 
 async def test_drive_yields_every_node_result() -> None:
@@ -339,9 +462,32 @@ async def test_drive_keeps_filling_past_a_node_whose_result_is_supplied() -> Non
     assert await run == {"first": "worked", "second": "worked"}
 
 
+async def test_drive_releases_the_dependencies_of_a_node_whose_result_is_supplied() -> None:
+    # `middle` is supplied, so it never runs, but it is still the last consumer of
+    # `head`'s result; a resumed run must drop that result once `middle` is passed,
+    # not pin it for the rest of the run.
+    witness: list[weakref.ref[Sentinel]] = []
+
+    async def produce(args: tuple[object, ...]) -> object:
+        value = Sentinel()
+        witness.append(weakref.ref(value))
+        return value
+
+    nodes = [
+        Node("head", ("in",), produce),
+        Node("middle", ("head",), returning("recomputed")),
+        Node("tail", ("middle",), returning("tail-value")),
+    ]
+
+    async for key, _ in drive(Plan.of(nodes), inputs={"in": None, "middle": "middle-value"}, limit=4):
+        if key == "tail":
+            gc.collect()
+            assert witness[0]() is None, "head's result was not released after the supplied middle passed it"
+
+
 async def test_drive_ends_when_every_node_is_already_supplied() -> None:
     # The whole graph restored from a checkpoint: nothing runs, so no completion is
-    # ever queued and the run must end on the sorter alone rather than wait for one.
+    # ever queued and the run must end on its own rather than wait for one.
     nodes = [
         Node("head", ("in",), returning("head-value")),
         Node("tail", ("head",), returning("tail-value")),

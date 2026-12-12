@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cache
 from typing import assert_never
 
 from without_asgi.narrow import narrow
@@ -203,14 +204,26 @@ def _as_subprotocols(value: object) -> tuple[str, ...]:
 _DEFAULT_VERSION = "2.0"
 
 
+@cache
+def _asgi(version: str, spec_version: str) -> Asgi:
+    """
+    The one `Asgi` value for a version pair, shared by every scope that carries it.
+
+    A server sends the same pair on every scope, so building a fresh `Asgi` per request
+    is pure overhead. The cache holds one entry per pair a server sends, which is a
+    handful at most, since the pair is the server's constant rather than client input.
+    """
+    return Asgi(version=version, spec_version=spec_version)
+
+
 def _as_asgi(value: object, *, default_spec_version: str) -> Asgi:
     if value is None:
-        return Asgi(version=_DEFAULT_VERSION, spec_version=default_spec_version)
+        return _asgi(_DEFAULT_VERSION, default_spec_version)
     if not isinstance(value, Mapping):
         raise TypeError(f"expected an asgi mapping, got {type(value).__name__}")
-    return Asgi(
-        version=narrow(value.get("version", _DEFAULT_VERSION), str),
-        spec_version=narrow(value.get("spec_version", default_spec_version), str),
+    return _asgi(
+        narrow(value.get("version", _DEFAULT_VERSION), str),
+        narrow(value.get("spec_version", default_spec_version), str),
     )
 
 
