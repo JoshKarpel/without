@@ -8,10 +8,12 @@ build script calls them in whatever order its own data dictates.
 from __future__ import annotations
 
 import mimetypes
+from base64 import b64encode
 from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
+from hashlib import sha384
 
 from without_site.paths import is_page
 from without_site.paths import segments_of
@@ -60,6 +62,53 @@ class Hashed:
 
     path: str
     content: bytes
+
+    @property
+    def integrity(self) -> str:
+        """
+        The subresource integrity value for `content`, for a `<script>` or `<link>` that
+        loads it: `link(attrs={"rel": "stylesheet", "href": style.path, "integrity": style.integrity})`.
+
+        A browser refuses the file when its bytes do not hash to this, so a copy altered
+        anywhere between the build and the page (a CDN, a proxy, a tampered bucket) is
+        not run. SHA-384, a digest the standard's own examples use, which every browser that
+        checks integrity supports. It covers the bytes as written, before any content
+        coding, which a browser undoes before it checks.
+        """
+        return f"sha384-{b64encode(sha384(self.content).digest()).decode()}"
+
+
+@dataclass(frozen=True, slots=True)
+class Diff:
+    """
+    How one build's files differ from another's, by path: what only the newer one has,
+    what only the older one had, and what both have with different bytes.
+    """
+
+    added: frozenset[str]
+    removed: frozenset[str]
+    changed: frozenset[str]
+
+
+def diff(previous: Mapping[str, bytes], current: Mapping[str, bytes]) -> Diff:
+    """
+    The paths `current` adds, removes, and changes from `previous`.
+
+    ```python
+    changes = diff(read_tree(Path("public")), files)
+    upload({path: files[path] for path in changes.added | changes.changed})
+    ```
+
+    Comparing two builds is how a deploy uploads only what changed, and how the dev
+    server tells a stylesheet edit, which a page can take without reloading, from one
+    that needs the page reloaded. Bytes compare as values, so a build that makes the
+    same bytes anew counts as unchanged.
+    """
+    return Diff(
+        added=frozenset(current.keys() - previous.keys()),
+        removed=frozenset(previous.keys() - current.keys()),
+        changed=frozenset(path for path in current.keys() & previous.keys() if current[path] != previous[path]),
+    )
 
 
 def hashed(path: str, content: bytes) -> Hashed:

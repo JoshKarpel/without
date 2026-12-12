@@ -174,7 +174,8 @@ of random-byte images (`--assets`, `--asset-kb`) that compress no better than ph
 Run it with `just bench-site`.
 
 It times each phase of the blog's `site` function on its own (parse, build, encode,
-check, precompress, and write), because the questions a build raises are about which
+check, precompress, and write, with the host's `_headers` and `_redirects` files made in
+the check phase, since making them is mostly checking them), because the questions a build raises are about which
 phase dominates, not about the total. Each build runs twice: cold, with the
 `lru_cache`s on parsing, building, and compression emptied, and warm, with them as a
 previous build left them, which is what a rebuild in the development server pays. The
@@ -183,6 +184,7 @@ render benchmark, along with the process's peak resident memory.
 
 The corpus is seeded, so two runs time the same work, and generated rather than copied,
 so it can be any size. Each post has front matter, headings, a code block, a list, a
-table, and `post:` links to other posts and their headings, so the link check resolves
-real cross-references; `benchmarks.site.corpus` is unit-tested, and the timing shell is
+table, `post:` links to other posts and their headings, so the link check resolves
+real cross-references, and one of the images, so every file passes the blog's
+reachability check; `benchmarks.site.corpus` is unit-tested, and the timing shell is
 run by hand.

@@ -63,8 +63,10 @@ packages). Each package is its own top-level import.
 - `packages/without_site` — a static site as a mapping from URL paths to bytes: `write`
   it to a directory, read static files with `read_tree`, merge with `disjoint`,
   fingerprint assets with `hashed`, precompress them with `with_precompressed`, list
-  pages with `sitemap`, check its links and media types, and serve it with live reload
-  from the `[dev]` extra's `develop`. Imported as `without_site`.
+  pages with `sitemap` and entries with `atom_feed`, write the host's `_headers` and
+  `_redirects`, check its links, reachability, media types, and preserved URLs, and
+  serve it with live reload from the `[dev]` extra's `develop`. Imported as
+  `without_site`.
 - `packages/without_dag` — bounded-concurrency execution of DAG-shaped async
   workflows: a `Graph` builder threads value types through the wiring, and a
   single-input graph is an async callable that `from_map` lifts straight into a

@@ -6,7 +6,9 @@ from hashlib import sha256
 
 import pytest
 from without_site import FINGERPRINT_LENGTH
+from without_site import Diff
 from without_site import check_media_types
+from without_site import diff
 from without_site import disjoint
 from without_site import hashed
 
@@ -98,3 +100,23 @@ def test_paths_whose_extensions_name_media_types_pass() -> None:
 def test_every_path_with_no_media_type_is_named() -> None:
     with pytest.raises(ValueError, match=re.escape("extensions: /CNAME, /notes.unknownextension")):
         check_media_types(["/style.css", "/CNAME", "/notes.unknownextension"])
+
+
+def test_integrity_is_the_sha384_of_the_bytes_in_base64() -> None:
+    # The value the subresource integrity spec's own example gives for `alert('Hello, world.');`.
+    style = hashed("/app.js", b"alert('Hello, world.');")
+
+    assert style.integrity == "sha384-H8BRh8j48O9oYatfu5AZzq6A9RINhZO5H16dQZngK7T62em8MUt1FLm52t+eX6xO"
+
+
+def test_a_diff_names_what_was_added_removed_and_changed() -> None:
+    previous = {"/": b"home", "/a/": b"a", "/style.css": b"old", "/gone.png": b"png"}
+    current = {"/": b"home", "/a/": b"a, edited", "/style.css": b"new", "/b/": b"b"}
+
+    assert diff(previous, current) == Diff(
+        added=frozenset({"/b/"}), removed=frozenset({"/gone.png"}), changed=frozenset({"/a/", "/style.css"})
+    )
+
+
+def test_bytes_made_anew_with_the_same_value_are_unchanged() -> None:
+    assert diff({"/": b"".join([b"ho", b"me"])}, {"/": b"home"}) == Diff(frozenset(), frozenset(), frozenset())

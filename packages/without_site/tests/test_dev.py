@@ -30,6 +30,7 @@ from without_site.dev import develop
 from without_site.dev import developing
 from without_site.dev import development_app
 from without_site.dev import failed_page
+from without_site.dev import is_stylesheet
 from without_site.dev import needs_restart
 from without_site.dev import watched
 from without_site.dev import with_reload_script
@@ -37,6 +38,7 @@ from without_site.dev import with_reload_script
 PAGE = b"<!doctype html><html><body><p>first</p></body></html>"
 EDITED = b"<!doctype html><html><body><p>edited</p></body></html>"
 STYLE = b"body { margin: 0 auto; max-width: 40rem; }\n" * 20
+RESTYLED = b"body { margin: 0 auto; max-width: 50rem; }\n" * 20
 ORIGIN = "http://testserver"
 
 
@@ -476,3 +478,111 @@ def test_a_restart_runs_the_same_command_again(tmp_path: Path) -> None:
     )
 
     assert ran.stdout.strip() == repr(["-I", str(script), "--port", "8123"])
+
+
+@pytest.mark.parametrize(
+    ("path", "stylesheet"),
+    [
+        ("/style.css", True),
+        ("/style.3f9a1c0b7d2e.css", True),
+        ("/style.css.br", True),
+        ("/style.css.zst", True),
+        ("/style.css.gz", True),
+        ("/style.css.deflate", False),
+        ("/script.js", False),
+        ("/script.js.gz", False),
+        ("/style.cssx", False),
+        ("/", False),
+    ],
+)
+def test_a_stylesheet_or_its_precompressed_copy_is_a_stylesheet(path: str, stylesheet: bool) -> None:
+    assert is_stylesheet(path) is stylesheet
+
+
+async def builds_of(tmp_path: Path, *versions: Mapping[str, bytes] | Exception) -> list[Build]:
+    """The builds of a site that returns each of `versions` in turn, one per edit."""
+    edits = Edits()
+    stream = builds(
+        Versions(*versions), [], tmp_path, layout=DIRECTORY_INDEX, changes=edits.changes, restart=edits.restart
+    )
+    return await collect_builds(stream, edits, len(versions) - 1)
+
+
+async def test_a_rebuild_that_changes_only_stylesheets_keeps_the_content_of_the_build_before(tmp_path: Path) -> None:
+    first, second = await builds_of(
+        tmp_path,
+        with_precompressed({"/": PAGE, "/style.css": STYLE}),
+        with_precompressed({"/": PAGE, "/style.css": RESTYLED, "/print.css": STYLE}),
+    )
+
+    assert second.id != first.id
+    assert second.content == first.content == first.id
+
+
+async def test_a_rebuild_that_changes_a_page_changes_the_content(tmp_path: Path) -> None:
+    first, second = await builds_of(tmp_path, {"/": PAGE, "/style.css": STYLE}, {"/": EDITED, "/style.css": RESTYLED})
+
+    assert second.content == second.id != first.content
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        {"/": PAGE, "/style.css": STYLE, "/logo.svg": b"<svg/>"},
+        {"/": PAGE, "/style.css": STYLE},
+        {"/": PAGE, "/style.css": STYLE, "/a/": EDITED},
+    ],
+)
+async def test_a_rebuild_that_adds_removes_or_changes_anything_but_a_stylesheet_changes_the_content(
+    tmp_path: Path, after: dict[str, bytes]
+) -> None:
+    first, second = await builds_of(tmp_path, {"/": PAGE, "/style.css": STYLE, "/a/": PAGE}, after)
+
+    assert second.content == second.id != first.content
+
+
+async def test_a_rebuild_that_changes_nothing_keeps_the_content(tmp_path: Path) -> None:
+    first, second = await builds_of(tmp_path, {"/": PAGE}, {"/": PAGE})
+
+    assert second.content == first.content
+
+
+async def test_the_first_good_build_after_a_failed_first_build_has_content_of_its_own(tmp_path: Path) -> None:
+    failed, fixed = await builds_of(tmp_path, RuntimeError("broken"), {"/style.css": STYLE})
+
+    assert (failed.content, fixed.content) == (failed.id, fixed.id)
+
+
+async def test_a_good_build_after_a_failed_rebuild_is_compared_with_the_last_good_one(tmp_path: Path) -> None:
+    first, failed, fixed = await builds_of(
+        tmp_path, {"/": PAGE, "/style.css": STYLE}, RuntimeError("broken"), {"/": PAGE, "/style.css": RESTYLED}
+    )
+
+    assert (failed.content, fixed.content) == (first.content, first.content)
+    assert fixed.id != first.id
+
+
+async def test_the_reload_stream_names_the_build_and_its_content() -> None:
+    edits = Edits()
+    site = Versions({"/": PAGE, "/style.css": STYLE}, {"/": PAGE, "/style.css": RESTYLED})
+    app = development_app(site, watch=[], changes=edits.changes, restart=edits.restart)
+
+    async with asgi_client(app) as client, request(client, "GET", f"{ORIGIN}{RELOAD_PATH}") as (_, body):
+        events = aiter(parse_events(body))
+        [(_, first)] = await next_events(events, 1)
+        edits.edit("style.css")
+        [(_, second)] = await next_events(events, 1)
+
+    session = re.fullmatch(r'\{"build": "([0-9a-f]{8})-0", "content": "\1-0"\}', first)
+    assert session is not None
+    assert second == f'{{"build": "{session[1]}-1", "content": "{session[1]}-0"}}'
+
+
+async def test_a_stylesheet_is_served_whatever_query_the_reload_script_adds_to_it() -> None:
+    edits = Edits()
+    app = development_app(Versions({"/style.css": STYLE}), watch=[], changes=edits.changes, restart=edits.restart)
+
+    async with asgi_client(app) as client:
+        status, _, body = await get(client, "/style.css?without-site-build=abcd1234-1")
+
+    assert (status, body) == (200, STYLE)

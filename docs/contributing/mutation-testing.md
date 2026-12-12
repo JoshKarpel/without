@@ -149,6 +149,12 @@ stdlib encoder reads `allow_nan` for truthiness and `None` rejects `nan` exactly
 (verified empirically); and `_with_release`'s `fully_read = False -> None` in `without-http`, whose
 value reaches only `if not fully_read` and a boolean conjunction.
 
+`without-site` has two. `unredirected` asks where a redirect leads with an arriving fragment
+of `""`, which survives as `None`: the fragment is only returned as `target_fragment or
+fragment` and then read as `if not fragment`. And a first build that fails holds `files={}`,
+which survives as `None`, since `content_id` reads the previous build's files only as `not
+previous.files` before anything iterates them.
+
 `without-markdown`'s `plain_text` walks an image's descendants with
 `node.walk(include_self=False)`. `None` is as falsy, and `True` adds the image node itself, which
 `text_of` maps to `""` like every node with no text of its own.
@@ -333,6 +339,10 @@ so a list that contains a star is "not modified" whatever else the scan collecte
 so returns either `-1` or an index of at least one: a `closing` of exactly zero is not
 reachable.
 
+`without-site`'s `HeaderRule.matches` splits its pattern at the splat with `partition("*")`,
+and `rpartition` survives: `__post_init__` refuses a pattern with more than one `*`, so the
+two split the same string at the same place.
+
 ### Diagnostic prose
 
 `assets._report`'s warning and the messages inside `AssetChanged`, `IsADirectoryError`, and
@@ -504,12 +514,12 @@ anything reads its assets.
 
 ### Defaults only a test that leaves loopback can see
 
-`without-site`'s `develop` defaults to `host="127.0.0.1"` and `port=8000`, and passes `host`
-through to the server. Its tests run it on loopback, at an unused port they pick, so they cannot
+`without-site`'s `develop` and `preview` default to `host="127.0.0.1"` and `port=8000`, and
+pass `host` through to the server. Its tests run it on loopback, at an unused port they pick, so they cannot
 tell the default host from a dropped argument without listening on a public interface, nor test
 the default port without taking the one a developer is likeliest to be using. The `port=None`
 and dropped-`layout` mutants are killed by a test that passes both and fetches a page at the
-URL the layout serves it at.
+URL the layout serves it at, for each of the two.
 
 ### Escapes that spell the same string
 

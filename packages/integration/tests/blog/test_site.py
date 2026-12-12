@@ -47,6 +47,8 @@ def test_the_example_blog_is_every_page_its_posts_make_and_its_files() -> None:
             style.path,
             "/images/pipeline.svg",
             "/robots.txt",
+            "/_headers",
+            "/_redirects",
         ]
     )
 
@@ -87,7 +89,9 @@ def test_pages_link_the_fingerprinted_stylesheet() -> None:
     files = site(CONTENT, BASE)
 
     assert files[style.path] == style.content
-    assert f'<link rel="stylesheet" href="{style.path}">'.encode() in files["/posts/hello/"]
+    assert (
+        f'<link rel="stylesheet" href="{style.path}" integrity="{style.integrity}">'.encode() in files["/posts/hello/"]
+    )
 
 
 def test_static_files_are_served_as_they_are() -> None:
@@ -144,4 +148,27 @@ def test_a_static_file_no_browser_could_be_served_fails_the_build(source: Path) 
     with pytest.raises(
         ValueError, match=f"^{re.escape("no media type for these paths' extensions: /notes.unknownext")}$"
     ):
+        site(source, BASE)
+
+
+def test_the_host_caches_the_fingerprinted_stylesheet_forever() -> None:
+    style = hashed("/style.css", (CONTENT / "style.css").read_bytes())
+
+    assert (
+        site(CONTENT, BASE)["/_headers"]
+        == (
+            f"{style.path}\n  Cache-Control: public, max-age=31536000, immutable\n"
+            "/*\n  Referrer-Policy: strict-origin-when-cross-origin\n"
+        ).encode()
+    )
+
+
+def test_the_host_redirects_the_posts_directory_to_the_newest_posts() -> None:
+    assert site(CONTENT, BASE)["/_redirects"] == b"/posts/ / 301\n"
+
+
+def test_an_image_no_page_links_to_fails_the_build(source: Path) -> None:
+    (source / "static" / "images" / "unused.svg").write_text("<svg/>")
+
+    with pytest.raises(ValueError, match=r"^paths no link reaches from the roots: /images/unused\.svg$"):
         site(source, BASE)

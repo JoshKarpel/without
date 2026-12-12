@@ -12,6 +12,7 @@ rebuild, and a build that raises leaves the last good one serving.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import secrets
@@ -46,6 +47,7 @@ from without_asgi import event_stream
 from without_asgi import inventory
 from without_asgi import make_asgi_app
 from without_asgi import serve_asset
+from without_asgi import sidecar_suffix
 from without_asgi import with_heartbeat
 from without_async import Milliseconds
 from without_async import sleep_forever
@@ -65,6 +67,8 @@ from without_streams import Stream
 from without_streams import sample
 from without_streams import stream_from_iterable
 
+from without_site.compress import BUILD_COMPRESSORS
+from without_site.files import diff
 from without_site.paths import DIRECTORY_INDEX
 from without_site.paths import INDEX_FILE
 from without_site.paths import Layout
@@ -81,16 +85,27 @@ RELOAD_PATH = "/_without-site/events"
 # page waits to reload after the process restarts.
 RECONNECT_AFTER = Milliseconds(500)
 
-# The script added to every page the server sends. It remembers the first build it is
-# told about and reloads when told about a different one, which covers both a rebuild
-# and a restart (a new process numbers its builds under a new session). A failed build
-# is shown over the page it broke, which stays as it was.
+# The script added to every page the server sends. Each `built` event names the build
+# being served and the last build that changed anything but a stylesheet; the page
+# remembers the first it is told about, reloads when the second changes, and otherwise
+# reloads only its stylesheets when the first does. Both ids are numbered under the
+# process's session, so a restart reloads every page. A failed build is shown over the
+# page it broke, which stays as it was.
 RELOAD_SCRIPT = f"""<script type="module">
 const events = new EventSource("{RELOAD_PATH}");
 let served = null;
 events.addEventListener("built", (event) => {{
-  if (served !== null && event.data !== served) location.reload();
-  served = event.data;
+  const latest = JSON.parse(event.data);
+  if (served !== null && latest.content !== served.content) return location.reload();
+  if (served !== null && latest.build !== served.build) {{
+    for (const link of document.querySelectorAll('link[rel="stylesheet"]')) {{
+      const url = new URL(link.href);
+      if (url.origin !== location.origin) continue;
+      url.searchParams.set("without-site-build", latest.build);
+      link.href = url.href;
+    }}
+  }}
+  served = latest;
 }});
 events.addEventListener("failed", (event) => {{
   let overlay = document.getElementById("without-site-failed");
@@ -115,6 +130,10 @@ type Changes = Callable[[Sequence[Path]], Stream[frozenset[Path]]]
 
 NO_ASSETS = Inventory(assets=MappingProxyType({}))
 
+# The suffixes of the copies `with_precompressed` makes, which are stylesheets when what
+# they copy is one.
+SIDECAR_SUFFIXES = tuple(sidecar_suffix(coding.encode()) for coding in BUILD_COMPRESSORS)
+
 
 @dataclass(frozen=True, slots=True)
 class Build:
@@ -122,15 +141,19 @@ class Build:
     What the server is serving: one build of the site, and whether the latest attempt
     to rebuild it failed.
 
-    `id` names the build to browsers, which reload when it changes. `pages` maps each
-    URL a page is served at to its bytes, reload script included, since they are served
-    from memory; every other file is served from `assets`, an inventory over the
-    directory the build was written to. A failed rebuild keeps the last good build's
-    `id`, `pages`, and `assets`, and sets `error`. A first build that fails has no pages
-    and no assets, so every request is answered with the error.
+    `id` names the build to browsers, and `content` names the last build that changed
+    anything but a stylesheet: a page reloads when `content` changes and reloads only
+    its stylesheets when `id` alone does. `files` are what the site function returned,
+    kept to compare the next build against. `pages` maps each URL a page is served at to
+    its bytes, reload script included, since they are served from memory; every other
+    file is served from `assets`, an inventory over the directory the build was written
+    to. A failed rebuild keeps the last good build and sets `error`. A first build that
+    fails has no files, pages, or assets, so every request is answered with the error.
     """
 
     id: str
+    content: str
+    files: Mapping[str, bytes]
     pages: Mapping[str, bytes]
     assets: Inventory
     error: str | None = None
@@ -177,6 +200,29 @@ def page_response(page: bytes, *, status: int) -> Response:
     )
 
 
+def is_stylesheet(path: str) -> bool:
+    """
+    Whether `path` is a stylesheet, or a precompressed copy of one, which a page can swap
+    without reloading. A path with none of the suffixes is unchanged by removing them, so
+    a plain `.css` path passes too.
+    """
+    return any(path.removesuffix(suffix).endswith(".css") for suffix in SIDECAR_SUFFIXES)
+
+
+def content_id(build_id: str, files: Mapping[str, bytes], previous: Build | None) -> str:
+    """
+    The `content` of a build whose id is `build_id`: the previous build's, when every
+    file that differs from it is a stylesheet, and its own otherwise.
+    """
+    if previous is None or not previous.files:
+        # Nothing was built before, or only a failure that a page showed in full.
+        return build_id
+    changes = diff(previous.files, files)
+    if all(is_stylesheet(path) for path in changes.added | changes.removed | changes.changed):
+        return previous.content
+    return build_id
+
+
 def needs_restart(changed: frozenset[Path]) -> bool:
     """
     Whether a change can only take effect in a new process: an edited `.py` file.
@@ -217,11 +263,17 @@ async def build(site: Site, directory: Path, build_id: str, layout: Layout, prev
         error = traceback.format_exc()
         logger.exception("the build failed; the last good build is still being served")
         if previous is None:
-            return Build(id=build_id, pages={}, assets=NO_ASSETS, error=error)
+            return Build(id=build_id, content=build_id, files={}, pages={}, assets=NO_ASSETS, error=error)
         return replace(previous, error=error)
     pages = {layout.url_for(path): with_reload_script(content) for path, content in files.items() if is_page(path)}
     logger.info(f"built {len(files)} files in {time.perf_counter() - start:.2f}s")
-    return Build(id=build_id, pages=MappingProxyType(pages), assets=assets)
+    return Build(
+        id=build_id,
+        content=content_id(build_id, files, previous),
+        files=files,
+        pages=MappingProxyType(pages),
+        assets=assets,
+    )
 
 
 async def builds(
@@ -265,13 +317,13 @@ async def builds(
 async def reload_events(current: Sample[Build]) -> AsyncIterator[ServerSentEvent]:
     """
     What a page's reload script hears: the build being served when it connects, and
-    every build after, as a `built` event naming it, followed by a `failed` event
-    carrying the error when the latest attempt failed.
+    every build after, as a `built` event naming it and its `content`, followed by a
+    `failed` event carrying the error when the latest attempt failed.
     """
     yield Retry(RECONNECT_AFTER)
     latest = current.current()
     while True:
-        yield Event(data=latest.id, type="built")
+        yield Event(data=json.dumps({"build": latest.id, "content": latest.content}), type="built")
         if latest.error is not None:
             yield Event(data=latest.error, type="failed")
         latest = await current.updated()

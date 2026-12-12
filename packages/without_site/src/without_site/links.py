@@ -2,8 +2,9 @@
 Checking a site's internal links, over its pages as trees, once every path is known.
 
 The one place this package reads a whole site rather than one file: whether a link
-resolves depends on every other page, so it runs after the build, over the trees the
-script still holds, reading them through `without_html`'s readers.
+resolves, and whether a path is linked at all, depends on every other page, so these
+run after the build, over the trees the script still holds, reading them through
+`without_html`'s readers.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from without_html import elements_in
 
 from without_site.paths import DIRECTORY_INDEX
 from without_site.paths import Layout
+from without_site.redirects import Redirect
 
 # The attributes that name a URL a browser follows or fetches, by element. `srcset`
 # holds several URLs, so it is read by `srcset_urls`; the rest hold one. Attributes that
@@ -52,7 +54,12 @@ TOP_OF_PAGE = "top"
 
 @dataclass(frozen=True, slots=True)
 class BrokenLink:
-    """One internal link that does not resolve: where it is, what it says, and why."""
+    """
+    One internal link that does not resolve: where it is, what it says, and why.
+
+    A redirect whose target does not resolve is one too, with its source as `page` and
+    `redirect` as `attribute`.
+    """
 
     page: str
     attribute: str
@@ -83,7 +90,13 @@ class BrokenLinksError(ValueError):
         return (BrokenLinksError, (self.links,))
 
 
-def check_links(pages: Mapping[str, Node], known: Iterable[str], *, layout: Layout = DIRECTORY_INDEX) -> None:
+def check_links(
+    pages: Mapping[str, Node],
+    known: Iterable[str],
+    *,
+    layout: Layout = DIRECTORY_INDEX,
+    redirects: Iterable[Redirect] = (),
+) -> None:
     """
     Raise `BrokenLinksError` naming every internal link in `pages` that does not resolve.
 
@@ -105,20 +118,82 @@ def check_links(pages: Mapping[str, Node], known: Iterable[str], *, layout: Layo
     `<base href>` is not read, so relative links on a page that has one are resolved
     against the page itself.
 
+    A link to a redirect's source is followed to its target, as a browser follows it,
+    with the target's fragment if it has one and the link's otherwise. Each redirect is
+    checked as well: its internal target has to resolve, without redirecting again, and
+    its source must not be a URL the site serves, which the redirect would hide.
+
     Links inside `Markup` are not read, since the tree holds a string there rather than
     elements: raw HTML passed through from markdown is the author's to check.
     """
     served = {layout.url_for(path): path for path in known}
+    moved = {redirect.source: redirect for redirect in redirects}
     anchors: dict[str, frozenset[str]] = {}
     broken: list[BrokenLink] = []
+    for redirect in moved.values():
+        reason = unredirected(redirect, served, pages, anchors, moved)
+        if reason is not None:
+            broken.append(BrokenLink(redirect.source, "redirect", redirect.target, reason))
     for page, tree in pages.items():
         for element in elements_in(tree):
             for name, url in urls_of(element):
-                reason = unresolved(layout.url_for(page), url, served, pages, anchors)
+                reason = unresolved(layout.url_for(page), url, served, pages, anchors, moved)
                 if reason is not None:
                     broken.append(BrokenLink(page, name, url, reason))
     if broken:
         raise BrokenLinksError(tuple(broken))
+
+
+def check_reachable(
+    pages: Mapping[str, Node],
+    paths: Iterable[str],
+    *,
+    roots: Iterable[str],
+    layout: Layout = DIRECTORY_INDEX,
+    redirects: Iterable[Redirect] = (),
+) -> None:
+    """
+    Raise naming every one of `paths` that no chain of links reaches from `roots`.
+
+    ```python
+    check_reachable(pages, files, roots=["/", "/404.html", "/robots.txt", "/sitemap.xml"])
+    ```
+
+    `roots` are the paths something outside the site's own links asks for: the home
+    page, the error page a host serves, and the files crawlers and feed readers fetch by
+    name. Every page they link to is reached, and every path a reached page links to,
+    so a page nothing links to, an image left behind by an edit, or a whole section cut
+    off from the navigation is named here rather than discovered by a reader who never
+    finds it.
+
+    Links are followed as `check_links` reads them, redirects included; one that does
+    not resolve reaches nothing, and is `check_links`'s to report. Only pages in `pages`
+    have links to follow. Call it before `with_precompressed`, whose copies nothing
+    links to, since a host serves each in its original's place. Raises `ValueError` for
+    a root that is not one of `paths`.
+    """
+    paths = tuple(paths)
+    served = {layout.url_for(path): path for path in paths}
+    moved = {redirect.source: redirect for redirect in redirects}
+    roots = tuple(roots)
+    missing = [root for root in roots if root not in paths]
+    if missing:
+        raise ValueError(f"roots that are not among the site's paths: {', '.join(missing)}")
+    reached = set(roots)
+    pending = [root for root in roots if root in pages]
+    while pending:
+        page = pending.pop()
+        for element in elements_in(pages[page]):
+            for _, url in urls_of(element):
+                location = link_location(layout.url_for(page), url, moved)
+                target = None if location is None else served.get(location[0])
+                if target is not None and target not in reached:
+                    reached.add(target)
+                    if target in pages:
+                        pending.append(target)
+    unreached = [path for path in paths if path not in reached]
+    if unreached:
+        raise ValueError(f"paths no link reaches from the roots: {', '.join(unreached)}")
 
 
 def urls_of(element: AnyElement) -> Iterator[tuple[str, str]]:
@@ -160,30 +235,91 @@ def srcset_urls(value: str) -> Iterator[str]:
             position += 1
 
 
+def link_location(base: str, url: str, moved: Mapping[str, Redirect]) -> tuple[str, str] | None:
+    """
+    Where a browser lands following `url` from the page served at `base`, as a decoded
+    URL path and fragment, or `None` when it leaves the site.
+
+    A link to a redirect's source lands at the redirect's target, once: a target that
+    redirects again is left for `check_links` to refuse.
+    """
+    parts = urlsplit(url)
+    if parts.scheme or parts.netloc:
+        return None
+    path = unquote(urljoin(base, parts.path)) if parts.path else base
+    fragment = unquote(parts.fragment)
+    redirect = moved.get(path)
+    if redirect is None:
+        return path, fragment
+    return redirect_location(redirect, fragment)
+
+
+def redirect_location(redirect: Redirect, fragment: str) -> tuple[str, str] | None:
+    """
+    Where `redirect` sends a browser that arrived with `fragment`, or `None` when its
+    target is off the site. The target's own fragment wins, as it does in a browser.
+    """
+    parts = urlsplit(redirect.target)
+    if parts.scheme:
+        return None
+    return parts.path, unquote(parts.fragment) or fragment
+
+
 def unresolved(
     base: str,
     url: str,
     served: Mapping[str, str],
     pages: Mapping[str, Node],
     anchors: dict[str, frozenset[str]],
+    moved: Mapping[str, Redirect],
 ) -> str | None:
     """
     Why `url`, written on the page served at `base`, does not resolve, or `None` when it
     does or is external.
 
-    `served` maps each URL the site serves to its path. `anchors` caches each target
-    page's fragment names, so a page linked from every other page is walked once rather
-    than once per link.
+    `served` maps each URL the site serves to its path, and `moved` each redirect's
+    source to the redirect. `anchors` caches each target page's fragment names, so a
+    page linked from every other page is walked once rather than once per link.
     """
-    parts = urlsplit(url)
-    if parts.scheme or parts.netloc:
+    location = link_location(base, url, moved)
+    if location is None:
         return None
-    target = served.get(unquote(urljoin(base, parts.path)) if parts.path else base)
+    return unlocated(location, served, pages, anchors, moved)
+
+
+def unredirected(
+    redirect: Redirect,
+    served: Mapping[str, str],
+    pages: Mapping[str, Node],
+    anchors: dict[str, frozenset[str]],
+    moved: Mapping[str, Redirect],
+) -> str | None:
+    """Why `redirect` is broken (it hides a served file, or its target does not resolve), or `None`."""
+    hidden = served.get(redirect.source)
+    if hidden is not None:
+        return f"its source is the URL of {hidden}, which the redirect hides"
+    location = redirect_location(redirect, "")
+    if location is None:
+        return None
+    return unlocated(location, served, pages, anchors, moved)
+
+
+def unlocated(
+    location: tuple[str, str],
+    served: Mapping[str, str],
+    pages: Mapping[str, Node],
+    anchors: dict[str, frozenset[str]],
+    moved: Mapping[str, Redirect],
+) -> str | None:
+    """Why a decoded URL path and fragment name nothing the site serves, or `None` when they do."""
+    path, fragment = location
+    if path in moved:
+        return "it redirects again"
+    target = served.get(path)
     if target is None:
         return "no such path"
-    if not parts.fragment or target not in pages:
+    if not fragment or target not in pages:
         return None
-    fragment = unquote(parts.fragment)
     if fragment.lower() == TOP_OF_PAGE:
         return None
     if target not in anchors:

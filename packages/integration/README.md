@@ -92,7 +92,8 @@ endpoint's body/query/response half. `todos.core` is the pure, immutable
 straight onto `make_asgi_app` because it already *is* an `HttpRouter`.
 
 `blog` is the example static site for `without-site` and `without-markdown`: a small
-blog with posts, paginated indexes, tag pages, an Atom feed, and a sitemap, built by one
+blog with posts, paginated indexes, tag pages, an Atom feed, a sitemap, and the
+`_headers` and `_redirects` files its host reads, built by one
 function, `site(source, base)`, that returns the blog's files as a mapping from URL paths
 to bytes, precompressed copies included. It is written in the three phases the
 `without-site` guide describes, each a function of its own (`parse_sources`,
@@ -100,9 +101,11 @@ to bytes, precompressed copies included. It is written in the three phases the
 `python -m integration.blog` serves it with `without-site`'s development server.
 `blog.parse` turns each markdown post into a typed `Post`: front matter is parsed by
 pydantic, and the post's own converter resolves `post:slug` links to URLs as it
-converts. `blog.build` turns posts into page trees and a feed `ElementTree`.
+converts. `blog.build` turns posts into page trees and an Atom feed through `atom_feed`.
 `blog.site` builds the sitemap, encodes each value by the call that suits it, reads the
-static files with `read_tree`, checks the links, and adds the precompressed copies
+static files with `read_tree`, checks the links, redirects, and that every file is
+linked from somewhere, adds the host's files, and adds the precompressed copies
 through compressors cached on content, so a rebuild compresses only what changed. Its sources are in
-`blog/content`, and the tests build them end to end, then add a broken link or a
-colliding file to a copy of them and check that the build refuses it.
+`blog/content`, and the tests build them end to end, then add a broken link, a
+colliding file, or an image nothing links to, to a copy of them and check that the
+build refuses it.

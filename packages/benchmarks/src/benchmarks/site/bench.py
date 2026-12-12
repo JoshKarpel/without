@@ -22,11 +22,14 @@ from pathlib import Path
 from integration.blog.build import build_post
 from integration.blog.parse import parse_post
 from integration.blog.site import COMPRESSORS
+from integration.blog.site import Built
+from integration.blog.site import Sources
 from integration.blog.site import build_site
 from integration.blog.site import check_site
 from integration.blog.site import encode_site
 from integration.blog.site import parse_sources
 from integration.blog.site import precompress
+from integration.blog.site import with_host_files
 from without_site import write
 
 from benchmarks.site.corpus import write_corpus
@@ -46,6 +49,15 @@ def timed[T](timings: Timings, phase: str, call: Callable[[], T]) -> T:
     return result
 
 
+def checked(sources: Sources, built: Built, files: dict[str, bytes]) -> dict[str, bytes]:
+    """
+    Check the site and add the files its host reads, which `headers_file` checks against
+    every URL, so the two are timed as one phase.
+    """
+    check_site(built, files)
+    return with_host_files(sources, files)
+
+
 def one_build(source: Path, output: Path, *, per_page: int) -> tuple[Timings, dict[str, bytes]]:
     """
     Build the blog in `source` into `output` the way `site` and `write` do, timing each
@@ -55,8 +67,8 @@ def one_build(source: Path, output: Path, *, per_page: int) -> tuple[Timings, di
     sources = timed(timings, "parse", lambda: parse_sources(source))
     built = timed(timings, "build", lambda: build_site(sources, BASE, per_page))
     files = timed(timings, "encode", lambda: encode_site(sources, built))
-    timed(timings, "check", lambda: check_site(built, files))
-    compressed = timed(timings, "precompress", lambda: precompress(files))
+    hosted = timed(timings, "check", lambda: checked(sources, built, files))
+    compressed = timed(timings, "precompress", lambda: precompress(hosted))
     timed(timings, "write", lambda: write(compressed, output))
     return timings, compressed
 

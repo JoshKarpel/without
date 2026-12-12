@@ -16,8 +16,9 @@ from without_html import elements_in
 from without_html import p
 from without_html import render
 from without_html import text_of
+from without_site import hashed
 
-STYLE = "/style.0123456789ab.css"
+STYLE = hashed("/style.css", b"body { margin: 0 auto; }")
 ATOM = "{http://www.w3.org/2005/Atom}"
 
 
@@ -49,15 +50,16 @@ def test_a_post_page_holds_its_title_date_tags_and_body_and_links_the_stylesheet
 
     assert links_in(page) == [("/tags/design/", "design"), ("/tags/html/", "html")]
     assert text_of(page).endswith("Title of secondFebruary 3, 2026designhtmlsecond")
-    assert [attribute(element, "href") for element in elements_in(page) if element.tag == "link"] == [
-        STYLE,
-        "/feed.xml",
-    ]
+    assert [
+        (attribute(element, "href"), attribute(element, "integrity"))
+        for element in elements_in(page)
+        if element.tag == "link"
+    ] == [(STYLE.path, STYLE.integrity), ("/feed.xml", None)]
 
 
 def test_a_post_page_is_built_once_per_post_and_stylesheet() -> None:
     assert build_post(FIRST, STYLE) is build_post(FIRST, STYLE)
-    assert build_post(FIRST, STYLE) is not build_post(FIRST, "/style.ba9876543210.css")
+    assert build_post(FIRST, STYLE) is not build_post(FIRST, hashed("/style.css", b"body { margin: 1rem; }"))
 
 
 def test_the_index_is_paginated_with_links_between_neighbours() -> None:
@@ -99,19 +101,19 @@ def test_each_tag_lists_its_posts_and_the_tag_index_lists_every_tag() -> None:
 def test_the_feed_has_an_absolute_entry_per_post_and_is_updated_with_the_newest() -> None:
     feed = ET.fromstring(ET.tostring(build_feed((THIRD, FIRST), "https://blog.example")))
 
-    assert feed.findtext(f"{ATOM}updated") == "2026-03-04T00:00:00Z"
+    assert feed.findtext(f"{ATOM}updated") == "2026-03-04T00:00:00+00:00"
     assert feed.find(f"{ATOM}link[@rel='self']").get("href") == "https://blog.example/feed.xml"  # type: ignore[union-attr]
     assert [
         (entry.findtext(f"{ATOM}id"), entry.findtext(f"{ATOM}title"), entry.findtext(f"{ATOM}updated"))
         for entry in feed.iter(f"{ATOM}entry")
     ] == [
-        ("https://blog.example/posts/third/", "Title of third", "2026-03-04T00:00:00Z"),
-        ("https://blog.example/posts/first/", "Title of first", "2026-01-02T00:00:00Z"),
+        ("https://blog.example/posts/third/", "Title of third", "2026-03-04T00:00:00+00:00"),
+        ("https://blog.example/posts/first/", "Title of first", "2026-01-02T00:00:00+00:00"),
     ]
 
 
 def test_a_feed_with_no_posts_still_has_an_updated_time() -> None:
     feed = ET.fromstring(ET.tostring(build_feed((), "https://blog.example")))
 
-    assert feed.findtext(f"{ATOM}updated") == "1970-01-01T00:00:00Z"
+    assert feed.findtext(f"{ATOM}updated") == "1970-01-01T00:00:00+00:00"
     assert list(feed.iter(f"{ATOM}entry")) == []

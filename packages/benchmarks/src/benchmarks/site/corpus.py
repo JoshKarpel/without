@@ -88,12 +88,14 @@ def paragraph(chooser: random.Random) -> str:
     return "\n".join(sentence(chooser, chooser.randint(8, 20)) for _ in range(chooser.randint(2, 5)))
 
 
-def post_source(number: int, count: int, chooser: random.Random) -> str:
+def post_source(number: int, count: int, photos: int, chooser: random.Random) -> str:
     """
-    The markdown of post `number` of `count`, linking only to posts that exist.
+    The markdown of post `number` of `count`, linking only to posts and photos that exist.
 
     Every post has the headings `## Background` and `## Details`, so a link to another
-    post's `#details` always has a target, and the link check does real work on it.
+    post's `#details` always has a target, and the link check does real work on it. Each
+    shows one of the `photos`, in turn, and the example blog's diagram, so every static
+    file is linked from some post, as the blog's reachability check requires.
     """
     # A Python list of strings is a TOML array of literal strings, so `!r` writes it.
     tags = sorted(chooser.sample(TAGS, chooser.randint(1, 3)))
@@ -102,6 +104,7 @@ def post_source(number: int, count: int, chooser: random.Random) -> str:
     nearby = slug(chooser.randrange(count))
     rows = "\n".join(f"| {chooser.choice(WORDS)} | {chooser.randint(1, 999)} |" for _ in range(chooser.randint(2, 6)))
     items = "\n".join(f"- {sentence(chooser, chooser.randint(3, 8))}" for _ in range(chooser.randint(2, 5)))
+    photo = f"![a photo](/photos/{photo_name(number % photos)})" if photos else ""
     return f"""---
 title = "{sentence(chooser, chooser.randint(3, 7))[:-1]}"
 published = {published.isoformat()}
@@ -114,6 +117,9 @@ tags = {tags!r}
 
 {paragraph(chooser)}
 See [an earlier note](post:{other}) and [its details](post:{nearby}#details).
+
+{photo}
+![the pipeline](/images/pipeline.svg)
 
 {items}
 
@@ -134,10 +140,18 @@ def step_{number}(value: int) -> int:
 """
 
 
-def corpus_posts(count: int, seed: int) -> Mapping[str, str]:
-    """Each generated post's file name and markdown, the same for the same `count` and `seed`."""
+def photo_name(number: int) -> str:
+    """The file name of photo `number` under `static/photos/`."""
+    return f"photo-{number:04d}.jpg"
+
+
+def corpus_posts(count: int, seed: int, *, photos: int = 0) -> Mapping[str, str]:
+    """
+    Each generated post's file name and markdown, the same for the same `count`,
+    `seed`, and number of `photos`.
+    """
     chooser = random.Random(seed)
-    return {f"{slug(number)}.md": post_source(number, count, chooser) for number in range(count)}
+    return {f"{slug(number)}.md": post_source(number, count, photos, chooser) for number in range(count)}
 
 
 def write_corpus(directory: Path, *, posts: int, asset_files: int, asset_bytes: int, seed: int) -> None:
@@ -148,10 +162,10 @@ def write_corpus(directory: Path, *, posts: int, asset_files: int, asset_bytes: 
     """
     shutil.copytree(CONTENT, directory, ignore=shutil.ignore_patterns("posts"))
     (directory / "posts").mkdir()
-    for name, source in corpus_posts(posts, seed).items():
+    for name, source in corpus_posts(posts, seed, photos=asset_files).items():
         (directory / "posts" / name).write_text(source)
     photos = directory / "static" / "photos"
     photos.mkdir()
     chooser = random.Random(seed)
     for number in range(asset_files):
-        (photos / f"photo-{number:04d}.jpg").write_bytes(chooser.randbytes(asset_bytes))
+        (photos / photo_name(number)).write_bytes(chooser.randbytes(asset_bytes))

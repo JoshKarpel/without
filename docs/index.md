@@ -63,7 +63,7 @@ packages. Each is its own top-level import.
   trees, with one replaceable function per node type deciding its HTML.
 - [`without-site`](without-site/index.md): a static site as a mapping from URL
   paths to bytes, which your own script builds and this package checks, precompresses,
-  writes, and serves with live reload while you edit it.
+  tells its host how to serve, writes, and serves with live reload while you edit it.
 - [`without-dag`](without-dag/index.md): bounded-concurrency execution of
   DAG-shaped async workflows, liftable straight into a `Processor`.
 - [`without-durability`](without-durability/index.md): durable workflows over a

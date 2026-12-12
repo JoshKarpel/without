@@ -6,10 +6,13 @@ in which the author's own script is the generator.
 A site is a mapping from URL paths to bytes that the author's code returns,
 and the library is a set of functions over such mappings:
 writing one to disk, serving it with live reload, checking its links,
+telling its host how to serve it,
 and turning markdown into `without_html` trees on the way.
 This plan covers that shape, the markdown converter it pairs with,
-the first two consumers, and the first slice to build.
-It does not yet cover a search interface in the browser, theming, or deployment.
+the first two consumers, and the first slices to build.
+It does not yet cover a search interface in the browser or theming,
+and covers deployment only as far as the files a host reads:
+uploading the site is the script's.
 
 ## The problem with starting from markdown
 
@@ -747,13 +750,12 @@ from xml.etree import ElementTree
 
 from PIL import Image
 from without_html import render, svg
-from without_site import disjoint, read_tree
+from without_site import AtomEntry, atom_feed, disjoint, read_tree
 
 
 def build_feed(posts: Sequence[Post]) -> ElementTree.Element:
-    feed = ElementTree.Element("feed", xmlns="http://www.w3.org/2005/Atom")
-    ...  # one <entry> per post
-    return feed
+    entries = [AtomEntry(id=url(post), title=post.title, updated=post.updated, link=url(post)) for post in posts]
+    return atom_feed(entries, feed_id=f"{BASE}/", title="A blog", updated=entries[0].updated, authors=["A. Author"])
 
 
 def build_card(title: str) -> Image.Image: ...  # draws the title with Pillow
@@ -911,21 +913,31 @@ Which client-side library searches `search.json` is the site's choice.
 from without_site import (
     DIRECTORY_INDEX,
     HTML_SUFFIX,
+    HeaderRule,
+    Redirect,
     check_links,
     check_media_types,
+    check_reachable,
     disjoint,
+    headers_file,
+    immutable_rules,
+    redirects_file,
     sitemap,
     with_precompressed,
     write,
 )
 
+moved = [Redirect("/guide/", "/without-site/")]
 sitemap_xml = ElementTree.tostring(sitemap(pages, "https://example.com"), encoding="utf-8", xml_declaration=True)
 files = disjoint(files, {"/sitemap.xml": sitemap_xml})
 check_links(
-    pages, known=files.keys(), layout=DIRECTORY_INDEX
-)  # raises naming every internal href, src, or #fragment that does not resolve
+    pages, known=files.keys(), layout=DIRECTORY_INDEX, redirects=moved
+)  # raises naming every internal href, src, #fragment, or redirect that does not resolve
 check_media_types(files)  # raises naming every path whose extension names no media type
-files = disjoint(files, {"/CNAME": b"example.com\n"})  # read by the host, not served, so added after the check
+check_reachable(pages, files, roots=["/", "/robots.txt", "/sitemap.xml"], redirects=moved)  # and every unlinked path
+rules = [*immutable_rules([style.path], files), HeaderRule("/*", {"X-Frame-Options": "DENY"})]
+host = {"/_headers": headers_file(rules, files), "/_redirects": redirects_file(moved)}
+files = disjoint(files, host)  # read by the host, not served, so added after the checks
 files = with_precompressed(files, layout=DIRECTORY_INDEX)  # adds /style.3f9a1c.css.br and friends
 
 write(files, Path("public"), layout=DIRECTORY_INDEX)  # /posts/a/ -> posts/a/index.html, served at /posts/a/
@@ -948,6 +960,48 @@ The codings are a mapping from each coding's name to the function that compresse
 which is where a build caches compression.
 A page's copy goes beside the file the layout writes it as,
 so it takes the same `layout` as `write`.
+A host that compresses on its own, as Cloudflare does on the way to each visitor,
+gains nothing from the copies, so a site deployed there leaves this step out.
+
+### Telling the host how to serve it
+
+A static host reads a few files as configuration rather than serving them.
+Cloudflare (Workers static assets and Pages) reads two, in a format Netlify originated:
+[`_headers`](https://developers.cloudflare.com/workers/static-assets/headers/),
+a URL pattern per rule with the headers it adds,
+and [`_redirects`](https://developers.cloudflare.com/workers/static-assets/redirects/),
+a source, a target, and a status per line.
+Both are values here (`HeaderRule`, `Redirect`),
+and `headers_file` and `redirects_file` encode them,
+checking them against the site's own paths first:
+
+- **A rule that matches none of the site's URLs is refused.**
+  It sends nothing, and is usually a typo, or a pattern for the other layout.
+- **A header two rules set on one URL is refused.**
+  Cloudflare applies every matching rule and joins a repeated header with a comma,
+  which suits a list and breaks a policy:
+  two `Cache-Control` values joined cache by whichever directive a cache reads first,
+  and nothing reports it.
+- **Cloudflare's limits are enforced**:
+  100 header rules and 2,000 characters a line,
+  2,000 redirects without a splat and 1,000 characters a line.
+  The host ignores a rule past the limit rather than refusing the file,
+  so the build refuses it instead.
+
+`immutable_rules(fingerprinted, files)` is the cache policy for fingerprinted files.
+The 100-rule limit means a rule per file cannot scale,
+so it writes one `<directory>*` rule for the shallowest directory
+holding nothing but fingerprinted files,
+and a rule per file only for one that sits beside other files.
+
+A redirect keeps a moved page's old URL alive,
+so `check_links` follows a link through a redirect as a browser does,
+checks each redirect's own target,
+and refuses a redirect from a URL the site still serves,
+which Cloudflare would answer with the redirect, hiding the file.
+`check_preserved(previous, files, redirects=...)` refuses a build
+that drops a URL an earlier deployment served without redirecting it,
+and `sitemap_urls` reads that earlier list back out of the deployed sitemap.
 
 ### A dev server
 
@@ -972,6 +1026,19 @@ Only watched files count,
 so the script's own source is in `watch`,
 and a docs build that reads `packages/` through `inspect` watches `packages/` too,
 or an edited docstring is served from a stale cache.
+
+A rebuild that differs from the one before only in stylesheets
+reloads only the stylesheets, keeping the page's scroll position and state.
+`diff(previous, current)` finds the difference,
+and each build carries two ids:
+its own, and that of the last build that changed anything else.
+A page reloads when the second changes and swaps its stylesheets when only the first does,
+so a page that misses intermediate builds still does the right thing.
+A fingerprinted stylesheet changes every page that links it, so editing one reloads them.
+
+`preview(directory)` serves what `write` produced, through `inventory`,
+for looking at the written output rather than the dev build.
+It does not imitate a host's own header rules or redirects.
 
 ### Markdown in a `without-web` app
 
@@ -1107,6 +1174,30 @@ and `develop` does not have to change.
   It refuses `element("link")`, since `link` is an HTML void element,
   and both Atom and RSS need a `link` element,
   so a feed is an `ElementTree.Element` the author encodes with `ElementTree.tostring`.
+  `atom_feed` builds one, because Atom is a standard whose rules every site would
+  otherwise restate (an author on every entry, a link or content on every entry,
+  a timezone on every timestamp), and it refuses a feed that breaks them.
+- **Nothing remembers which paths were fingerprinted.**
+  `hashed` returns a `Hashed` value and keeps no record,
+  so the script passes `style.path` to `immutable_rules`
+  the way it passes it to the page that links the file.
+  A registry `hashed` wrote into would be behaviour no call site shows.
+- **The host files are Cloudflare's format, named for it in the docs, not in the API.**
+  `headers_file` and `redirects_file` follow Cloudflare's syntax and limits;
+  Netlify's format has the same syntax.
+  A host with another format gets encoders of its own over the same values.
+- **A redirect names one URL.**
+  A source has no splat and no placeholder,
+  so `check_links`, `check_reachable`, and `check_preserved` know exactly what it covers;
+  the dynamic redirects Cloudflare also allows would need a matcher in each.
+- **Patterns and redirect sources hold only characters a browser sends unencoded.**
+  Cloudflare documents no rule for matching a percent-encoded path,
+  and a pattern that never matched would fail silently,
+  so one that might is refused.
+- **`check_reachable` takes its roots explicitly.**
+  The files a crawler or a reader asks for by name (`robots.txt`, a sitemap, a feed)
+  are not linked from any page, and only the script knows which it serves,
+  so the list of roots is the list of the site's entry points.
 - **The core depends on `without-asgi`, for precompression.**
   `with_precompressed` names its copies with `inventory`'s `sidecar_suffix`
   and chooses which files get them with `inventory`'s `is_compressible`,
@@ -1216,9 +1307,12 @@ Deferred until a consumer or a measurement asks for them:
   The first theme discovers it; `without-site` adopts what they share.
 - **Serving every file from memory**, by teaching `without-asgi`'s `Asset` to hold bytes,
   if writing the dev build to disk shows up as a cost.
-  Writing is most of a warm rebuild in the benchmark, but under half a second;
-  writing only the files whose bytes changed since the last build
-  is the smaller fix to try first.
+  Writing is most of a warm rebuild in the benchmark, but under half a second.
+  The smaller fix, writing only what `diff` says changed
+  by hardlinking each unchanged file from the previous build's directory,
+  was measured and not built:
+  over 4,400 small files it took writing from about 230 ms to about 150 ms,
+  a constant factor that does not change whether writing binds.
 
 ## Open questions
 
@@ -1245,3 +1339,15 @@ Markdown to a written directory, end to end, for one small site.
   serve through `inventory` and `serve_asset`, reload over SSE,
   shipped as the `without-site[dev]` extra
 - [x] `with_precompressed` and `sitemap`, used by the example site
+
+The second slice: what a deployed site needs beyond its files, used by the example site.
+
+- [x] `Hashed.integrity`, linked from the example site's pages
+- [x] `atom_feed` and `AtomEntry`, building the example site's feed
+- [x] `HeaderRule`, `headers_file`, and `immutable_rules`, writing Cloudflare's `_headers`
+- [x] `Redirect` and `redirects_file`, writing `_redirects`,
+  with `check_links` following redirects
+- [x] `check_reachable`, with explicit roots
+- [x] `check_preserved` and `sitemap_urls`
+- [x] `diff`, and the dev server reloading only stylesheets when nothing else changed
+- [x] `preview`, serving a written directory, in the `dev` extra

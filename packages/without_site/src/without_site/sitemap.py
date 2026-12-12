@@ -10,6 +10,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from urllib.parse import quote
+from urllib.parse import unquote
 
 from without_site.paths import DIRECTORY_INDEX
 from without_site.paths import Layout
@@ -51,3 +52,27 @@ def sitemap(paths: Iterable[str], base: str, *, layout: Layout = DIRECTORY_INDEX
         segments_of(page)
         ET.SubElement(ET.SubElement(urlset, "url"), "loc").text = f"{base}{quote(layout.url_for(page))}"
     return urlset
+
+
+def sitemap_urls(document: bytes, base: str) -> tuple[str, ...]:
+    """
+    The URLs a sitemap lists, as the decoded paths under `base` that `sitemap` was given.
+
+    ```python
+    previous = sitemap_urls(fetched_sitemap, "https://example.com")
+    check_preserved(previous, files, redirects=moved)
+    ```
+
+    The inverse of `sitemap`, so a deployed site's sitemap is a record of the URLs it
+    served, which `check_preserved` compares the next build against. Raises
+    `ValueError` for a document that is not a sitemap, and for a URL that is not under
+    `base`, which would say nothing about this site.
+    """
+    root = ET.fromstring(document)
+    if root.tag != f"{{{SITEMAP_NAMESPACE}}}urlset":
+        raise ValueError(f"not a sitemap: its root element is {root.tag!r}")
+    urls = [location.text or "" for location in root.iter(f"{{{SITEMAP_NAMESPACE}}}loc")]
+    outside = [url for url in urls if not url.startswith(f"{base}/")]
+    if outside:
+        raise ValueError(f"sitemap URLs outside {base}: {', '.join(outside)}")
+    return tuple(unquote(url.removeprefix(base)) for url in urls)

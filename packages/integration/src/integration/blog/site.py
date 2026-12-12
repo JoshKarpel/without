@@ -22,11 +22,17 @@ from without_html import render
 from without_site import BUILD_COMPRESSORS
 from without_site import Compress
 from without_site import Hashed
+from without_site import HeaderRule
+from without_site import Redirect
 from without_site import check_links
 from without_site import check_media_types
+from without_site import check_reachable
 from without_site import disjoint
 from without_site import hashed
+from without_site import headers_file
+from without_site import immutable_rules
 from without_site import read_tree
+from without_site import redirects_file
 from without_site import sitemap
 from without_site import with_precompressed
 
@@ -47,6 +53,18 @@ CONTENT = Path(__file__).parent / "content"
 FEED_LENGTH = 20
 
 SITEMAP_PATH = "/sitemap.xml"
+
+# The paths something other than the blog's own links asks for: the home page, and the
+# files feed readers and crawlers fetch by name. Every other file has to be linked from
+# one of these, page by page.
+ROOTS = ("/", FEED_PATH, SITEMAP_PATH, "/robots.txt")
+
+# URLs the blog answers with a redirect rather than a page: a reader who trims a post's
+# URL back to `/posts/` lands on the newest posts.
+REDIRECTS = (Redirect("/posts/", "/"),)
+
+# Headers every response carries, besides the cache policy for fingerprinted files.
+EVERY_RESPONSE = HeaderRule("/*", {"Referrer-Policy": "strict-origin-when-cross-origin"})
 
 # The build compressors, each cached on the bytes it is given, so a rebuild in the same
 # process compresses only files whose bytes changed. Compressing at build levels is
@@ -84,7 +102,8 @@ def site(source: Path, base: str, *, per_page: int = 10) -> dict[str, bytes]:
     directory served as it is. `base` is the URL the site is served from, with no
     trailing slash, which the feed and the sitemap need, since what reads them resolves
     nothing against a page. Raises `BrokenLinksError` for an internal link that does not
-    resolve, and `ValueError` for a static file a browser could not be served.
+    resolve, and `ValueError` for a static file a browser could not be served or a file
+    no link reaches.
 
     Each phase is a function of its own, so the benchmark can time them apart; this is
     the order they run in, and each takes only what the ones before it returned.
@@ -93,7 +112,7 @@ def site(source: Path, base: str, *, per_page: int = 10) -> dict[str, bytes]:
     built = build_site(sources, base, per_page)
     files = encode_site(sources, built)
     check_site(built, files)
-    return precompress(files)
+    return precompress(with_host_files(sources, files))
 
 
 def parse_sources(source: Path) -> Sources:
@@ -108,7 +127,7 @@ def parse_sources(source: Path) -> Sources:
 
 def build_site(sources: Sources, base: str, per_page: int) -> Built:
     """Build: the parsed posts into page trees, an Atom feed, and a sitemap."""
-    style = sources.style.path
+    style = sources.style
     pages = disjoint(
         {post_path(post.slug): build_post(post, style) for post in sources.posts},
         build_index(sources.posts, per_page, style),
@@ -128,9 +147,25 @@ def encode_site(sources: Sources, built: Built) -> dict[str, bytes]:
 
 
 def check_site(built: Built, files: dict[str, bytes]) -> None:
-    """Check the whole site once every path is known: its internal links, and that every file can be served."""
-    check_links(built.pages, known=files.keys())
+    """
+    Check the whole site once every path is known: its internal links and redirects,
+    that every file can be served, and that every file is linked from somewhere.
+    """
+    check_links(built.pages, known=files.keys(), redirects=REDIRECTS)
     check_media_types(files)
+    check_reachable(built.pages, files, roots=ROOTS, redirects=REDIRECTS)
+
+
+def with_host_files(sources: Sources, files: dict[str, bytes]) -> dict[str, bytes]:
+    """
+    `files` with the two the host reads rather than serves: `_headers`, which caches the
+    fingerprinted stylesheet forever, and `_redirects`.
+
+    Added after the checks, since they are configuration rather than files a browser
+    fetches or a page links to.
+    """
+    rules = [*immutable_rules([sources.style.path], files), EVERY_RESPONSE]
+    return disjoint(files, {"/_headers": headers_file(rules, files), "/_redirects": redirects_file(REDIRECTS)})
 
 
 def precompress(files: Mapping[str, bytes]) -> dict[str, bytes]:

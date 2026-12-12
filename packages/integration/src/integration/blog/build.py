@@ -1,8 +1,8 @@
 """
 The blog's build phase: parsed posts into rich values, page trees and an Atom feed.
 
-Every function here is pure and takes what it reads as arguments, the stylesheet's
-fingerprinted URL included, so each can be cached or called on its own. Nothing here
+Every function here is pure and takes what it reads as arguments, the fingerprinted
+stylesheet included, so each can be cached or called on its own. Nothing here
 encodes: a page stays a tree until the site function renders it, so the link check can
 read it first.
 """
@@ -12,7 +12,9 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from collections.abc import Sequence
+from datetime import UTC
 from datetime import date
+from datetime import datetime
 from functools import lru_cache
 from itertools import batched
 
@@ -33,6 +35,9 @@ from without_html import nav
 from without_html import time
 from without_html import title
 from without_html import ul
+from without_site import AtomEntry
+from without_site import Hashed
+from without_site import atom_feed
 
 from integration.blog.parse import Post
 from integration.blog.parse import post_path
@@ -41,7 +46,6 @@ BLOG_TITLE = "An example blog"
 AUTHOR = "An example author"
 FEED_PATH = "/feed.xml"
 TAGS_PATH = "/tags/"
-ATOM = "http://www.w3.org/2005/Atom"
 
 # The feed's `updated` when there are no posts to take it from, since Atom requires one.
 NO_POSTS_YET = date(1970, 1, 1)
@@ -62,13 +66,14 @@ def index_path(number: int) -> str:
     return "/" if number == 0 else f"/page/{number + 1}/"
 
 
-def page(heading: str, content: Node, style: str) -> Element:
+def page(heading: str, content: Node, style: Hashed) -> Element:
     """
     The frame every page shares: the head, the site's navigation, and `content` as the
     page's main element.
 
-    `style` is the stylesheet's fingerprinted URL, passed in rather than looked up, so
-    the page links to exactly the file the site writes.
+    `style` is the fingerprinted stylesheet, passed in rather than looked up, so the
+    page links to exactly the file the site writes, with the integrity value a browser
+    checks its bytes against.
     """
     return html(
         attrs={"lang": "en"},
@@ -77,7 +82,7 @@ def page(heading: str, content: Node, style: str) -> Element:
                 children=[
                     meta(attrs={"charset": "utf-8"}),
                     title(children=f"{heading} | {BLOG_TITLE}"),
-                    link(attrs={"rel": "stylesheet", "href": style}),
+                    link(attrs={"rel": "stylesheet", "href": style.path, "integrity": style.integrity}),
                     link(attrs={"rel": "alternate", "type": "application/atom+xml", "href": FEED_PATH}),
                 ]
             ),
@@ -120,11 +125,11 @@ def post_list(posts: Sequence[Post]) -> Element:
 
 
 @lru_cache(maxsize=4096)
-def build_post(post: Post, style: str) -> Element:
+def build_post(post: Post, style: Hashed) -> Element:
     """
     The page for one post.
 
-    Cached on the post and the stylesheet's URL, which is everything it reads, so a
+    Cached on the post and the stylesheet, which is everything it reads, so a
     rebuild in the same process returns the page for an unchanged post without building
     it again. The bound has to exceed the number of posts, since a rebuild asks for each
     in the same order and a smaller cache would evict every entry just before it is
@@ -137,7 +142,7 @@ def build_post(post: Post, style: str) -> Element:
     )
 
 
-def build_index(posts: Sequence[Post], per_page: int, style: str) -> dict[str, Element]:
+def build_index(posts: Sequence[Post], per_page: int, style: Hashed) -> dict[str, Element]:
     """
     The index, `per_page` posts at a time, keyed by each page's path.
 
@@ -148,7 +153,7 @@ def build_index(posts: Sequence[Post], per_page: int, style: str) -> dict[str, E
     return {index_path(number): build_index_page(chunks, number, style) for number in range(len(chunks))}
 
 
-def build_index_page(chunks: Sequence[Sequence[Post]], number: int, style: str) -> Element:
+def build_index_page(chunks: Sequence[Sequence[Post]], number: int, style: Hashed) -> Element:
     """Index page `number`, counting from zero, of the pages `chunks` lists."""
     neighbours = [
         *([a(attrs={"href": index_path(number - 1), "rel": "prev"}, children="Newer")] if number > 0 else []),
@@ -162,7 +167,7 @@ def build_index_page(chunks: Sequence[Sequence[Post]], number: int, style: str) 
     return page(heading, [h1(children=heading), post_list(chunks[number]), nav(children=neighbours)], style)
 
 
-def build_tag_pages(posts: Sequence[Post], style: str) -> dict[str, Element]:
+def build_tag_pages(posts: Sequence[Post], style: Hashed) -> dict[str, Element]:
     """A page per tag listing its posts, and a page listing every tag, keyed by path."""
     tags = sorted({tag for post in posts for tag in post.tags})
     tagged = {tag: [post for post in posts if tag in post.tags] for tag in tags}
@@ -179,26 +184,29 @@ def build_feed(posts: Sequence[Post], base: str) -> ET.Element:
     """
     An Atom feed of `posts`, whose links are absolute URLs under `base`.
 
-    A feed is XML rather than HTML, which `without-html` does not write (it refuses a
-    `link` element with children), so it is an `ElementTree` element, encoded by
-    `ElementTree.tostring` where the site is encoded.
+    Each entry links to its post rather than carrying the post's body, whose links are
+    written relative to the site and would resolve against nothing in a reader.
     """
-    feed = ET.Element("feed", xmlns=ATOM)
-    ET.SubElement(feed, "title").text = BLOG_TITLE
-    ET.SubElement(feed, "id").text = f"{base}/"
-    ET.SubElement(feed, "link", href=f"{base}{FEED_PATH}", rel="self")
-    ET.SubElement(feed, "link", href=f"{base}/")
-    ET.SubElement(feed, "updated").text = atom_date(max((post.published for post in posts), default=NO_POSTS_YET))
-    ET.SubElement(ET.SubElement(feed, "author"), "name").text = AUTHOR
-    for post in posts:
-        entry = ET.SubElement(feed, "entry")
-        ET.SubElement(entry, "title").text = post.title
-        ET.SubElement(entry, "id").text = f"{base}{post_path(post.slug)}"
-        ET.SubElement(entry, "link", href=f"{base}{post_path(post.slug)}")
-        ET.SubElement(entry, "updated").text = atom_date(post.published)
-    return feed
+    entries = [
+        AtomEntry(
+            id=f"{base}{post_path(post.slug)}",
+            title=post.title,
+            updated=atom_date(post.published),
+            link=f"{base}{post_path(post.slug)}",
+        )
+        for post in posts
+    ]
+    return atom_feed(
+        entries,
+        feed_id=f"{base}/",
+        title=BLOG_TITLE,
+        updated=atom_date(max((post.published for post in posts), default=NO_POSTS_YET)),
+        link=f"{base}/",
+        self_link=f"{base}{FEED_PATH}",
+        authors=[AUTHOR],
+    )
 
 
-def atom_date(day: date) -> str:
-    """`day` as the timestamp Atom requires, at midnight UTC."""
-    return f"{day.isoformat()}T00:00:00Z"
+def atom_date(day: date) -> datetime:
+    """`day` as the instant Atom dates an entry by: midnight UTC."""
+    return datetime(day.year, day.month, day.day, tzinfo=UTC)

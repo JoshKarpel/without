@@ -4,9 +4,10 @@ A static site as a mapping from URL paths to bytes. Your own script builds that 
 (pages with [`without-html`](../without_html), markdown with
 [`without-markdown`](../without_markdown), and anything else with whatever library makes
 it), and this package writes it, reads static files into it, merges it, fingerprints and
-precompresses its assets, lists its pages in a sitemap, and checks it. The
+precompresses its assets, lists its pages in a sitemap and its entries in an Atom feed,
+writes the `_headers` and `_redirects` files its host reads, and checks it. The
 `without-site[dev]` extra adds a development server that rebuilds the site as you edit it
-and reloads the browser.
+and reloads the browser, and a preview of the written output.
 
 ```python
 from pathlib import Path

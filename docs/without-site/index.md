@@ -3,8 +3,9 @@
 A static site as a mapping from URL paths to bytes. Your own script builds that mapping,
 and this package writes it to a directory, reads static files into it, merges the
 pieces it is built from, fingerprints and precompresses its assets, lists its pages in a
-sitemap, checks its links, and serves it while you edit it. See the
-[`without_site` API reference](reference.md) for the full surface.
+sitemap and its entries in a feed, checks that its links resolve and reach every file,
+tells its host which headers and redirects to serve, and serves it while you edit it. See
+the [`without_site` API reference](reference.md) for the full surface.
 
 ```python
 from pathlib import Path
@@ -47,9 +48,9 @@ server is the `without-site[dev]` extra, which adds `without-http`, `without-str
 [watchfiles](https://github.com/samuelcolvin/watchfiles).
 
 A complete site in this shape, a blog with posts, paginated indexes, tag pages, an Atom
-feed, and a sitemap, is `integration.blog` in the repository's `packages/integration`,
-written in the three phases below. `python -m integration.blog` serves it with the
-development server.
+feed, a sitemap, and its host's `_headers` and `_redirects` files, is `integration.blog`
+in the repository's `packages/integration`, written in the three phases below.
+`python -m integration.blog` serves it with the development server.
 
 ## A site is a mapping from paths to bytes
 
@@ -120,6 +121,18 @@ known where the page is built rather than found and replaced in every page after
 `Hashed` value keeps the bytes with the path, so the file written is the one the
 fingerprint was computed from; if it is never added to the files, the link check fails.
 
+`style.integrity` is the file's [subresource integrity](https://www.w3.org/TR/SRI/) value,
+which a `<link>` or `<script>` carries so a browser refuses a copy whose bytes were altered
+anywhere between the build and the page:
+
+```python
+link(attrs={"rel": "stylesheet", "href": style.path, "integrity": style.integrity})
+```
+
+Nothing remembers which paths were fingerprinted. The script holds the `Hashed` values,
+so it passes their paths on wherever they are needed, such as to `immutable_rules` (see
+[Telling the host how to serve it](#telling-the-host-how-to-serve-it)).
+
 ## Static files are read into the same mapping
 
 Files served as they are on disk (a `robots.txt`, images, fonts) come in through
@@ -155,6 +168,39 @@ site's keys are decoded paths and a sitemap holds URLs. One sitemap holds at mos
 `MAX_SITEMAP_URLS` (50,000) pages, and a larger site raises rather than writing one a
 search engine would reject.
 
+`sitemap_urls(document, base)` reads one back into the decoded paths it was built from,
+so a deployed site's sitemap is a record of the URLs it served (see
+[`check_preserved`](#telling-the-host-how-to-serve-it)).
+
+## A feed lists the entries
+
+`atom_feed(entries, ...)` returns an [Atom](https://www.rfc-editor.org/rfc/rfc4287) feed
+as an `ElementTree` element, encoded where the sitemap is. Each entry is an `AtomEntry`:
+
+```python
+entries = [
+    AtomEntry(id=f"{base}{path}", title=post.title, updated=post.updated, link=f"{base}{path}") for path, post in newest
+]
+feed = atom_feed(
+    entries,
+    feed_id=f"{base}/",
+    title="A blog",
+    updated=max(entry.updated for entry in entries),
+    link=f"{base}/",
+    self_link=f"{base}/feed.xml",
+    authors=["A. Author"],
+)
+```
+
+What the format requires is required here. An entry has a link to its page, its body as a
+tree (`content`, sent as HTML), or both; every entry has an author, its own or the feed's;
+and every timestamp has a timezone, since one without names no instant. A feed that breaks
+one of these raises when it is built, rather than reaching a reader that drops it. An
+entry's `id` names it for good, so it stays the same when the entry is edited or moves, and
+`updated` is given rather than computed, since an edit that removes an entry changes the
+feed too. A reader resolves the links in `content` against nothing in particular, so a
+body whose links are relative to the site goes out as a link instead.
+
 ## Checking a site
 
 `check_links(pages, known=files.keys())` raises `BrokenLinksError` naming every internal
@@ -178,6 +224,24 @@ rather than in a browser.
 The links are on the error's `links` as `BrokenLink` values, so a tool can show them
 without parsing the message. Links inside `Markup`, such as raw HTML a markdown converter
 passed through, are not read: the tree holds a string there, not elements.
+
+Pass the site's redirects (see [below](#telling-the-host-how-to-serve-it)) as
+`redirects=`, and a link to a redirect's source is followed to its target, as a browser
+follows it. Each redirect is checked too: its target has to resolve without redirecting
+again, and its source must not be a URL the site serves, which the redirect would hide.
+
+`check_reachable(pages, files, roots=[...])` raises naming every path no chain of links
+reaches from `roots`: a page nothing links to, an image an edit left behind, or a section
+cut off from the navigation.
+
+```python
+check_reachable(pages, files, roots=["/", "/404.html", "/robots.txt", "/sitemap.xml"])
+```
+
+The roots are the paths something outside the site's own links asks for, so the list of
+them is the list of the site's entry points, and anything else has to be linked from one
+of them. It follows links the way `check_links` reads them, redirects included; a link
+that does not resolve reaches nothing, and is `check_links`'s to report.
 
 `check_media_types(files)` raises naming every file whose extension names no media type,
 using the same `mimetypes.guess_file_type` `inventory` serves by. A host sends such a file
@@ -207,12 +271,82 @@ rather than compressed again: a copy is made for a file whose media type is comp
 The copies come after every original, so `write` writes each after the file it encodes,
 and a host comparing modification times sees it as current.
 
-Call it last, after `check_links` and `check_media_types`: the copies add nothing to
-check, and `mimetypes` names no type for `.zst`. The second argument maps each coding to
+Not every host does this. Cloudflare compresses responses itself on the way to each
+visitor, and its documentation describes no negotiation from copies beside a file, so a
+site deployed there leaves `with_precompressed` out: the copies would only be uploaded and
+served at URLs of their own.
+
+Call it last, after `check_links`, `check_media_types`, and `check_reachable`: the copies
+add nothing to check, nothing links to them, and `mimetypes` names no type for `.zst`. The second argument maps each coding to
 the function that compresses into it (`BUILD_COMPRESSORS` by default), which is where a
 build caches compression: wrapping each function in `functools.lru_cache` makes a rebuild
 in the same process compress only the files whose bytes changed, as `integration.blog`
 does.
+
+## Telling the host how to serve it
+
+A static host reads a few files as configuration rather than serving them. Cloudflare
+(Workers static assets and Pages) reads two, in a format Netlify originated: `_headers`,
+which says which response headers to send with which URLs, and `_redirects`, which says
+which URLs to answer with a redirect. Both are values here, checked against the site's own
+paths and written as bytes like any other file:
+
+```python
+style = hashed("/assets/style.css", Path("style.css").read_bytes())
+moved = [Redirect("/guide/", "/without-site/")]
+check_links(pages, known=files.keys(), redirects=moved)
+rules = [*immutable_rules([style.path], files), HeaderRule("/*", {"X-Frame-Options": "DENY"})]
+files = disjoint(files, {"/_headers": headers_file(rules, files), "/_redirects": redirects_file(moved)})
+```
+
+A `HeaderRule` is a URL pattern, with at most one `*` matching any run of characters, and
+the headers every response it matches carries. `headers_file` refuses a rule that matches
+none of the site's URLs, which sends nothing and is usually a typo, and a header two rules
+both set on one URL. Cloudflare sends every matching rule's headers and joins a repeated
+one with a comma, which suits a list and breaks a policy: two `Cache-Control` values joined
+cache by whichever directive a cache reads first, and nothing reports it. So a header has
+one rule per URL that sets it.
+
+`immutable_rules(fingerprinted, files)` is the cache policy for fingerprinted files:
+`Cache-Control: public, max-age=31536000, immutable`, since such a file's path changes
+whenever its bytes do. It takes the paths the script's `Hashed` values hold, and writes as
+few rules as the site allows: one `/assets/*` rule when every file under `/assets/` is
+fingerprinted, and a rule per file for one that sits beside other files. Cloudflare reads
+at most `MAX_HEADER_RULES` (100) rules, so a site with many fingerprinted files keeps them
+under one directory. Every other file gets the host's default, which revalidates on every
+use.
+
+A `Redirect` answers a request for its `source` by sending the browser to its `target`,
+with a 301 unless told otherwise. A source names exactly one URL, with no splat and no
+placeholder, so `check_links` and `check_preserved` know what it covers. `redirects_file`
+refuses two redirects from one source. Cloudflare answers a redirect before looking for a
+file, and does not apply `_headers` to it.
+
+Patterns and redirect sources hold only characters a browser sends without
+percent-encoding them, since how the host matches an encoded path against one is not
+documented: a pattern that never matched would fail silently, so one that might is
+refused.
+
+`check_preserved(previous, files, redirects=moved)` raises naming every URL an earlier
+deployment served that the site neither serves nor redirects, so a reorganization cannot
+quietly break the links and bookmarks into it. `previous` comes from what the earlier
+deployment left behind, such as its sitemap read back with `sitemap_urls`:
+
+```python
+previous = sitemap_urls(deployed_sitemap, "https://example.com")
+check_preserved(previous, files, redirects=moved)
+```
+
+## Comparing builds
+
+`diff(previous, current)` names the paths one build adds, removes, and changes from
+another, as a `Diff` of three sets. A deploy uploads what it adds and changes, and the
+development server compares each build with the one before it this way to tell a
+stylesheet edit from one that changes a page.
+
+```python
+changes = diff(read_tree(Path("public")), files)
+```
 
 ## Writing replaces the directory
 
@@ -278,6 +412,12 @@ added before its closing `</body>` that listens on an
 Pass the `layout` the site is deployed with, so pages are served at the URLs the host
 serves them at.
 
+A rebuild whose only differences from the build before are stylesheets (and their
+precompressed copies) reloads just the stylesheets, so the page keeps its scroll position
+and whatever state a script gave it; any other difference reloads the page. A
+fingerprinted stylesheet's URL is in every page that links to it, so an edit to one
+changes the pages too and reloads them.
+
 A build that raises is logged, the last good build keeps serving, and the error is shown
 over the page in the browser until a build succeeds. When the first build fails, every
 request is answered with the error.
@@ -285,6 +425,22 @@ request is answered with the error.
 `developing(site, watch=...)` is the same server as an async context manager that yields
 the running `Server`, for a script that runs it alongside something else, and
 `development_app` is its ASGI application alone, for any server.
+
+## Previewing what was written
+
+`preview(directory)` serves a directory `write` produced, also in the `dev` extra:
+
+```python
+write(site(), Path("public"))
+asyncio.run(preview(Path("public"), port=8001))
+```
+
+Where `develop` serves pages from memory with a script added, this serves exactly the
+files on disk, at the URLs the `layout` names, through `inventory` with its precompressed
+copies, validators, and range handling: what a deployment on `without-asgi` sends. A host
+with header rules, redirects, or a cache policy of its own applies them on top, which this
+does not imitate. `previewing` and `preview_app` are the same server as a context manager and as an ASGI
+application.
 
 ## What this deliberately does not do
 

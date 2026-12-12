@@ -16,14 +16,24 @@
   files, laid out by a `Layout` (`DIRECTORY_INDEX` or `HTML_SUFFIX`) that `check_links`
   resolves links by too; `disjoint` merges mappings and
   raises on a repeated path; `hashed` fingerprints an asset's path with its bytes;
-  `read_tree` reads a directory of static files into the same mapping;
-  `check_links` and `check_media_types` raise naming every internal link that does not
-  resolve and every file a host could not give a media type; `with_precompressed` adds
-  the brotli, zstd, and gzip copies a host serves to a client that accepts them, named
-  and chosen by `without-asgi`'s `inventory` rules; and `sitemap` lists the site's pages
-  at their absolute URLs. The `without-site[dev]` extra adds `develop`, a development
+  and `Hashed.integrity` gives its subresource integrity value; `read_tree` reads a
+  directory of static files into the same mapping; `check_links` and
+  `check_media_types` raise naming every internal link that does not resolve and every
+  file a host could not give a media type, and `check_reachable` every path no chain of
+  links reaches from the site's entry points; `with_precompressed` adds the brotli,
+  zstd, and gzip copies a host serves to a client that accepts them, named and chosen by
+  `without-asgi`'s `inventory` rules; `sitemap` lists the site's pages at their absolute
+  URLs and `sitemap_urls` reads them back; `atom_feed` builds an Atom feed from
+  `AtomEntry` values, refusing one a reader would reject; `HeaderRule`, `headers_file`,
+  and `immutable_rules` write Cloudflare's `_headers` file, refusing a rule that matches
+  nothing and a header two rules set on one URL; `Redirect` and `redirects_file` write
+  its `_redirects` file, `check_links` follows redirects, and `check_preserved` raises
+  naming every previously served URL the site neither serves nor redirects; and `diff`
+  compares two builds. The `without-site[dev]` extra adds `develop`, a development
   server that rebuilds the site in the same process when a watched file changes,
-  restarts it when a watched `.py` file changes, and reloads the browser over SSE.
+  restarts it when a watched `.py` file changes, and reloads the browser over SSE (only
+  its stylesheets, when nothing else changed), and `preview`, which serves a written
+  directory as a `without-asgi` deployment would.
 - **`without-asgi`**: `sidecar_suffix(coding)` names the suffix of the precompressed
   copy `inventory` looks for beside an asset (`.br`, `.zst`, `.gz`, or `.<coding>`).
 - **`without-html`** reads trees as well as building them: `elements_in` walks every
