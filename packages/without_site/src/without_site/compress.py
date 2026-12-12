@@ -17,6 +17,10 @@ import mimetypes
 from collections.abc import Callable
 from collections.abc import Mapping
 from compression import zstd
+from concurrent.futures import ThreadPoolExecutor
+from itertools import batched
+from itertools import chain
+from os import process_cpu_count
 from pathlib import PurePosixPath
 
 import brotli
@@ -92,21 +96,35 @@ def with_precompressed(
     every original in the result, so `write` writes each after the file it encodes, and
     a host comparing modification times sees it as current. Raises `ValueError`, naming
     the paths, when a copy's path is already in `files`.
+
+    The files are compressed in a pool of threads, since brotli, zstd, and zlib release
+    the GIL while they work, so each compressor is called from several threads at once:
+    a pure function of the bytes, as the built-in ones are, is safe.
     """
-    copies: dict[str, bytes] = {}
+    copies: list[tuple[str, Compress, bytes]] = []
     for path, content in files.items():
         file = layout.file_for(path)
         if not precompressible(file):
             continue
         for coding, compress in compressors.items():
-            compressed = compress(content)
-            if len(compressed) >= len(content):
-                continue
             copy = f"/{file}{sidecar_suffix(coding.encode('ascii'))}"
             if layout.file_for(copy) != PurePosixPath(copy[1:]):
                 raise ValueError(f"the layout does not write {copy!r} beside {str(file)!r}, where a host looks for it")
-            copies[copy] = compressed
-    return disjoint(files, copies)
+            copies.append((copy, compress, content))
+    # A few batches per thread rather than a task per copy: a cached compressor returns
+    # in about a microsecond, so a task each would cost more than the work.
+    size = max(1, len(copies) // (4 * (process_cpu_count() or 1)))
+    with ThreadPoolExecutor() as pool:
+        batches = pool.map(
+            lambda batch: [compress(content) for _, compress, content in batch], batched(copies, size, strict=False)
+        )
+        compressed = list(chain.from_iterable(batches))
+    smaller = {
+        copy: encoded
+        for (copy, _, content), encoded in zip(copies, compressed, strict=True)
+        if len(encoded) < len(content)
+    }
+    return disjoint(files, smaller)
 
 
 def precompressible(file: PurePosixPath) -> bool:

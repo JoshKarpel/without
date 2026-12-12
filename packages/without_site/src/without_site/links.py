@@ -136,10 +136,19 @@ def check_links(
         reason = unredirected(redirect, served, pages, anchors, moved)
         if reason is not None:
             broken.append(BrokenLink(redirect.source, "redirect", redirect.target, reason))
+    # Why each absolute-path link fails, or `None`: the answer does not depend on the
+    # page it is on, and most pages repeat the same navigation and asset links.
+    reasons: dict[str, str | None] = {}
     for page, tree in pages.items():
+        base = layout.url_for(page)
         for element in elements_in(tree):
             for name, url in urls_of(element):
-                reason = unresolved(layout.url_for(page), url, served, pages, anchors, moved)
+                if is_absolute_path(url):
+                    if url not in reasons:
+                        reasons[url] = unresolved(base, url, served, pages, anchors, moved)
+                    reason = reasons[url]
+                else:
+                    reason = unresolved(base, url, served, pages, anchors, moved)
                 if reason is not None:
                     broken.append(BrokenLink(page, name, url, reason))
     if broken:
@@ -183,12 +192,20 @@ def check_reachable(
         raise ValueError(f"roots that are not among the site's paths: {', '.join(missing)}")
     reached = set(roots)
     pending = [root for root in roots if root in pages]
+    # The path each absolute-path link lands on, which does not depend on the page it is on.
+    targets: dict[str, str | None] = {}
     while pending:
         page = pending.pop()
+        base = layout.url_for(page)
         for element in elements_in(pages[page]):
             for _, url in urls_of(element):
-                location = link_location(layout.url_for(page), url, moved)
-                target = None if location is None else served.get(location[0])
+                if is_absolute_path(url) and url in targets:
+                    target = targets[url]
+                else:
+                    location = link_location(base, url, moved)
+                    target = None if location is None else served.get(location[0])
+                    if is_absolute_path(url):
+                        targets[url] = target
                 if target is not None and target not in reached:
                     reached.add(target)
                     if target in pages:
@@ -235,6 +252,14 @@ def srcset_urls(value: str) -> Iterator[str]:
         yield url
         while position < len(value) and value[position] != ",":
             position += 1
+
+
+def is_absolute_path(url: str) -> bool:
+    """
+    Whether `url` is an absolute-path reference (`/posts/a/`), which lands on the same
+    path from every page, since it names no scheme or host and replaces the base's path.
+    """
+    return url.startswith("/") and not url.startswith("//")
 
 
 def link_location(base: str, url: str, moved: Mapping[str, Redirect]) -> tuple[str, str] | None:

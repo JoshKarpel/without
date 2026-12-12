@@ -292,7 +292,10 @@ add nothing to check, nothing links to them, and `mimetypes` names no type for `
 the function that compresses into it (`BUILD_COMPRESSORS` by default), which is where a
 build caches compression: wrapping each function in `functools.lru_cache` makes a rebuild
 in the same process compress only the files whose bytes changed, as `integration.blog`
-does.
+does. The files are compressed on a pool of threads, since brotli, zstd, and zlib release
+the GIL while they work, so each function is called from several threads at once. An
+`lru_cache` is safe there, though two threads that miss on the same bytes at once both
+compress them.
 
 ## Telling the host how to serve it
 

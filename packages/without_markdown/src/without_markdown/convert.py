@@ -126,8 +126,10 @@ def converted(node: SyntaxTreeNode, renderers: Mapping[str, Renderer]) -> tuple[
         raise LookupError(
             f"no renderer for markdown node type {node.type!r}: add one to the converter's renderers"
         ) from None
-    children = tuple(child for each in node.children for child in converted(each, renderers))
-    return flattened(render(node, children))
+    children: list[Child] = []
+    for each in node.children:
+        children.extend(converted(each, renderers))
+    return flattened(render(node, tuple(children)))
 
 
 def flattened(result: Node) -> tuple[Child, ...]:
@@ -138,11 +140,13 @@ def flattened(result: Node) -> tuple[Child, ...]:
     returning `[hr(), section(...)]` puts two children in its node's place. A nested
     list left inside that one would stay a list, and raise when the tree is rendered.
     """
-    if result is None:
-        return ()
+    # Concrete types first: they are what renderers return, and an `isinstance` against
+    # an abstract base class costs several times as much.
     if isinstance(result, str | Element | VoidElement):
         return (result,)
-    if isinstance(result, Sequence | Iterator):
+    if result is None:
+        return ()
+    if isinstance(result, tuple | list | Sequence | Iterator):
         return tuple(result)
     return (result,)
 

@@ -1269,37 +1269,41 @@ and `develop` does not have to change.
 
 ### What the benchmark measured
 
-One run of `just bench-site --repeat 2` at its defaults
+One run of `just bench-site --repeat 3` at its defaults
 (1,000 posts and 100 random-byte images of 500 kB,
-1,109 pages and 4,553 files with the precompressed copies, 56 MB written),
+1,109 pages and 4,555 files with the precompressed copies, 56 MB written),
 on a 4-core Linux VM with a load average under 1,
-best of two runs per phase:
+best of three runs per phase:
 
 | phase       | cold     | share | warm    |
 |-------------|----------|-------|---------|
-| parse       | 1,243 ms | 19%   | 48 ms   |
-| build       | 61 ms    | 1%    | 22 ms   |
-| encode      | 52 ms    | 1%    | 66 ms   |
-| check       | 98 ms    | 2%    | 104 ms  |
-| precompress | 4,562 ms | 71%   | 33 ms   |
-| write       | 438 ms   | 7%    | 433 ms  |
-| total       | 6,455 ms |       | 706 ms  |
+| parse       | 1,246 ms | 36%   | 27 ms   |
+| build       | 61 ms    | 2%    | 21 ms   |
+| encode      | 61 ms    | 2%    | 54 ms   |
+| check       | 131 ms   | 4%    | 115 ms  |
+| precompress | 1,609 ms | 46%   | 34 ms   |
+| write       | 381 ms   | 11%   | 383 ms  |
+| total       | 3,488 ms |       | 634 ms  |
 
-Peak resident memory was 234 MB.
+Peak resident memory was 258 MB.
 What it says about each question this plan left to it:
 
 - **Precompression dominates a cold build, and caching on content fixes a rebuild.**
   Brotli at quality 11 is about 90% of it:
   timed apart over the same 1,114 compressible files (2.8 MB),
   brotli took 4.9 s, zstd at level 19 0.4 s, and gzip at level 9 0.06 s.
+  All three release the GIL while they work,
+  so `with_precompressed` compresses on a pool of threads,
+  which on four cores took the phase from 5.8 s to 1.6 s.
   The blog wraps each compress function in an `lru_cache` keyed on the bytes,
   which is the content-keyed cache [the caching section](#duplicates-and-caching-are-the-authors) predicted,
-  and the warm phase is 1% of the cold one.
+  and the warm phase is 2% of the cold one.
 - **`build_post` hashing its tree is not a cost.**
   The whole warm build phase, every page's cache lookup included, is 22 ms,
   so `build_post` keeps its `Post` argument.
 - **Writing is most of a warm rebuild**,
-  61% of it, because `write` writes every file again, the unchanged images included.
+  60% of it, because `write` writes every file again, the unchanged images included.
+  Writing on threads didn't help, and a third of the phase is removing the previous output.
   This is the measurement [Serving from memory](#future-work) waits for;
   at well under a second for this site, it does not yet bind.
 - **A full rebuild is fast enough with warm caches**,

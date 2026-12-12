@@ -141,6 +141,19 @@ def test_links_inside_markup_are_not_read() -> None:
     assert broken({"/": Markup('<a href="/missing/">raw</a>')}) == ()
 
 
+def test_a_broken_link_is_named_on_every_page_it_is_on() -> None:
+    pages: dict[str, Node] = {
+        "/": a(attrs={"href": "/x/"}),
+        "/a/": p(children=[a(attrs={"href": "/x/"}), a(attrs={"href": "/x/"})]),
+    }
+
+    assert broken(pages) == (
+        BrokenLink("/", "href", "/x/", "no such path"),
+        BrokenLink("/a/", "href", "/x/", "no such path"),
+        BrokenLink("/a/", "href", "/x/", "no such path"),
+    )
+
+
 def test_the_error_names_every_broken_link_in_its_message() -> None:
     pages: dict[str, Node] = {"/": [a(attrs={"href": "/x/"}), img(attrs={"src": "/y.png"})]}
 
