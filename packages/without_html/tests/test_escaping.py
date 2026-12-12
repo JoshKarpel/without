@@ -3,10 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from markupsafe import Markup
 from markupsafe import escape
+from without_html import Element
 from without_html import div
 from without_html import p
 from without_html import render
@@ -106,3 +108,17 @@ def test_any_text_survives_a_round_trip_through_a_real_parser(text: str) -> None
 def test_any_attribute_value_survives_a_round_trip_through_a_real_parser(value: str) -> None:
     parsed = Parsed.of(render(div(attrs={"data-value": value})))
     assert parsed.tags == [("div", {"data-value": value})]
+
+
+def test_an_attribute_value_is_stored_as_given() -> None:
+    assert div(attrs={"href": "/search?q=a&b", "title": '"quoted"'}).attributes == (
+        ("href", "/search?q=a&b"),
+        ("title", '"quoted"'),
+    )
+
+
+@pytest.mark.security("an attribute tuple written by hand renders escaped, as a built one does")
+def test_an_element_built_from_its_fields_escapes_its_attribute_values() -> None:
+    element = Element("div", (("title", '" onmouseover="steal()'),))
+
+    assert render(element) == '<div title="&#34; onmouseover=&#34;steal()"></div>'

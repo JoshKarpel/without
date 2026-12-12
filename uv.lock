@@ -29,6 +29,8 @@ members = [
     "without-html",
     "without-http",
     "without-logging",
+    "without-markdown",
+    "without-site",
     "without-streams",
     "without-web",
     "without-workspace",
@@ -899,7 +901,10 @@ dependencies = [
     { name = "without-durability-redis" },
     { name = "without-durability-sqlite" },
     { name = "without-env" },
+    { name = "without-html" },
     { name = "without-http" },
+    { name = "without-markdown" },
+    { name = "without-site", extra = ["dev"] },
     { name = "without-streams" },
     { name = "without-web" },
 ]
@@ -919,7 +924,10 @@ requires-dist = [
     { name = "without-durability-redis", editable = "packages/without_durability_redis" },
     { name = "without-durability-sqlite", editable = "packages/without_durability_sqlite" },
     { name = "without-env", editable = "packages/without_env" },
+    { name = "without-html", editable = "packages/without_html" },
     { name = "without-http", editable = "packages/without_http" },
+    { name = "without-markdown", editable = "packages/without_markdown" },
+    { name = "without-site", extras = ["dev"], editable = "packages/without_site" },
     { name = "without-streams", editable = "packages/without_streams" },
     { name = "without-web", editable = "packages/without_web" },
 ]
@@ -2728,6 +2736,53 @@ dependencies = [
 requires-dist = [{ name = "without-streams", editable = "packages/without_streams" }]
 
 [[package]]
+name = "without-markdown"
+version = "0.0.0"
+source = { editable = "packages/without_markdown" }
+dependencies = [
+    { name = "markdown-it-py" },
+    { name = "mdit-py-plugins" },
+    { name = "without-html" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "markdown-it-py", specifier = ">=4.1" },
+    { name = "mdit-py-plugins", specifier = ">=0.6" },
+    { name = "without-html", editable = "packages/without_html" },
+]
+
+[[package]]
+name = "without-site"
+version = "0.0.0"
+source = { editable = "packages/without_site" }
+dependencies = [
+    { name = "brotli" },
+    { name = "without-asgi" },
+    { name = "without-html" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "watchfiles" },
+    { name = "without-async" },
+    { name = "without-http" },
+    { name = "without-streams" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "brotli", specifier = ">=1.2.1" },
+    { name = "watchfiles", marker = "extra == 'dev'", specifier = ">=0.21" },
+    { name = "without-asgi", editable = "packages/without_asgi" },
+    { name = "without-async", marker = "extra == 'dev'", editable = "packages/without_async" },
+    { name = "without-html", editable = "packages/without_html" },
+    { name = "without-http", marker = "extra == 'dev'", editable = "packages/without_http" },
+    { name = "without-streams", marker = "extra == 'dev'", editable = "packages/without_streams" },
+]
+provides-extras = ["dev"]
+
+[[package]]
 name = "without-streams"
 version = "0.0.0"
 source = { editable = "packages/without_streams" }
@@ -2771,6 +2826,8 @@ dependencies = [
     { name = "without-html" },
     { name = "without-http" },
     { name = "without-logging" },
+    { name = "without-markdown" },
+    { name = "without-site" },
     { name = "without-streams" },
     { name = "without-web" },
 ]
@@ -2819,6 +2876,8 @@ requires-dist = [
     { name = "without-html", editable = "packages/without_html" },
     { name = "without-http", editable = "packages/without_http" },
     { name = "without-logging", editable = "packages/without_logging" },
+    { name = "without-markdown", editable = "packages/without_markdown" },
+    { name = "without-site", editable = "packages/without_site" },
     { name = "without-streams", editable = "packages/without_streams" },
     { name = "without-web", editable = "packages/without_web" },
 ]

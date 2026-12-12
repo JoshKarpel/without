@@ -17,6 +17,9 @@ from without_html.nodes import VoidElementConstructor
 from without_html.nodes import element
 from without_html.nodes import element_type
 from without_html.nodes import void_element_type
+from without_html.reading import attribute
+from without_html.reading import elements_in
+from without_html.reading import text_of
 from without_html.render import render
 from without_html.render import render_chunks
 
@@ -154,6 +157,7 @@ __all__ = [
     #     "ElementConstructor", "RawTextElementConstructor", "VoidElementConstructor",
     #     "element", "element_type", "void_element_type",
     #     "escape", "render", "render_chunks",
+    #     "attribute", "elements_in", "text_of",
     # ]))
     # ]]]
     "DOCTYPE",
@@ -176,6 +180,7 @@ __all__ = [
     "area",
     "article",
     "aside",
+    "attribute",
     "audio",
     "b",
     "base",
@@ -203,6 +208,7 @@ __all__ = [
     "dt",
     "element",
     "element_type",
+    "elements_in",
     "em",
     "embed",
     "escape",
@@ -277,6 +283,7 @@ __all__ = [
     "tbody",
     "td",
     "template",
+    "text_of",
     "textarea",
     "tfoot",
     "th",

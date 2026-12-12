@@ -1,0 +1,18 @@
+body {
+  margin: 0 auto;
+  max-width: 40rem;
+  padding: 1rem;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+}
+
+nav a + a {
+  margin-left: 1rem;
+}
+
+.tags {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}

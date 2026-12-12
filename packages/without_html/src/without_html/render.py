@@ -8,6 +8,7 @@ from itertools import islice
 from markupsafe import Markup
 
 from without_html.markup import SupportsHtml
+from without_html.markup import escape_attribute
 from without_html.markup import escape_text
 from without_html.nodes import REFUSED_ITERABLES
 from without_html.nodes import Child
@@ -97,7 +98,7 @@ def render(node: Node) -> str:
             opening, closing = tag_markup(item.tag)
             out.append(opening)
             for name, value in item.attributes:
-                out.append(f" {name}" if value is None else f' {name}="{value}"')
+                out.append(f" {name}" if value is None else f' {name}="{escape_attribute(value)}"')
             out.append(">")
             children = item.children
             if not children:
@@ -116,7 +117,7 @@ def render(node: Node) -> str:
         elif type(item) is VoidElement:
             out.append(tag_markup(item.tag)[0])
             for name, value in item.attributes:
-                out.append(f" {name}" if value is None else f' {name}="{value}"')
+                out.append(f" {name}" if value is None else f' {name}="{escape_attribute(value)}"')
             out.append(">")
         elif item is None:
             continue
@@ -124,7 +125,7 @@ def render(node: Node) -> str:
             opening, closing = tag_markup(item.tag)
             out.append(opening)
             for name, value in item.attributes:
-                out.append(f" {name}" if value is None else f' {name}="{value}"')
+                out.append(f" {name}" if value is None else f' {name}="{escape_attribute(value)}"')
             out.append(">")
             children = item.children
             if not children:
@@ -140,7 +141,7 @@ def render(node: Node) -> str:
         elif isinstance(item, VoidElement):
             out.append(tag_markup(item.tag)[0])
             for name, value in item.attributes:
-                out.append(f" {name}" if value is None else f' {name}="{value}"')
+                out.append(f" {name}" if value is None else f' {name}="{escape_attribute(value)}"')
             out.append(">")
         elif isinstance(item, SupportsHtml):
             out.append(item.__html__())
@@ -165,7 +166,7 @@ def fragments(node: Node) -> Iterator[str]:
             opening, closing = tag_markup(item.tag)
             yield opening
             for name, value in item.attributes:
-                yield f" {name}" if value is None else f' {name}="{value}"'
+                yield f" {name}" if value is None else f' {name}="{escape_attribute(value)}"'
             yield ">"
             children = item.children
             if not children:
@@ -184,7 +185,7 @@ def fragments(node: Node) -> Iterator[str]:
         elif type(item) is VoidElement:
             yield tag_markup(item.tag)[0]
             for name, value in item.attributes:
-                yield f" {name}" if value is None else f' {name}="{value}"'
+                yield f" {name}" if value is None else f' {name}="{escape_attribute(value)}"'
             yield ">"
         elif item is None:
             continue
@@ -192,7 +193,7 @@ def fragments(node: Node) -> Iterator[str]:
             opening, closing = tag_markup(item.tag)
             yield opening
             for name, value in item.attributes:
-                yield f" {name}" if value is None else f' {name}="{value}"'
+                yield f" {name}" if value is None else f' {name}="{escape_attribute(value)}"'
             yield ">"
             children = item.children
             if not children:
@@ -208,7 +209,7 @@ def fragments(node: Node) -> Iterator[str]:
         elif isinstance(item, VoidElement):
             yield tag_markup(item.tag)[0]
             for name, value in item.attributes:
-                yield f" {name}" if value is None else f' {name}="{value}"'
+                yield f" {name}" if value is None else f' {name}="{escape_attribute(value)}"'
             yield ">"
         elif isinstance(item, SupportsHtml):
             yield item.__html__()

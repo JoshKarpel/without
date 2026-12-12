@@ -4,7 +4,6 @@ import ssl
 from collections.abc import Iterable
 from collections.abc import Mapping
 from pathlib import Path
-from types import MappingProxyType
 
 # The ALPN protocol identifiers `without-http` can serve, in server-preference
 # order: HTTP/2 is preferred when a client offers it, falling back to HTTP/1.1.
@@ -14,7 +13,7 @@ ALPN_PROTOCOLS = ("h2", "http/1.1")
 # The `tls` extension reports the version as the wire value (`0x0304` for TLS 1.3),
 # while `SSLObject.version()` reports the name; `ssl.TLSVersion` already carries the
 # pairing, so this maps names to it rather than restating the numbers.
-_TLS_VERSIONS: Mapping[str, int] = MappingProxyType(
+_TLS_VERSIONS: Mapping[str, int] = frozendict(
     {
         "SSLv3": ssl.TLSVersion.SSLv3,
         "TLSv1": ssl.TLSVersion.TLSv1,
@@ -27,7 +26,7 @@ _TLS_VERSIONS: Mapping[str, int] = MappingProxyType(
 # The short names RFC 4514 §3 defines for the attribute types `getpeercert` reports
 # by long name. An attribute outside this table keeps the name `ssl` gave it, which
 # the RFC permits for types it does not list.
-_RFC4514_NAMES: Mapping[str, str] = MappingProxyType(
+_RFC4514_NAMES: Mapping[str, str] = frozendict(
     {
         "commonName": "CN",
         "localityName": "L",
@@ -115,7 +114,7 @@ def tls_extension(ssl_object: ssl.SSLObject) -> Mapping[str, object]:
     scope is ever built for it.
     """
     peer_cert = ssl_object.getpeercert()
-    return MappingProxyType(
+    return frozendict(
         {
             "server_cert": None,
             "client_cert_chain": tuple(ssl.DER_cert_to_PEM_cert(der) for der in ssl_object.get_verified_chain() or ()),
@@ -140,4 +139,4 @@ def extensions_with_tls(
     """
     if tls is None:
         return extensions
-    return MappingProxyType({**extensions, "tls": tls})
+    return frozendict({**extensions, "tls": tls})

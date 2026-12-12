@@ -17,6 +17,8 @@ dependencies = [
     "without-http",
     "without-web",
     "without-html",
+    "without-markdown",
+    "without-site",
     "without-dag",
     "without-durability",
     "without-durability-redis",
@@ -45,6 +47,8 @@ without-asgi = { workspace = true }
 without-http = { workspace = true }
 without-web = { workspace = true }
 without-html = { workspace = true }
+without-markdown = { workspace = true }
+without-site = { workspace = true }
 without-dag = { workspace = true }
 without-durability = { workspace = true }
 without-durability-redis = { workspace = true }
@@ -174,7 +178,8 @@ omit = [
     # read `results/` and render/print, and each in-process benchmark's `bench.py`,
     # which times its contenders and prints the tables (plus the client benchmark's
     # server entry point). Their cores (hotspots' frame classifier, each benchmark's
-    # contenders and agreement check, the shared timing helpers) are still
+    # contenders and agreement check, the shared timing helpers, the site benchmark's
+    # corpus) are still
     # unit-tested directly; only the CLI shell is uncovered.
     "*/benchmarks/todos/servers.py",
     "*/benchmarks/harness.py",
@@ -221,8 +226,10 @@ show_error_codes = true
 
 files = ["."]
 # `mutants/` is mutmut's per-package copy of the source under mutation; type-checking it
-# duplicates every module and just re-checks throwaway mutated code.
-exclude = ["site/", "mutants/"]
+# duplicates every module and just re-checks throwaway mutated code. `^site/` is the docs
+# build's output, anchored because each pattern is a regex searched anywhere in the path,
+# and a bare `site/` would also exclude `packages/without_site/`.
+exclude = ["^site/", "mutants/"]
 
 # Every package keeps its tests in a directory called `tests`, so in one pass over the
 # workspace the name has to come from somewhere above it or fifteen of them collide.
@@ -255,6 +262,8 @@ mypy_path = [
     "packages/without_html/src",
     "packages/without_http/src",
     "packages/without_logging/src",
+    "packages/without_markdown/src",
+    "packages/without_site/src",
     "packages/without_streams/src",
     "packages/without_web/src",
     # [[[end]]]

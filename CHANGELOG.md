@@ -4,6 +4,41 @@
 
 ### Added
 
+- **`without-markdown`**, a new package: markdown into `without-html` trees. `converter`
+  parses with markdown-it-py (GitHub Flavored Markdown with front matter by default, from
+  `gfm()`) and renders each node with a function looked up by node type, so restyling a
+  node or turning a fence into a diagram is a dictionary merge over `RENDERERS`. Raw HTML
+  in the markdown renders as escaped text unless the converter is built with `RAW_HTML`,
+  front matter comes back as raw text for the caller to parse, and a document nesting
+  deeper than `MAX_DEPTH` raises `ValueError` rather than overflowing the recursion limit.
+- **`without-site`**, a new package: a static site as a mapping from URL paths to bytes,
+  which the author's own script builds. `write` replaces a directory with the site's
+  files, laid out by a `Layout` (`DIRECTORY_INDEX` or `HTML_SUFFIX`) that `check_links`
+  resolves links by too; `disjoint` merges mappings and
+  raises on a repeated path; `hashed` fingerprints an asset's path with its bytes;
+  and `Hashed.integrity` gives its subresource integrity value; `read_tree` reads a
+  directory of static files into the same mapping; `check_links` and
+  `check_media_types` raise naming every internal link that does not resolve and every
+  file a host could not give a media type, and `check_reachable` every path no chain of
+  links reaches from the site's entry points; `with_precompressed` adds the brotli,
+  zstd, and gzip copies a host serves to a client that accepts them, named and chosen by
+  `without-asgi`'s `inventory` rules; `sitemap` lists the site's pages at their absolute
+  URLs and `sitemap_urls` reads them back; `atom_feed` builds an Atom feed from
+  `AtomEntry` values, refusing one a reader would reject; `HeaderRule`, `headers_file`,
+  and `immutable_rules` write Cloudflare's `_headers` file, refusing a rule that matches
+  nothing and a header two rules set on one URL; `Redirect` and `redirects_file` write
+  its `_redirects` file, `check_links` follows redirects, and `check_preserved` raises
+  naming every previously served URL the site neither serves nor redirects; and `diff`
+  compares two builds. The `without-site[dev]` extra adds `develop`, a development
+  server that rebuilds the site in the same process when a watched file changes and
+  reloads the browser over SSE (only its stylesheets, when nothing else changed, and every
+  page when the process was restarted), and `preview`, which serves a written
+  directory as a `without-asgi` deployment would.
+- **`without-asgi`**: `sidecar_suffix(coding)` names the suffix of the precompressed
+  copy `inventory` looks for beside an asset (`.br`, `.zst`, `.gz`, or `.<coding>`).
+- **`without-html`** reads trees as well as building them: `elements_in` walks every
+  element in document order, `attribute` returns an attribute's value as it was given,
+  and `text_of` returns a tree's text the way the DOM's `textContent` does.
 - **`without-dag`**: `drive`, `evaluate`, and `Graph.build` take `pause_every`, a
   `timedelta` after which a run gives the event loop a turn before handling its next
   completion or starting its next node. `timedelta(0)` gives at least one per node;
@@ -11,8 +46,20 @@
 
 ### Changed
 
+- **`without-html`**: attribute values are stored as given and escaped when rendered,
+  as text children already were, so `Element.attributes` holds `"a&b"` where it held
+  `"a&amp;b"`, and an element built from its fields renders its values escaped. Rendered
+  output is unchanged. Escaping moves from construction to rendering: on a 1,000-row
+  table, construction is about a fifth faster and rendering a fifth to a third slower, so
+  a cached subtree rendered many times pays its escaping on each render.
 - Every package requires Python 3.15, up from 3.14, and CI tests it on Linux, macOS,
   and Windows.
+- Every read-only mapping a package exports or returns is a `frozendict`, 3.15's
+  immutable and hashable mapping, where it was a `MappingProxyType`: among them
+  `without-asgi`'s `DEFAULT_COMPRESSORS` and `PADDED_COMPRESSORS`, `without-http`'s
+  `DEFAULT_DECOMPRESSORS`, and the fields of a `without-logging` record. Reading one is
+  unchanged, and a value holding only hashable items can now be hashed, so it can key a
+  cache.
 - **`without-streams`**: `tee` requires `buffer`, which defaulted to `1`. A buffer
   shallower than the bursts a source delivers between yields to the event loop caps
   the `tee`'s throughput by how often the program yields, so a program logging a
@@ -20,6 +67,9 @@
   on every frame and `capture` dropped most of its records. The docstring says how to
   size it: cover the largest burst, or match the bounded queue upstream. Pass
   `buffer=1` to keep the old behavior.
+- **`without-async`**: `sleep_forever` is annotated `-> NoReturn`, which it always was in
+  practice, so a type checker accepts it as the last statement of a function that
+  never returns.
 - **`without-dag`**: scheduling a node costs about a fifth to a half of what it did,
   measured on chain, wide, and lattice graphs of no-op nodes by `just bench-dag`. Each
   node now starts eagerly, so one that finishes without suspending is handled inline

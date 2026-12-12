@@ -1,5 +1,9 @@
 # /// script
 # requires-python = ">=3.15"
+# dependencies = ["packaging==26.3"]
+#
+# [tool.uv]
+# exclude-newer = "7 days"
 # ///
 """
 Stamp the shared release version and pin intra-workspace dependencies.
@@ -18,17 +22,29 @@ workflow's ephemeral checkout.
 
 from __future__ import annotations
 
-import re
+import json
 import sys
 import tomllib
 from pathlib import Path
 
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+
 PACKAGES_DIR = Path(__file__).resolve().parent.parent / "packages"
 
 
-def requirement_name(requirement: str) -> str:
-    """The distribution name from a PEP 508 requirement (`without-streams>=1` -> `without-streams`)."""
-    return re.split(r"[<>=!~;\[ ]", requirement, maxsplit=1)[0].strip()
+def pinned(requirement: Requirement, version: str) -> str:
+    """
+    `requirement` pinned to `== version`, as a TOML string, keeping its extras and its
+    environment marker: `without-site[dev]` pins to `without-site[dev]==1.2.0`, which
+    still installs the extra's dependencies.
+
+    `packaging` writes a marker's strings in double quotes, so the result is escaped as
+    a JSON string, whose escapes are all valid in a TOML basic string.
+    """
+    exact = Requirement(str(requirement))
+    exact.specifier = SpecifierSet(f"=={version}")
+    return json.dumps(str(exact))
 
 
 def replace_once(text: str, old: str, new: str, *, path: Path, what: str) -> str:
@@ -49,8 +65,9 @@ def stamp_and_pin(pyproject_text: str, version: str, siblings: frozenset[str], p
     """
     Set the member's own version to `version` and pin each sibling dependency to it.
 
-    Only dependencies naming a `sibling` are rewritten; third-party requirements
-    are left untouched. Editing the raw text (rather than re-serializing the
+    Only dependencies naming a `sibling` are rewritten, in `dependencies` and in
+    every extra under `optional-dependencies`; third-party requirements are left
+    untouched. Editing the raw text (rather than re-serializing the
     parsed document) keeps formatting and comments stable.
 
     Raises `ValueError` naming `path` if any expected substitution finds no
@@ -59,24 +76,28 @@ def stamp_and_pin(pyproject_text: str, version: str, siblings: frozenset[str], p
     """
     document = tomllib.loads(pyproject_text)
     project = document["project"]
-    pinned = replace_once(
+    stamped = replace_once(
         pyproject_text,
         f'version = "{project["version"]}"',
         f'version = "{version}"',
         path=path,
         what=f"stamp version {version}",
     )
-    for requirement in project.get("dependencies", []):
-        name = requirement_name(requirement)
-        if name in siblings:
-            pinned = replace_once(
-                pinned,
+    # An extra's siblings ship unpinned as surely as a required one's would. A
+    # requirement in both lists is one string in the text, so each is pinned once.
+    extras = project.get("optional-dependencies", {}).values()
+    requirements = dict.fromkeys([*project.get("dependencies", []), *(each for extra in extras for each in extra)])
+    for requirement in requirements:
+        parsed = Requirement(requirement)
+        if parsed.name in siblings:
+            stamped = replace_once(
+                stamped,
                 f'"{requirement}"',
-                f'"{name}=={version}"',
+                pinned(parsed, version),
                 path=path,
-                what=f"pin sibling {name}",
+                what=f"pin sibling {parsed.name}",
             )
-    return pinned
+    return stamped
 
 
 def publishable_pyprojects(packages_dir: Path) -> list[Path]:

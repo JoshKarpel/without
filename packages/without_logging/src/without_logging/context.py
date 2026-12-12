@@ -4,11 +4,10 @@ from collections.abc import Iterator
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from types import MappingProxyType
 
 from without_logging.record import Record
 
-_bound: ContextVar[Mapping[str, object]] = ContextVar("without_logging_bound_context", default=MappingProxyType({}))
+_bound: ContextVar[Mapping[str, object]] = ContextVar("without_logging_bound_context", default=frozendict({}))
 
 
 @contextmanager
@@ -31,7 +30,7 @@ def bind(**fields: object) -> Iterator[None]:
     the logging call's task). A downstream processor cannot read them, having left
     the caller's context for the sink task.
     """
-    merged = MappingProxyType({**_bound.get(), **fields})
+    merged = frozendict({**_bound.get(), **fields})
     token = _bound.set(merged)
     try:
         yield

@@ -40,6 +40,10 @@ alias w := watch
 # else: the tests that need a service skip themselves when the address is unset, which
 # is also how the macOS and Windows CI legs run (GitHub's runners ship no container
 # runtime that can run a Linux image).
+[doc("Serve the example blog, rebuilding it as its content changes and restarting it when any package's code changes")]
+blog *args:
+    uv run watchfiles --filter python 'python -m integration.blog {{ args }}' packages/
+
 [doc('Run type checking and tests')]
 test *args:
     #!/usr/bin/env bash
@@ -230,6 +234,10 @@ bench-dag *args:
 [doc('Benchmark structured logging against stdlib, structlog, and loguru')]
 bench-logs *args:
     uv run python -m benchmarks.logs.bench {{ args }}
+
+[doc('Benchmark building the example blog from a generated corpus, phase by phase, cold and warm')]
+bench-site *args:
+    uv run python -m benchmarks.site.bench {{ args }}
 
 [doc('Plot latency + throughput vs rate from the vegeta results in results/')]
 plot *args:

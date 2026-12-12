@@ -41,7 +41,11 @@ against an incompatible release. Before building,
 [`scripts/prepare_release.py`](https://github.com/JoshKarpel/without/blob/main/scripts/prepare_release.py) rewrites each
 publishable member's own version and pins its sibling dependencies to
 `== <version>`, so every wheel requires exactly the siblings it was built
-against. These edits are made only in the workflow's ephemeral checkout; they are
+against. That includes the siblings an extra adds (`without-site[dev]` adds
+`without-http`), which ship unpinned as surely as required ones would. A pin keeps the
+rest of the requirement, so a sibling required with an extra or an environment marker
+(`without-site[dev]; python_version < "3.16"`) still installs that extra under that
+marker. These edits are made only in the workflow's ephemeral checkout; they are
 never committed, so the dev workspace keeps resolving siblings through the
 workspace sources.
 

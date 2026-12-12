@@ -7,7 +7,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import timedelta
-from types import MappingProxyType
 from typing import Generic
 from typing import TypeVar
 from typing import cast
@@ -43,7 +42,7 @@ class Handle(Generic[_T_co]):  # noqa: UP046 - PEP 695 infers a phantom paramete
     key: NodeKey
 
 
-_NO_CHECKPOINT: Mapping[NodeKey, object] = MappingProxyType({})
+_NO_CHECKPOINT: Mapping[NodeKey, object] = frozendict({})
 
 
 @dataclass(frozen=True, slots=True)

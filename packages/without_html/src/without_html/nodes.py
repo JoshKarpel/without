@@ -13,7 +13,6 @@ from typing import Protocol
 from markupsafe import Markup
 
 from without_html.markup import SupportsHtml
-from without_html.markup import escape_attribute
 
 # What an attribute may be set to before rendering. `True` renders the attribute bare
 # (`disabled`), `False` and `None` drop it entirely, and `int` is accepted because the
@@ -46,7 +45,8 @@ type Attributes = Mapping[str, AttributeValue]
 # would be two channels into one attribute, which is what `attrs` rejects `class` for.
 type ClassNames = str | Sequence[str | None] | Iterator[str | None] | None
 
-# One rendered attribute: an escaped value, or `None` for a bare attribute.
+# One attribute as given: its value as a string, or `None` for a bare attribute. The value
+# is escaped when rendered, not when stored.
 type Attribute = tuple[str, str | None]
 
 # Either kind of element, for code that walks a tree without caring which.
@@ -163,19 +163,17 @@ def admit_name(name: str) -> None:
 
 def attributes_of(cls: ClassNames, attrs: Attributes | None) -> tuple[Attribute, ...]:
     """
-    Normalize `cls` and `attrs` into rendered attributes, escaped and in order.
+    Normalize `cls` and `attrs` into an element's attributes: names checked, values as
+    strings, and in order.
 
-    Escaping happens here rather than at render so that an element is a value that has
-    already been proven safe to emit, and so one built once and rendered many times
-    pays for it once. That is also why there is no way to hand this function attributes
-    that are already rendered: the conversion it does is the escaping, so requiring the
-    parsed form from a caller would be requiring the caller to escape.
+    Values are stored as given and escaped when rendered, the way text children are, so
+    an element holds what its author wrote and escaping is decided in one place, at the
+    output. Reading an attribute back is then a lookup rather than an unescape, and an
+    attribute tuple written by hand renders as safely as one built here.
 
-    Which is also why an element is never built from an attribute tuple written by
-    hand. `Element.with_attributes` is the way to change one, and it comes back through
-    here; assembling `(("nonce", nonce),)` at the call site type-checks and renders, and
-    puts an unescaped value straight into the attribute list, where a quote in it opens
-    an attribute of the supplier's choosing.
+    The name check is not optional the same way, which is why an element is still built
+    through here rather than from a hand-written tuple: a name goes into the markup
+    verbatim, so one assembled from outside input is checked once, here, by `admit_name`.
 
     Empty and `None` class entries are dropped rather than joined, which is what lets a
     conditional class be written inline. `filter` does it in one C-level pass, where a
@@ -186,11 +184,11 @@ def attributes_of(cls: ClassNames, attrs: Attributes | None) -> tuple[Attribute,
     """
     if cls is None and not attrs:
         return ()
-    rendered: list[Attribute] = []
+    normalized: list[Attribute] = []
     if cls is not None:
         names = cls if isinstance(cls, str) else " ".join(filter(None, cls))
         if names:
-            rendered.append(("class", escape_attribute(names)))
+            normalized.append(("class", names))
     if attrs:
         for name, value in attrs.items():
             if value is None or value is False:
@@ -198,10 +196,10 @@ def attributes_of(cls: ClassNames, attrs: Attributes | None) -> tuple[Attribute,
             if name not in CHECKED_ATTRIBUTE_NAMES:
                 admit_name(name)
             if value is True:
-                rendered.append((name, None))
+                normalized.append((name, None))
             else:
-                rendered.append((name, escape_attribute(value if type(value) is str else str(value))))
-    return tuple(rendered)
+                normalized.append((name, value if type(value) is str else str(value)))
+    return tuple(normalized)
 
 
 def merged_attributes(
@@ -376,14 +374,14 @@ class VoidElement:
 @dataclass(frozen=True, slots=True)
 class Element:
     """
-    An element with content: a tag, its rendered attributes, and its children.
+    An element with content: a tag, its attributes, and its children.
 
     Build these through a named constructor in `without_html.elements`, or `element`
     for a tag HTML does not define, and change one with `with_attributes` and
-    `with_children`. The fields here are the already-parsed form, with attributes
-    escaped and children flattened to a tuple, so writing them directly is writing the
-    output of a parse that never ran: an attribute value assembled at the call site
-    reaches the markup unescaped.
+    `with_children`. The fields here are the already-parsed form, with attribute names
+    checked and children flattened to a tuple, so writing them directly skips the parse:
+    a name assembled at the call site reaches the markup unchecked, and a raw-text
+    element's content is never proven to be `Markup`.
     """
 
     tag: str
@@ -396,7 +394,7 @@ class Element:
 
         The transform half of the constructors, taking its arguments in the same shape
         they do, so that changing an element during a walk is spelled the way building
-        one is and goes through the same escaping:
+        one is and goes through the same name check:
 
         ```python
         el.with_attributes(attrs={"nonce": nonce}) if el.tag == "script" else el

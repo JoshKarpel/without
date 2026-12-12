@@ -13,7 +13,6 @@ from os import strerror
 from pathlib import Path
 from stat import S_ISDIR
 from stat import S_ISREG
-from types import MappingProxyType
 from typing import assert_never
 
 from without_asgi.outbound import Outbound
@@ -39,7 +38,7 @@ _OCTET_STREAM = "application/octet-stream"
 # The media type each coding `mimetypes.encodings_map` can report is itself carried as,
 # for a file handed over encoded (see `_handed_over`). Brotli is the one entry with no
 # registered type of its own, so `.br` falls through to `application/octet-stream`.
-_OPAQUE_TYPES: Mapping[bytes, str] = MappingProxyType(
+_OPAQUE_TYPES: Mapping[bytes, str] = frozendict(
     {
         b"gzip": "application/gzip",
         b"bzip2": "application/x-bzip2",

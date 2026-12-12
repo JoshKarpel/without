@@ -17,6 +17,7 @@ from without_asgi.assets import Representation
 from without_asgi.assets import content_hash
 from without_asgi.assets import inventory
 from without_asgi.assets import serve_asset
+from without_asgi.assets import sidecar_suffix
 from without_asgi.assets import size_and_mtime
 from without_asgi.files import DEFAULT_CHUNK_SIZE
 from without_asgi.files import describing
@@ -267,6 +268,7 @@ __all__ = [
     "selection_for",
     "serve_asset",
     "serve_file",
+    "sidecar_suffix",
     "size_and_mtime",
     "start_for",
     "websocket_inbound",

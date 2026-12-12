@@ -122,6 +122,16 @@ stdlib encoder reads `allow_nan` for truthiness and `None` rejects `nan` exactly
 (verified empirically); and `_with_release`'s `fully_read = False -> None` in `without-http`, whose
 value reaches only `if not fully_read` and a boolean conjunction.
 
+`without-site` has two. `unredirected` asks where a redirect leads with an arriving fragment
+of `""`, which survives as `None`: the fragment is only returned as `target_fragment or
+fragment` and then read as `if not fragment`. And a first build that fails holds `files={}`,
+which survives as `None`, since `content_id` reads the previous build's files only as `not
+previous.files` before anything iterates them.
+
+`without-markdown`'s `plain_text` walks an image's descendants with
+`node.walk(include_self=False)`. `None` is as falsy, and `True` adds the image node itself, which
+`text_of` maps to `""` like every node with no text of its own.
+
 `without-durability-sqlite`'s `connect` contributes one more: `check_same_thread=False` survives
 as `None`, since the flag reaches the driver as a truthiness. Verified against its own control,
 which is what makes the probe worth anything here: `True` refuses a call made from a thread other
@@ -176,7 +186,7 @@ Two more optimizations fall in the same class:
 - **`attributes_of` skipping a redundant `str()`.** Under the `type(None)` mutant,
   `value if type(value) is str else str(value)` becomes `str(value)` for everything.
   CPython's `str(x)` returns `x` itself for an exact `str` (verified empirically), and every
-  other value reaching that line already took the `str(value)` arm, so the escaped result is
+  other value reaching that line already took the `str(value)` arm, so the stored value is
   identical.
 
 ### Codec-name case swaps
@@ -187,7 +197,9 @@ ways: the `"XXasciiXX"` wrap is an invalid codec (`LookupError`) and the `.decod
 site is a `TypeError`, both killed by any test that exercises the path. Only the *case swap*
 (`"ascii"` → `"ASCII"`) survives, because codec lookup is case-insensitive so the emitted bytes are
 identical. That leaves one survivor per constant, in `h11_wire`, `h2_wire`, `ws_wire`, `server`, and
-`client` (`without-http`) and `files`, `selection`, and `assets` (`without-asgi`). Hoisting the name
+`client` (`without-http`) and `files`, `selection`, and `assets` (`without-asgi`), and two in
+`without-site`'s `compress`, which encodes a coding's name and a media type to ASCII once each
+rather than on any wire. Hoisting the name
 is what keeps this to one documented survivor per module instead of a `# pragma: no mutate` on every
 call site (which would also blind the killable `LookupError`/`TypeError` mutants).
 
@@ -255,6 +267,10 @@ change: `add` and `replace` lower-case on introduce, but a literal placed direct
 `ResponseStart`'s header tuple is emitted verbatim, so every such constant is killed by a
 test that reads the response.
 
+`without-site`'s `fragment_names` has the same shape for HTML: it reads `id` and `name` through
+`without_html.attribute`, which matches attribute names case-insensitively as HTML does, so
+`"ID"` and `"NAME"` read the same attributes.
+
 ### Parses whose alternative cannot reach a different answer
 
 `selection._span_for` splits the `Range` unit with `partition(b"=")`, and the
@@ -296,6 +312,10 @@ so a list that contains a star is "not modified" whatever else the scan collecte
 so returns either `-1` or an index of at least one: a `closing` of exactly zero is not
 reachable.
 
+`without-site`'s `HeaderRule.matches` splits its pattern at the splat with `partition("*")`,
+and `rpartition` survives: `__post_init__` refuses a pattern with more than one `*`, so the
+two split the same string at the same place.
+
 ### Diagnostic prose
 
 `assets._report`'s warning and the messages inside `AssetChanged`, `IsADirectoryError`, and
@@ -325,6 +345,13 @@ The `waiting` phrase each `Suspended` subclass hands its base is the same class 
 message. What a subclass must do is carry the kind of wait as a *type*, which every driver
 matches on and the tests assert, and for `ScheduledWakeup` to carry the deadline as `due`,
 which the worker schedules from.
+
+`without-site`'s development server logs to the terminal its author is watching, and is pinned
+the same way: each build's line names how many files it built, which kills `logger.info(None)`,
+and a failed build's line carries the exception, which is what the author reads. What survives
+is the wording of the failure line, and the elapsed time on the
+build line (`perf_counter() - start` → `+ start`), which no test can observe without a clock it
+controls.
 
 ### Policy boundaries no fixture can sit exactly on
 
@@ -413,6 +440,65 @@ writer = asyncio.StreamWriter(transport, protocol, reader, loop)  # mutant: read
 coroutine is the same object that was passed, so all four loop mutants are equivalent. The
 `reader -> None` mutant is equivalent for a different reason: `StreamWriter` reads `_reader` only to
 re-raise a reader exception from `drain()`, and nothing on a pipe ever sets one.
+
+`without-markdown`'s `split_attributes` stringifies an attribute value that `without-html` does not
+take (markdown-it allows a `float`), and `without-html` stringifies anything that is not a string
+or a boolean when it builds an element, so the `or True` mutant that passes the `float` through
+writes the same bytes:
+
+```python
+name: value if isinstance(value, str | int) else str(value)  # mutant: `or True`, value kept as-is
+```
+
+The other two mutants on the line are killed by a `1.5` and a `True` set by a test plugin.
+
+`without-site`'s compressors pass the level each was chosen at, and for two of them that is the
+library's own default: `brotli.compress` defaults to quality 11, and on Python 3.14
+`gzip.compress` defaults to `compresslevel=9` and `mtime=0`. Dropping either argument writes the
+same bytes. They stay explicit because the levels are the decision the docstrings explain. zstd's
+level is not in this class: its default is 3, which
+`test_a_zstd_copy_is_compressed_harder_than_zstds_default` catches, and level 20 asks for a window
+over the 8 MB beyond which RFC 9659 lets a browser refuse a frame, which
+`test_a_zstd_copy_decodes_within_the_window_a_browser_allows` catches by decoding with that cap.
+
+### Names nothing reads back
+
+`without-site`'s `write` names its scratch space and its renames, and nothing reads the names:
+
+```python
+with TemporaryDirectory(prefix="without-site-") as scratch:  # mutants: None, XX..XX, upper-case
+    built = Path(scratch, "site")  # mutants: "XXsiteXX", "SITE"
+...
+return target.parent / f".{target.name}.{token_hex(8)}"  # mutants: token_hex(None), token_hex(9)
+```
+
+The prefix only helps a person find a directory a crash left in `TMPDIR`, the name inside it is
+moved away before anyone sees it, and `beside` needs a name no other file has, which any length
+of random hex gives. The tests pin what is observable instead: the site lands at the target,
+nothing is left beside it, and the build happens away from the target's parent.
+
+Its development server names each build `<session>-<n>`, where the session is `token_hex(4)`
+drawn once per process, so a page open across a restart sees a new id and reloads. `token_hex(5)`
+and `token_hex(None)` (32 bytes) are as unique, so they survive; `session = None` repeats the
+last process's ids and is killed by `test_a_restarted_process_names_its_builds_apart_from_the_last_ones`.
+A first build that fails holds `NO_ASSETS` in place of an inventory, and `assets=None` survives
+there, because a build with an error and no pages answers every request with the error before
+anything reads its assets.
+
+### Defaults only a test that leaves loopback can see
+
+`without-site`'s `develop` and `preview` default to `host="127.0.0.1"` and `port=8000`, and
+pass `host` through to the server. Its tests run it on loopback, at an unused port they pick, so they cannot
+tell the default host from a dropped argument without listening on a public interface, nor test
+the default port without taking the one a developer is likeliest to be using. The `port=None`
+and dropped-`layout` mutants are killed by a test that passes both and fetches a page at the
+URL the layout serves it at, for each of the two.
+
+### Escapes that spell the same string
+
+mutmut's case swap upper-cases a string literal, and in one whose letters are all inside escapes
+the result is the same string: `"\u21a9\ufe0e"` and `"\u21A9\uFE0E"` are both U+21A9 U+FE0E, the
+backlink arrow on `without-markdown`'s footnotes.
 
 ### Killing test excluded by the trampoline
 

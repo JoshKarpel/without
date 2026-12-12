@@ -14,7 +14,6 @@ from datetime import datetime
 from pathlib import Path
 from stat import S_ISDIR
 from stat import S_ISREG
-from types import MappingProxyType
 from typing import NoReturn
 from typing import assert_never
 from urllib.parse import quote
@@ -71,6 +70,7 @@ __all__ = [
     "content_hash",
     "inventory",
     "serve_asset",
+    "sidecar_suffix",
     "size_and_mtime",
 ]
 
@@ -85,7 +85,7 @@ _ETAGC = frozenset(range(0x21, 0x7F)) - {0x22}
 # The filename conventions nginx's `gzip_static`/`brotli_static` and WhiteNoise already
 # use, so a build system that emits sidecars for either is understood as-is. A coding
 # outside this table falls back to a dot plus its own name.
-_SIDECAR_SUFFIXES: Mapping[bytes, str] = MappingProxyType({b"gzip": ".gz", b"zstd": ".zst", b"br": ".br"})
+_SIDECAR_SUFFIXES: Mapping[bytes, str] = frozendict({b"gzip": ".gz", b"zstd": ".zst", b"br": ".br"})
 _NAMED_IN_WARNING = 5
 _LOCATION = b"location"
 # Neither `301` nor a cached one: the inventory does not know what prefix it is mounted
@@ -133,7 +133,7 @@ STATIC_ASSET_HEADERS: RawHeaders = (
     (b"x-content-type-options", b"nosniff"),
 )
 
-_NO_ENCODINGS: Mapping[bytes, Representation] = MappingProxyType({})
+_NO_ENCODINGS: Mapping[bytes, Representation] = frozendict({})
 
 type EtagFor = Callable[[str, Path, os.stat_result], bytes]
 
@@ -363,7 +363,7 @@ def inventory(
     }
     _report([named for (_, compressed) in built.values() for named in compressed])
     assets = {key: asset for key, (asset, _) in built.items()}
-    return Inventory(assets=MappingProxyType(dict(_with_index_aliases(assets, index))))
+    return Inventory(assets=frozendict(_with_index_aliases(assets, index)))
 
 
 def _unreadable(error: OSError) -> NoReturn:
@@ -447,7 +447,7 @@ def _without_sidecars(
     `(".gz", ".br")` rather than anything configurable. A coding outside the table still
     suppresses its own sidecars, so a custom one loses nothing.
     """
-    suffixes = frozenset(_SIDECAR_SUFFIXES.values()) | {_sidecar_suffix(coding) for coding in policy.encodings}
+    suffixes = frozenset(_SIDECAR_SUFFIXES.values()) | {sidecar_suffix(coding) for coding in policy.encodings}
     return {
         key: entry
         for key, entry in found.items()
@@ -464,7 +464,15 @@ def _has_variants(found: Mapping[str, tuple[Path, os.stat_result]], key: str, po
     return policy.encodable(path)
 
 
-def _sidecar_suffix(coding: bytes) -> str:
+def sidecar_suffix(coding: bytes) -> str:
+    """
+    The suffix of the file holding an asset's bytes in `coding`, beside the asset:
+    `.br`, `.zst`, and `.gz` for the codings nginx and WhiteNoise name that way, and a
+    dot plus the coding's own name for any other.
+
+    Public so a build that writes sidecars (`without_site.with_precompressed`) names
+    them the way `inventory` looks for them, from this one table.
+    """
     return _SIDECAR_SUFFIXES.get(coding, f".{coding.decode(_ASCII)}")
 
 
@@ -489,7 +497,7 @@ def _asset(key: str, path: Path, stat: os.stat_result, policy: _Policy) -> tuple
         path=path,
         last_modified=modified,
         identity=identity,
-        encodings=MappingProxyType(encoded),
+        encodings=frozendict(encoded),
         codings=tuple(encoded),
     )
     return asset, compressed_here
@@ -535,7 +543,7 @@ def _encodings(
 
 
 def _sidecar(path: Path, coding: bytes, stat: os.stat_result) -> bytes | None:
-    candidate = path.with_name(path.name + _sidecar_suffix(coding))
+    candidate = path.with_name(path.name + sidecar_suffix(coding))
     try:
         sidecar = candidate.stat()
     except OSError:

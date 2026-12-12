@@ -24,7 +24,6 @@ from datetime import timedelta
 from email.utils import parsedate_to_datetime
 from functools import partial
 from importlib import metadata
-from types import MappingProxyType
 from typing import NamedTuple
 from typing import Protocol
 from typing import Self
@@ -1845,7 +1844,7 @@ def _brotli_decompressor() -> Decompressor:
 # bundled bindings. `decompress`'s default table, and the mirror of the server-side
 # `DEFAULT_COMPRESSORS`, a proxy for the same two reasons: nothing can mutate the table
 # every other caller starts from, and `|` extends it into a fresh `dict`.
-DEFAULT_DECOMPRESSORS: MappingProxyType[bytes, Callable[[], Decompressor]] = MappingProxyType(
+DEFAULT_DECOMPRESSORS: frozendict[bytes, Callable[[], Decompressor]] = frozendict(
     {
         b"br": _brotli_decompressor,
         b"gzip": _gzip_decompressor,

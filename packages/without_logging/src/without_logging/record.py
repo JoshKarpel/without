@@ -8,7 +8,6 @@ from datetime import UTC
 from datetime import datetime
 from enum import IntEnum
 from traceback import TracebackException
-from types import MappingProxyType
 
 
 class Level(IntEnum):
@@ -105,7 +104,7 @@ class Record:
 
     def with_fields(self, **fields: object) -> Record:
         """Return a copy of this record with `fields` merged onto its own."""
-        return replace(self, fields=MappingProxyType({**self.fields, **fields}))
+        return replace(self, fields=frozendict({**self.fields, **fields}))
 
 
 def extract_exception(log_record: logging.LogRecord) -> TracebackException | None:
@@ -150,5 +149,5 @@ def parse_record(log_record: logging.LogRecord) -> Record:
         logger=log_record.name,
         message=log_record.getMessage(),
         exception=extract_exception(log_record),
-        fields=MappingProxyType(fields),
+        fields=frozendict(fields),
     )
