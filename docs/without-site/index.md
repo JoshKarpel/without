@@ -1,7 +1,17 @@
 # without-site
 
-A static site as a mapping from URL paths to bytes. Your own script builds that mapping,
-and this package writes it to a directory, reads static files into it, merges the
+The parts you would build a static site generator from, rather than another generator.
+mkdocs fuses reading markdown, rendering it into a theme, checking links, writing a
+sitemap, and serving with live reload into one program, which calls your code only at the
+points it chose. Here each of those is a function your own script calls, so writing your
+own mkdocs is assembling the parts you need and replacing the ones you don't: the
+[stack of thin layers](../philosophy.md#layers-you-can-descend-remix-and-replace) the
+`without` packages are built as, applied to static sites. Markdown is
+[`without-markdown`](../without-markdown/index.md)'s, and a theme is your own functions
+returning `without-html` trees.
+
+The parts share one value: a site is a mapping from URL paths to bytes. Your script
+builds it, and this package writes it to a directory, reads static files into it, merges the
 pieces it is built from, fingerprints and precompresses its assets, lists its pages in a
 sitemap and its entries in a feed, checks that its links resolve and reach every file,
 tells its host which headers and redirects to serve, and serves it while you edit it. See
@@ -169,8 +179,9 @@ site's keys are decoded paths and a sitemap holds URLs. One sitemap holds at mos
 search engine would reject.
 
 `sitemap_urls(document, base)` reads one back into the decoded paths it was built from,
-so a deployed site's sitemap is a record of the URLs it served (see
-[`check_preserved`](#telling-the-host-how-to-serve-it)).
+so the sitemap an earlier deployment wrote is a record of the URLs it served (see
+[`check_preserved`](#telling-the-host-how-to-serve-it)). It takes the document's bytes
+and makes no request: where they come from is your script's choice.
 
 ## A feed lists the entries
 
@@ -329,11 +340,13 @@ refused.
 
 `check_preserved(previous, files, redirects=moved)` raises naming every URL an earlier
 deployment served that the site neither serves nor redirects, so a reorganization cannot
-quietly break the links and bookmarks into it. `previous` comes from what the earlier
-deployment left behind, such as its sitemap read back with `sitemap_urls`:
+quietly break the links and bookmarks into it. `previous` is whatever record of the
+earlier deployment's URLs your script keeps: `layout.url_for` over the paths of an
+earlier build, a list committed beside the site, or the sitemap that deployment wrote,
+read back with `sitemap_urls`:
 
 ```python
-previous = sitemap_urls(deployed_sitemap, "https://example.com")
+previous = sitemap_urls(Path("last-deploy/sitemap.xml").read_bytes(), "https://example.com")
 check_preserved(previous, files, redirects=moved)
 ```
 

@@ -1,8 +1,16 @@
 # Static sites from `without-html` trees
 Artifact: https://claude.ai/code/artifact/ff55c795-ea1b-427f-bc85-40dfccfb9469
 
-A static site generator for the `without` family
-in which the author's own script is the generator.
+The parts a static site generator is built from, for the `without` family,
+rather than another generator.
+mkdocs fuses reading markdown, rendering it into a theme, checking links,
+writing a sitemap, and serving with live reload into one program,
+which calls the author's code only at the points it chose.
+Here each of those is a function the author's own script calls,
+so writing your own mkdocs is assembling the parts you need
+and replacing the ones you don't:
+the [stack of thin layers](../PHILOSOPHY.md#layers-you-can-descend-remix-and-replace)
+the `without` packages are built as, applied to static sites.
 A site is a mapping from URL paths to bytes that the author's code returns,
 and the library is a set of functions over such mappings:
 writing one to disk, serving it with live reload, checking its links,
@@ -1001,7 +1009,11 @@ and refuses a redirect from a URL the site still serves,
 which Cloudflare would answer with the redirect, hiding the file.
 `check_preserved(previous, files, redirects=...)` refuses a build
 that drops a URL an earlier deployment served without redirecting it,
-and `sitemap_urls` reads that earlier list back out of the deployed sitemap.
+and `sitemap_urls` reads that earlier list back out of the sitemap that deployment wrote.
+It takes the sitemap's bytes and makes no request,
+since how the script keeps or gets them
+(a copy saved at deploy time, the previous build, a request to the live site)
+is the script's choice, as is whether to use a sitemap at all.
 
 ### A dev server
 

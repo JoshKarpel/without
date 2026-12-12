@@ -59,12 +59,14 @@ def sitemap_urls(document: bytes, base: str) -> tuple[str, ...]:
     The URLs a sitemap lists, as the decoded paths under `base` that `sitemap` was given.
 
     ```python
-    previous = sitemap_urls(fetched_sitemap, "https://example.com")
+    previous = sitemap_urls(Path("last-deploy/sitemap.xml").read_bytes(), "https://example.com")
     check_preserved(previous, files, redirects=moved)
     ```
 
-    The inverse of `sitemap`, so a deployed site's sitemap is a record of the URLs it
-    served, which `check_preserved` compares the next build against. Raises
+    The inverse of `sitemap`, so the sitemap an earlier deployment wrote is a record of
+    the URLs it served, which `check_preserved` compares the next build against.
+    `document` is the sitemap's bytes, however the script keeps or gets them: this reads
+    no file and makes no request. Raises
     `ValueError` for a document that is not a sitemap, and for a URL that is not under
     `base`, which would say nothing about this site.
     """

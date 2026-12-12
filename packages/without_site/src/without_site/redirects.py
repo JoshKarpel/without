@@ -113,12 +113,13 @@ def check_preserved(
     covers.
 
     ```python
-    previous = sitemap_urls(fetched_sitemap, "https://example.com")
     check_preserved(previous, files, redirects=moved)
     ```
 
-    `previous` is the URLs an earlier deployment served, as decoded paths: the pages in
-    its sitemap (`sitemap_urls`), or `layout.url_for` over an earlier build's paths.
+    `previous` is the URLs an earlier deployment served, as decoded paths, from whatever
+    record of them the script keeps: `layout.url_for` over an earlier build's paths, a
+    list committed beside the site, or the sitemap it wrote, read back with
+    `sitemap_urls`.
     A URL someone may have linked to or bookmarked keeps working when the site still
     serves it, under `layout`, or a redirect's source names it. Each URL is compared
     exactly, so a site that moves from one layout to another redirects from every old

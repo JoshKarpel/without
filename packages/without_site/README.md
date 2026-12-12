@@ -1,6 +1,9 @@
 # without-site
 
-A static site as a mapping from URL paths to bytes. Your own script builds that mapping
+The parts you would build a static site generator from, rather than another generator:
+each is a function your own script calls, so writing your own mkdocs is assembling the
+ones you need. They share one value, a static site as a mapping from URL paths to bytes.
+Your own script builds that mapping
 (pages with [`without-html`](../without_html), markdown with
 [`without-markdown`](../without_markdown), and anything else with whatever library makes
 it), and this package writes it, reads static files into it, merges it, fingerprints and
