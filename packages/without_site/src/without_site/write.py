@@ -61,10 +61,10 @@ def write(files: Mapping[str, bytes], directory: Path, *, layout: Layout = DIREC
         # unreadable to a web server running as anyone else. `mkdir` follows the umask.
         built = Path(scratch, "site")
         built.mkdir()
+        for parent in {file.parent for file in placed}:
+            built.joinpath(parent).mkdir(parents=True, exist_ok=True)
         for file, path in placed.items():
-            destination = built.joinpath(file)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(files[path])
+            built.joinpath(file).write_bytes(files[path])
         target.parent.mkdir(parents=True, exist_ok=True)
         replace_directory(built, target)
 
