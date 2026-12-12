@@ -406,15 +406,29 @@ import asyncio
 
 from without_site.dev import develop
 
-asyncio.run(develop(site, watch=[Path("content"), Path("static"), Path(__file__)], port=8000))
+asyncio.run(develop(site, watch=[Path("content"), Path("static")], port=8000))
 ```
 
 `site` takes no arguments (`functools.partial` binds any), and is called in a worker
 thread, so serving and the reload stream carry on during a rebuild. The process stays
 alive between rebuilds, which is what lets the script's `lru_cache`s make a rebuild cost
-only what changed. A change to a watched `.py` file restarts the process instead, since
-no cache key holds a function's code; only watched files count, so put the script's own
-source in `watch`, and any code the build reads through `inspect`.
+only what changed.
+
+That only works for what the build reads, so `watch` holds the content and not the code.
+No cache key holds a function's code, so after an edit to `site` or anything it calls, a
+rebuild in the same process would serve the old code's output; the process has to start
+again. Restarting a process when its code changes is a job of its own, so `develop`
+leaves it to whatever runs the script. The `watchfiles` command, which the `dev` extra
+installs, restarts it on a change to any `.py` file under the paths it is given:
+
+```console
+$ watchfiles --filter python 'python build.py' .
+```
+
+Keep the two sets of paths apart. `develop` rebuilds on a change to anything under
+`watch`, so a `.py` file there would also start a rebuild with the old code just before
+the restart. A page open in the browser reloads once the new process is serving, since
+its reload script tells one process's builds from another's.
 
 Each build is written to a directory of its own and served the way a static host serves
 it: every file but the pages through `without-asgi`'s `inventory` and `serve_asset`, with

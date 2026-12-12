@@ -296,7 +296,7 @@ a cached function's arguments must carry everything it reads
 and they must be hashable, which is why `Post` is a frozen dataclass
 and why a table of paths passed to a cached function needs a hashable form.
 A change to a function's code is not in any key,
-so `develop` restarts the process when a watched `.py` file changes.
+so a code change needs a new process, which whatever runs the script starts.
 The bound is the author's to choose.
 An unbounded `functools.cache` keeps every version of every post
 a long `develop` session has seen,
@@ -383,10 +383,13 @@ every example that wants one knows its answer earlier.
   a thin wrapper over [watchfiles](https://github.com/samuelcolvin/watchfiles)' `awatch`:
   `without-configmap`'s `watch_config` watches one directory
   and reparses all of it on any change,
-  while `develop` watches several roots and has to know *which* paths changed,
-  since a `.py` edit restarts the process rather than rebuilding.
-  The watcher and the restart are arguments with those defaults,
-  so a test drives rebuilds and restarts without touching files or replacing its own process.
+  while `develop` watches several roots and rebuilds on any change under them.
+  The watcher is an argument with that default,
+  so a test drives rebuilds without touching files.
+  Restarting the process when its code changes is not `develop`'s:
+  it is a job of its own, which the `watchfiles` command already does,
+  and `develop` cannot know which code a build depends on,
+  nor whether a `.py` file under its roots is code or content (a docs site's examples).
   Live reload is an SSE stream (`event_stream`) announcing each build by an id,
   and a failed build as a second event the page shows over itself.
 
@@ -888,7 +891,8 @@ and a `py:` link to a name with no entry on its reference page
 fails the link check's `#fragment` test.
 A cached `build_guide` keys on the guide's source alone:
 the module it documents is read while it builds,
-which the cache allows because a change to Python code restarts the dev process.
+which the cache allows because a change to Python code restarts the dev process
+(see the dev server, below).
 
 ### Searching the built site: a search index
 
@@ -1022,8 +1026,12 @@ import asyncio
 
 from without_site.dev import develop
 
-watched = [Path("content"), Path("static"), Path("style.css"), Path(__file__)]
+watched = [Path("content"), Path("static"), Path("style.css")]
 asyncio.run(develop(site, watch=watched, port=8123))
+```
+
+```console
+$ watchfiles --filter python 'python build.py' . packages/
 ```
 
 `develop` calls `site()` when a watched file changes,
@@ -1032,12 +1040,16 @@ and pushes a reload over SSE.
 It calls the same function `write(site(), ...)` does,
 so the dev build and the production build cannot drift.
 The process stays alive between rebuilds, which is what lets the author's caches
-make a rebuild cost only what changed;
-a change to a watched `.py` file restarts it.
-Only watched files count,
-so the script's own source is in `watch`,
-and a docs build that reads `packages/` through `inspect` watches `packages/` too,
+make a rebuild cost only what changed.
+A change to code needs a new process instead, since no cache key holds a function's code,
+and `develop` leaves that to whatever runs the script:
+`watchfiles --filter python` restarts it on a change to any `.py` file under its paths,
+so a docs build that reads `packages/` through `inspect` gives it `packages/` too,
 or an edited docstring is served from a stale cache.
+`develop`'s own `watch` holds content only,
+since a `.py` file there would start a rebuild with the old code just before the restart.
+An open page reloads once the new process is serving,
+because its reload script tells one process's builds from another's.
 
 A rebuild that differs from the one before only in stylesheets
 reloads only the stylesheets, keeping the page's scroll position and state.

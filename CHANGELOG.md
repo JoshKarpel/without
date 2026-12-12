@@ -30,9 +30,9 @@
   its `_redirects` file, `check_links` follows redirects, and `check_preserved` raises
   naming every previously served URL the site neither serves nor redirects; and `diff`
   compares two builds. The `without-site[dev]` extra adds `develop`, a development
-  server that rebuilds the site in the same process when a watched file changes,
-  restarts it when a watched `.py` file changes, and reloads the browser over SSE (only
-  its stylesheets, when nothing else changed), and `preview`, which serves a written
+  server that rebuilds the site in the same process when a watched file changes and
+  reloads the browser over SSE (only its stylesheets, when nothing else changed, and every
+  page when the process was restarted), and `preview`, which serves a written
   directory as a `without-asgi` deployment would.
 - **`without-asgi`**: `sidecar_suffix(coding)` names the suffix of the precompressed
   copy `inventory` looks for beside an asset (`.br`, `.zst`, `.gz`, or `.<coding>`).

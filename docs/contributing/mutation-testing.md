@@ -349,7 +349,7 @@ which the worker schedules from.
 `without-site`'s development server logs to the terminal its author is watching, and is pinned
 the same way: each build's line names how many files it built, which kills `logger.info(None)`,
 and a failed build's line carries the exception, which is what the author reads. What survives
-is the wording of the failure line and of `restart_process`'s, and the elapsed time on the
+is the wording of the failure line, and the elapsed time on the
 build line (`perf_counter() - start` → `+ start`), which no test can observe without a clock it
 controls.
 
@@ -508,11 +508,6 @@ asserts exactly that teardown fails the mutmut baseline while passing the real s
 marked `@pytest.mark.no_mutation` and excluded. A mutant whose *only* killing test is excluded then
 survives — e.g. in `without-http`'s `_with_release`, `if not fully_read:` → `if fully_read:` is a
 real behavior change the excluded test would otherwise catch.
-
-A test run in a subprocess is excluded the same way, because the subprocess imports the unmutated
-source rather than mutmut's copy. `without-site`'s `restart_process` replaces the process with
-`os.execv`, so `test_a_restart_runs_the_same_command_again` runs it in one, and mutmut reports
-its mutants as having no tests.
 
 ## Writing tests that kill mutants
 

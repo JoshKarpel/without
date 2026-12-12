@@ -14,10 +14,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import secrets
 import shutil
-import sys
 import time
 import traceback
 from collections.abc import AsyncIterator
@@ -82,7 +80,7 @@ logger = logging.getLogger(__name__)
 RELOAD_PATH = "/_without-site/events"
 
 # How soon a browser reconnects to the event stream after losing it, which is how long a
-# page waits to reload after the process restarts.
+# page waits to reload after the server is restarted.
 RECONNECT_AFTER = Milliseconds(500)
 
 # The script added to every page the server sends. Each `built` event names the build
@@ -223,26 +221,10 @@ def content_id(build_id: str, files: Mapping[str, bytes], previous: Build | None
     return build_id
 
 
-def needs_restart(changed: frozenset[Path]) -> bool:
-    """
-    Whether a change can only take effect in a new process: an edited `.py` file.
-
-    A cache keyed on a function's arguments does not know the function's code changed,
-    so a rebuild in the same process would serve output from the old code.
-    """
-    return any(path.suffix == ".py" for path in changed)
-
-
 async def watched(roots: Sequence[Path]) -> AsyncIterator[frozenset[Path]]:
     """Each settled batch of changes under `roots`, as `watchfiles` reports them."""
     async for batch in awatch(*roots):  # pragma: no branch - with no stop event, the watch never ends
         yield frozenset(Path(path) for _, path in batch)
-
-
-def restart_process() -> NoReturn:  # pragma: no cover - replaces the test process; tests inject their own
-    """Replace this process with a fresh run of the same command, so edited code is imported anew."""
-    logger.info("a watched .py file changed, so the process is restarting")
-    os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
 
 
 async def build(site: Site, directory: Path, build_id: str, layout: Layout, previous: Build | None) -> Build:
@@ -283,15 +265,13 @@ async def builds(
     *,
     layout: Layout,
     changes: Changes,
-    restart: Callable[[], None],
 ) -> AsyncIterator[Build]:
     """
     The first build, then a rebuild after each batch of changes under `roots`.
 
     Each build is written to a directory of its own under `output`, so a request still
     reading the previous one is not cut short; once a build succeeds, only it and the
-    one before it are kept. A changed `.py` file calls `restart` instead, which does not
-    return unless a test injected it, in which case the stream ends.
+    one before it are kept.
     """
     session = secrets.token_hex(4)
     kept: list[Path] = []
@@ -300,10 +280,7 @@ async def builds(
     if latest.error is None:
         kept.append(output / "0")
     yield latest
-    async for changed in changes(roots):
-        if needs_restart(changed):
-            restart()
-            return
+    async for _ in changes(roots):
         number += 1
         directory = output / str(number)
         latest = await build(site, directory, f"{session}-{number}", layout, latest)
@@ -358,7 +335,6 @@ def development_app(
     watch: Sequence[Path],
     layout: Layout = DIRECTORY_INDEX,
     changes: Changes = watched,
-    restart: Callable[[], None] = restart_process,
 ) -> ASGIApp:
     """
     The ASGI app `develop` serves: its lifespan builds the site and keeps rebuilding it,
@@ -370,7 +346,7 @@ def development_app(
     @asynccontextmanager
     async def lifespan() -> AsyncIterator[Sample[Build]]:
         with TemporaryDirectory(prefix="without-site-develop-") as output:
-            stream = builds(site, watch, Path(output), layout=layout, changes=changes, restart=restart)
+            stream = builds(site, watch, Path(output), layout=layout, changes=changes)
             async with sample(stream) as current:
                 yield current
 
@@ -386,7 +362,6 @@ async def developing(
     port: int = 8000,
     layout: Layout = DIRECTORY_INDEX,
     changes: Changes = watched,
-    restart: Callable[[], None] = restart_process,
 ) -> AsyncIterator[Server]:
     """
     Serve `site` for the `with` block, rebuilding it whenever a file under `watch`
@@ -396,7 +371,7 @@ async def developing(
     script that does something else while serving, can drive it; see `develop` for
     what it does.
     """
-    app = development_app(site, watch=watch, layout=layout, changes=changes, restart=restart)
+    app = development_app(site, watch=watch, layout=layout, changes=changes)
     async with serving(app, host=host, port=port) as server:
         logger.info(f"serving the site at http://{server.host}:{server.port}/")
         yield server
@@ -415,16 +390,20 @@ async def develop(
     whenever a file under `watch` changes, until cancelled.
 
     ```python
-    asyncio.run(develop(site, watch=[Path("content"), Path("style.css"), Path(__file__)]))
+    asyncio.run(develop(site, watch=[Path("content"), Path("style.css")]))
     ```
 
     `site` is the function a deploy writes from, `write(site(), ...)`, and is called
     in a worker thread, so the server keeps answering during a rebuild. It is called
     again in the same process on each change, which is what lets an `lru_cache` on a
-    parse or build function make a rebuild cost only what changed. A changed `.py`
-    file restarts the process instead, since no cache knows its function's code
-    changed, so put the script's own source in `watch`, along with any code the build
-    reads through `inspect`.
+    parse or build function make a rebuild cost only what changed. So `watch` holds
+    what the build reads, not the code that reads it: no cache key holds a function's
+    code, so a rebuild after a code change would serve the old code's output. Restart
+    the process on a code change instead, from outside it:
+
+    ```console
+    $ watchfiles --filter python 'python build.py' .
+    ```
 
     A build is written to a temporary directory and served the way a static host
     serves it: every file but the pages through `without_asgi.inventory` and

@@ -98,7 +98,8 @@ function, `site(source, base)`, that returns the blog's files as a mapping from 
 to bytes, precompressed copies included. It is written in the three phases the
 `without-site` guide describes, each a function of its own (`parse_sources`,
 `build_site`, `encode_site`), so the site benchmark can time them apart, and
-`python -m integration.blog` serves it with `without-site`'s development server.
+`just blog` serves it with `without-site`'s development server, restarted by
+`watchfiles` when any package's code changes.
 `blog.parse` turns each markdown post into a typed `Post`: front matter is parsed by
 pydantic, and the post's own converter resolves `post:slug` links to URLs as it
 converts. `blog.build` turns posts into page trees and an Atom feed through `atom_feed`.

@@ -40,6 +40,10 @@ alias w := watch
 # else: the tests that need a service skip themselves when the address is unset, which
 # is also how the macOS and Windows CI legs run (GitHub's runners ship no container
 # runtime that can run a Linux image).
+[doc("Serve the example blog, rebuilding it as its content changes and restarting it when any package's code changes")]
+blog *args:
+    uv run watchfiles --filter python 'python -m integration.blog {{ args }}' packages/
+
 [doc('Run type checking and tests')]
 test *args:
     #!/usr/bin/env bash
