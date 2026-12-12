@@ -49,6 +49,13 @@ def test_a_base_with_a_trailing_slash_is_refused() -> None:
         sitemap(["/"], "https://example.com/")
 
 
+def test_a_base_with_a_trailing_slash_is_refused_when_reading_back() -> None:
+    document = ET.tostring(sitemap(["/"], BASE), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=f"^{re.escape(f"a sitemap's base has no trailing slash: '{BASE}/'")}$"):
+        sitemap_urls(document, f"{BASE}/")
+
+
 def test_a_page_path_that_could_not_be_written_is_refused() -> None:
     with pytest.raises(ValueError, match="no empty"):
         sitemap(["/a//"], "https://example.com")

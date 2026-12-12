@@ -96,6 +96,9 @@ events.addEventListener("built", (event) => {{
   const latest = JSON.parse(event.data);
   if (served !== null && latest.content !== served.content) return location.reload();
   if (served !== null && latest.build !== served.build) {{
+    // A new id is a new good build, since a failed one keeps the last good id, so the
+    // failure it fixed is no longer shown even when the page itself did not change.
+    document.getElementById("without-site-failed")?.remove();
     for (const link of document.querySelectorAll('link[rel="stylesheet"]')) {{
       const url = new URL(link.href);
       if (url.origin !== location.origin) continue;
@@ -298,12 +301,18 @@ async def reload_events(current: Sample[Build]) -> AsyncIterator[ServerSentEvent
     `failed` event carrying the error when the latest attempt failed.
     """
     yield Retry(RECONNECT_AFTER)
-    latest = current.current()
+    sent: Build | None = None
     while True:
+        # `updated` only sees publishes after it starts waiting, and this generator is
+        # suspended at each `yield` while the event goes out, so a build published then
+        # is caught by comparing with what was sent rather than waiting past it.
+        latest = current.current()
+        if latest is sent:
+            latest = await current.updated()
         yield Event(data=json.dumps({"build": latest.id, "content": latest.content}), type="built")
         if latest.error is not None:
             yield Event(data=latest.error, type="failed")
-        latest = await current.updated()
+        sent = latest
 
 
 async def asset_events(scope: HttpScope, assets: Inventory) -> AsyncIterator[Outbound]:

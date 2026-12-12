@@ -68,8 +68,11 @@ def sitemap_urls(document: bytes, base: str) -> tuple[str, ...]:
     `document` is the sitemap's bytes, however the script keeps or gets them: this reads
     no file and makes no request. Raises
     `ValueError` for a document that is not a sitemap, and for a URL that is not under
-    `base`, which would say nothing about this site.
+    `base`, which would say nothing about this site. `base` has no trailing slash, as
+    for `sitemap`.
     """
+    if base.endswith("/"):
+        raise ValueError(f"a sitemap's base has no trailing slash: {base!r}")
     root = ET.fromstring(document)
     if root.tag != f"{{{SITEMAP_NAMESPACE}}}urlset":
         raise ValueError(f"not a sitemap: its root element is {root.tag!r}")

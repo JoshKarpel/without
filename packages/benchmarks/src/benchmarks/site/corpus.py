@@ -159,7 +159,12 @@ def write_corpus(directory: Path, *, posts: int, asset_files: int, asset_bytes: 
     Write a blog's sources into `directory`, which must not exist yet: `posts` posts, the
     example blog's stylesheet and static files, and `asset_files` binary images of
     `asset_bytes` each under `static/photos/`.
+
+    Each post shows one photo, so there are no more photos than posts: one no post
+    shows is linked from nowhere, which the blog's reachability check refuses.
     """
+    if asset_files > posts:
+        raise ValueError(f"{asset_files} photos need at least as many posts to show them, not {posts}")
     shutil.copytree(CONTENT, directory, ignore=shutil.ignore_patterns("posts"))
     (directory / "posts").mkdir()
     for name, source in corpus_posts(posts, seed, photos=asset_files).items():

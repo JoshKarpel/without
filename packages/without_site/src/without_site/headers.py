@@ -17,6 +17,7 @@ from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import combinations
+from types import MappingProxyType
 
 from without_asgi import IMMUTABLE_CACHE_CONTROL
 
@@ -44,7 +45,8 @@ TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 
 # The header `immutable_rules` sets: the file at a fingerprinted path never changes, so a
 # browser keeps it for a year without asking again. The same value `without_asgi` sends.
-CACHE_FOREVER = {"Cache-Control": IMMUTABLE_CACHE_CONTROL.decode()}
+# Read-only, since every rule `immutable_rules` returns holds this one mapping.
+CACHE_FOREVER: Mapping[str, str] = MappingProxyType({"Cache-Control": IMMUTABLE_CACHE_CONTROL.decode()})
 
 
 @dataclass(frozen=True, slots=True)

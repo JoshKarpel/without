@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from without_asgi import Event
 from without_asgi import ReceivedEvent
 from without_asgi import parse_events
 from without_http import ConnectionPool
@@ -20,6 +21,7 @@ from without_site import DIRECTORY_INDEX
 from without_site import HTML_SUFFIX
 from without_site import Layout
 from without_site import with_precompressed
+from without_site.dev import NO_ASSETS
 from without_site.dev import RELOAD_PATH
 from without_site.dev import RELOAD_SCRIPT
 from without_site.dev import Build
@@ -29,8 +31,10 @@ from without_site.dev import developing
 from without_site.dev import development_app
 from without_site.dev import failed_page
 from without_site.dev import is_stylesheet
+from without_site.dev import reload_events
 from without_site.dev import watched
 from without_site.dev import with_reload_script
+from without_streams import sample
 
 PAGE = b"<!doctype html><html><body><p>first</p></body></html>"
 EDITED = b"<!doctype html><html><body><p>edited</p></body></html>"
@@ -511,6 +515,29 @@ async def test_the_reload_stream_names_the_build_and_its_content() -> None:
     session = re.fullmatch(r'\{"build": "([0-9a-f]{8})-0", "content": "\1-0"\}', first)
     assert session is not None
     assert second == f'{{"build": "{session[1]}-1", "content": "{session[1]}-0"}}'
+
+
+async def test_the_reload_stream_sends_a_build_published_while_the_last_event_was_going_out() -> None:
+    published: asyncio.Queue[Build] = asyncio.Queue()
+
+    async def source() -> AsyncIterator[Build]:
+        while True:
+            yield await published.get()
+
+    first = Build(id="s-0", content="s-0", files={}, pages={}, assets=NO_ASSETS)
+    second = Build(id="s-1", content="s-1", files={"/": PAGE}, pages={}, assets=NO_ASSETS)
+    published.put_nowait(first)
+    async with sample(source()) as current:
+        events = reload_events(current)
+        await anext(events)  # the reconnect delay
+        await anext(events)  # `first`, after which the stream is suspended at its `yield`
+        published.put_nowait(second)
+        await current.updated()
+        async with asyncio.timeout(5):
+            sent = await anext(events)
+
+    assert isinstance(sent, Event)
+    assert sent.data == '{"build": "s-1", "content": "s-1"}'
 
 
 async def test_a_stylesheet_is_served_whatever_query_the_reload_script_adds_to_it() -> None:

@@ -68,7 +68,8 @@ def post_path(slug: str) -> str:
 
 def link(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
     """
-    A link, with a `post:` target turned into the post's URL.
+    A link, with a `post:` target turned into the post's URL, and its title, if the
+    markdown gave one (`[x](post:trees "On trees")`), kept.
 
     Any other target passes through as written; `check_links` is what proves that a
     `post:` slug, and any `#fragment` after it, names something the site has.
@@ -77,7 +78,8 @@ def link(node: SyntaxTreeNode, children: tuple[Child, ...]) -> Node:
     if href.startswith(POST_SCHEME):
         slug, hash_, fragment = href.removeprefix(POST_SCHEME).partition("#")
         href = f"{post_path(slug)}{hash_}{fragment}"
-    return a(attrs={"href": href}, children=children)
+    title = node.attrs.get("title")
+    return a(attrs={"href": href, "title": None if title is None else str(title)}, children=children)
 
 
 # The blog's own converter. Raw HTML passes through, since the blog's author wrote every
