@@ -10,10 +10,14 @@ Beside it, `without-subprocess` runs a child process as a tree it can stop whole
 and restarts it on any stream of triggers,
 and a command composes the two into watchfiles' one-liner.
 Together they replace [watchfiles](https://github.com/samuelcolvin/watchfiles)
-in `without-configmap`, in `without-site`'s dev server,
+in `without-site`'s dev server
 and in the `just watch` and `just blog` recipes,
 and they start by adding a generic `debounce` to `without-streams`,
 which the watcher composes rather than owns.
+`without-configmap`, watchfiles' other user, is deleted rather than migrated,
+along with `without-env`:
+each is a few lines the caller writes,
+and the `without-watch` guide carries the reloading one as a recipe.
 This plan covers the contract, the layers, a code sketch of each
 (including consumers that do and don't care what changed),
 the prune predicates the watcher ships, restarting, the command, and the slices to build.
@@ -972,33 +976,36 @@ def gitignored(*roots: Path, global_ignore: Path | None = GIT_DEFAULT_GLOBAL_IGN
 
 ### A consumer that doesn't care what changed
 
-`without-configmap` reparses the whole mount on any change,
+Config reloaded from a mounted directory reparses the whole mount on any change,
 so the batch is only a signal.
-Its injected `changes` argument already takes this shape,
-so the migration is its default:
+This is all `without-configmap` did,
+so the package is deleted and the guide carries the recipe in its place:
 
 ```python
-async def mount_changes(mount: Path) -> AsyncIterator[object]:
-    async for batch in watch(mount):
-        yield batch
-
-
-def watch_config[T](mount: Path, parse: Callable[[Path], T], *, changes: Changes = mount_changes) -> Stream[T]:
-    async def source() -> AsyncIterator[T]:
+async def mounted_config[T](mount: Path, parse: Callable[[Path], T]) -> AsyncIterator[T]:
+    yield parse(mount)
+    async for _ in watch(mount):
         yield parse(mount)
-        async for _ in changes(mount):
-            yield parse(mount)
-
-    return source()
 
 
-async with sample(watch_config(mount, Settings.from_mount)) as settings:
+async with sample(mounted_config(mount, Settings.from_mount)) as settings:
     ...  # settings.current() is the latest parse
 ```
 
+`parse` is the caller's: the file format, the YAML library,
+and the settings model were choices `without-configmap` made for them.
 The kubelet swaps a ConfigMap by renaming a new `..data` symlink over the old one,
 which changes the symlink's inode under `lstat`,
 so the snapshot reports it as modified with no ConfigMap-specific code.
+That is why the recipe watches the directory rather than the file,
+the one fact the package knew that the caller might not,
+and the guide states it beside the recipe.
+
+`without-env` goes with it.
+Its `EnvContext` holds a settings value parsed once and returns it from `current()`,
+and since `Context` is a `Protocol`,
+a caller who needs a constant one writes the same few lines,
+or passes the settings value itself to code that never needed a `Context`.
 
 ### A consumer that does
 
@@ -1305,15 +1312,23 @@ but needs `CAP_SYS_ADMIN`.
 - The command is one opinionated composition of `watch` and `restarting`,
   parsed with `without-cli` behind the watcher's `cli` extra,
   and its guide leads with writing your own from the same two functions.
+- `without-configmap` and `without-env` are deleted, not migrated.
+  Each is a thin wrapper over choices the caller should make
+  (pydantic-settings, PyYAML, a file layout),
+  and over `watch` the reloading one is a few lines,
+  so the `without-watch` guide carries it as a recipe
+  and the integration toys write their own config sources.
+  They stop receiving lockstep releases, and their published versions stay installable.
 
 ## Slices
 
 - [ ] `debounce` in `without-streams`: the pure `deadline`, the shell with its three bounds and its collection, and tests that run with no clock.
 - [ ] Probe FSEvents (including the paths it reports, their case, and `F_GETPATH` on a root spelled in another case), `ReadDirectoryChangesW` (including whether its handle stops a parent's rename, and whether a record names a file in another case or by its short name), and a Job Object (including console reads and Ctrl+C in a new process group) through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
 - [ ] The core (`plan`, `survey`, `apply`, `unexplored`), the model filesystem with its properties, the prunes, and the `polling` backend, tested on every platform.
-- [ ] The Linux backend, its pure half table-tested and property-tested against a model `wd` table, the real-filesystem state machine, and `watch` replacing watchfiles in `without-configmap`.
+- [ ] The Linux backend, its pure half table-tested and property-tested against a model `wd` table, the real-filesystem state machine, and `watch` itself.
+- [ ] Delete `without-configmap` and `without-env`: the mounted-config recipe and the directory-not-file note in the `without-watch` guide, the integration toys (`pool_reload`, both transform shells) on their own config sources, every reference to either package removed, and a CHANGELOG entry.
 - [ ] The macOS and Windows backends under the same state machine, with per-platform coverage pragmas.
-- [ ] `without-site`'s dev server on `watch`, and watchfiles dropped from both packages' dependencies.
+- [ ] `without-site`'s dev server on `watch`, and watchfiles dropped from its dependencies.
 - [ ] `gitignored`, with `pathspec` as a dependency.
 - [ ] `without-subprocess` (`Stop`, `spawned`, `restarting`), tested on every platform, with the benchmark harness's server fixture moved onto `spawned`.
 - [ ] The command, `just watch` and `just blog` moved onto it, and watchfiles dropped from the workspace.
