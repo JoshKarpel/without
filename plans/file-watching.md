@@ -202,7 +202,14 @@ It costs a walk and memory, measured on this repository (Python 3.15, warm cache
 | Pruned of `.git`, `.venv`, and caches | 631 | 139 | 27 ms | 0.8 MB | ~1.3 KB |
 | Everything | 11,925 | 1,959 | 669 ms | 18.1 MB | ~1.5 KB |
 
-Most of each entry is its `Path` key, so keying by `str` is the first lever if it matters.
+Most of each entry is its `Path` key:
+a hashed `Path` caches its string, its parsed components (each a `str` of its own),
+and the inputs it was built from, roughly five times the string alone.
+Keyed by `str`, the same unpruned walk measured 187 ms and 4.1 MB (345 bytes per path).
+The watcher keeps `Path` throughout anyway, hints and snapshot included,
+so there is one path type from backend to consumer
+and no backend has to reproduce the snapshot's exact spelling of a path by hand;
+a leaner `Path` upstream shrinks all of it at once.
 The bigger lever is pruning,
 which is why `watch` prunes conventional and git-ignored paths by default.
 The walk itself is not new: a recursive inotify watcher has to visit every directory
