@@ -89,16 +89,19 @@ to a callback on a dispatch queue.
 With `kFSEventStreamCreateFlagFileEvents` the records are per file,
 but flags accumulate on one record across the latency window,
 so a file created, modified, and removed can arrive as one record with all three set,
-in no stated order.
+in no stated order
+(a probe on the macOS CI leg saw exactly that, as one record flagged `0x11700`).
 Renames are `ItemRenamed` with no reliable pairing,
 overflow is `MustScanSubDirs`,
 and `WatchRoot` adds `RootChanged` when the root itself moves.
-The paths are expected to be resolved ones (`/private/var/...` for a root under `/var`),
+The paths are resolved ones (`/private/var/...` for a root under `/var`),
 in the case the filesystem stores,
+even for a write made through another spelling
+and for a stream registered on a root spelled in another case,
 which the backend maps back onto the root as the caller spelled it.
 So it finds the root's own resolved spelling once at start
-(`fcntl` with `F_GETPATH` on the root, since `os.path.realpath` follows symlinks
-but is not expected to correct case),
+with `fcntl` and `F_GETPATH` on the root,
+which returns the stored, resolved spelling of a path opened in any case,
 or a root given as `~/Projects` for `~/projects` would match no reported path.
 The alternative, the stdlib's `select.kqueue`,
 needs an open fd per *file* to see content changes,
@@ -118,16 +121,18 @@ and nothing says whether the name is a file or a directory.
 Where a file has both a long name and an 8.3 short name,
 the record carries
 [one of them, "unspecified which one"](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-file_notify_information).
+On the Windows CI leg, a write through another case was reported under the stored name,
+and a write through the short name under the short name (`ALONGF~1.TEX`).
 On overflow the call succeeds with zero bytes,
 and a parent directory reports `MODIFIED` whenever its contents change.
 The call blocks, or completes through overlapped I/O.
 
-> [!WARNING]
-> Only the Linux path has been run.
-> FSEvents and `ReadDirectoryChangesW` through `ctypes` are believed workable
-> (ctypes takes the GIL for a callback on a foreign thread)
-> but are unverified, as is FSEvents reporting resolved paths,
-> which is why probing them is the first watcher slice.
+FSEvents and `ReadDirectoryChangesW` were each driven through `ctypes`
+by throwaway probes on their CI legs:
+an FSEvents callback on a dispatch queue,
+and a blocking `ReadDirectoryChangesW` on a thread that `CancelIoEx` unblocks
+(the read ends with `ERROR_OPERATION_ABORTED`).
+The probes are in this branch's history rather than its tree.
 
 ## The shape
 
@@ -230,6 +235,19 @@ A hint is never the answer; the filesystem is.
 Nothing about hints reaches a consumer of `watch`, so the type system need not
 promise that a `Touched` path is a file: the survey stats it and finds out.
 
+A hint may spell its path any way the filesystem treats as the same
+(another case, another normalization, an 8.3 short name),
+with one exception:
+a path that came into existence (created, or the new name of a rename)
+MUST be `Touched` at least once in the spelling the filesystem stores.
+After a case-only rename of `a` to `A`, a hint spelled `a` names the held path,
+whose stat still succeeds on a case-insensitive filesystem,
+so only a hint spelled `A` tells the core a new name exists.
+FSEvents reports the stored spelling,
+and a Windows rename's new name is the one the renamer chose, which is the stored one;
+only a write through a short name comes back short (see [the probes](#what-each-platform-reports)),
+and a write names a path that already existed.
+
 ### Snapshot and diff: the platform-independent core
 
 The watcher keeps a **snapshot** of the watched tree,
@@ -266,15 +284,26 @@ Windows may name a file by its 8.3 short name (`PROGRA~1`),
 and case sensitivity varies per volume and even per directory.
 So the filesystem answers it.
 `plan` gives a `Touched` path the snapshot already holds an `ENTRY`,
-and any other path a **lookup**:
-a `LISTING` of the nearest ancestor the snapshot holds, whose `scandir` supplies the spellings.
+a `Rescan` of a root a `TREE`,
+and any other hint a **lookup**:
+a `LISTING` of the nearest ancestor the snapshot holds
+(for a `Rescan`, the nearest above the rescanned path),
+whose `scandir` supplies the spellings.
 The survey stats the hinted path one component below that ancestor
 and takes the listed child with the same inode as the one meant.
 If the hint reaches deeper than that child, or is a `Rescan`,
-the child is walked as a `TREE`,
+the next pass walks the child as a `TREE`,
 being a directory either new or held under another spelling.
+So every walk starts from a spelling a listing supplied:
+a `Rescan` of a held directory walked in its own spelling
+would succeed after a case-only rename and keep the stale spelling for everything under it.
 A path the filesystem no longer has matches nothing,
 and the listing reports it `REMOVED` under the snapshot's own spelling.
+Where one pass both stats a path in a stale spelling (an `ENTRY` of the held name)
+and lists its parent, the listing wins:
+anything under a name the parent's listing does not spell that way is dropped from the observation,
+and the listed name is new, so the next pass walks it.
+A root keeps the caller's spelling whatever a listing says.
 Every created file is such a path, so a create costs a listing of its directory
 where it would otherwise cost one stat.
 On Linux the directory part of a hint comes from the `wd` table,
@@ -432,8 +461,14 @@ It is told which one it has because gitignore's directory-only patterns need to 
 so a predicate that saw only the path would leave each such directory itself unpruned,
 reporting a `dist` or `mutants` directory created and removed by every build
 (this repository's `.gitignore` writes most of its directories that way).
-`survey` passes what it stats,
-and `plan` drops a hint under a directory the snapshot holds and the predicate prunes.
+`observe` asks it of each path it stats or lists, and only those:
+a hint's spelling may not be the filesystem's
+(a case-sensitive `named("build")` would prune a hinted `build` stored as `Build`),
+so `plan` never prunes, and a hint under a pruned directory costs a listing
+of its nearest held ancestor that finds nothing new.
+A directory the watcher cannot read raises rather than being held as empty,
+which would never report what it holds;
+the caller prunes it.
 Pruning is not selecting:
 which changes a consumer cares about (only `*.py`, say) is a filter on the batches,
 downstream of `watch`, and pruned paths cost nothing upstream of it.
@@ -441,7 +476,8 @@ downstream of `watch`, and pruned paths cost nothing upstream of it.
 The watcher ships a few, composed rather than configured:
 
 - `named(*names)` and `matching(*patterns)`, on a path's final component
-  (`fnmatch` patterns), and `any_of(*prunes)` to combine them.
+  (`fnmatchcase` patterns, case-sensitive on every platform, so a prune means the same everywhere),
+  `any_of(*prunes)` to combine them, and `nothing`.
 - `CONVENTIONAL`: version-control and virtual-environment directories, tool caches,
   and editor temporary files, after watchfiles' `DefaultFilter` list
   with `.ruff_cache` added.
@@ -566,7 +602,17 @@ and that is left for a user who meets it.
 On Windows, a child can start children of its own
 before it is assigned to the Job Object,
 unless it is created suspended and resumed after assignment,
-which `subprocess` does not expose; the Windows probe checks how wide that gap is.
+which `subprocess` does not expose.
+The gap is narrower than a Python child's own startup:
+on the Windows CI leg, a grandchild started as soon as its parent ran
+was already in the job, and closing the job ended both.
+
+`CTRL_BREAK_EVENT` sent to the child's process group reached it there
+(its `SIGBREAK` handler ran).
+In the probe's first run, though, the pytest worker that sent it died at the same moment,
+and once the worker ignored `SIGBREAK` it survived,
+so the event may also reach a supervisor sharing the console.
+`spawned`'s Windows test checks whether the supervisor survives sending it.
 
 A child in a process group of its own is not the terminal's foreground group,
 so on POSIX it cannot read from the terminal (it stops on `SIGTTIN`),
@@ -591,8 +637,11 @@ so `restarting` waits for the next trigger,
 and a second Ctrl+C, now that the supervisor holds the terminal again, ends it.
 It is off by default, since it makes a run's behavior depend on whether stdin is a terminal,
 and it does nothing on Windows, where a child in its own process group
-already reads the console and only Ctrl+C is withheld from it
-(the Windows probe confirms both).
+already reads the console (a probe on the Windows CI leg opened and queried `CONIN$` from one)
+and only Ctrl+C is withheld from it.
+That Ctrl+C is withheld is Microsoft's documented behavior for `CREATE_NEW_PROCESS_GROUP`,
+and unverified here: on the CI runner a Ctrl+C raised on a console of the probe's own
+interrupted neither the grouped child nor the control sharing the console's group.
 
 ### The command: one opinionated layer
 
@@ -662,154 +711,21 @@ with the tests in `packages/without_streams/tests/test_debounce.py`.
 `debounce` is a plain function that checks `max_items` at the call
 and returns the generator, so a bad bound fails where it is written.
 
-### The vocabulary
+### The vocabulary and the core
 
-```python
-class Kind(Enum):
-    ADDED = "added"
-    REMOVED = "removed"
-    MODIFIED = "modified"
-
-
-@dataclass(frozen=True, slots=True)
-class Change:
-    """A difference between the tree before a burst and after it, at an absolute path."""
-
-    path: Path
-    kind: Kind
-
-
-type Prune = Callable[[Path, bool], bool]
-"""
-True for an absolute path that, with everything under it, is neither watched nor
-reported, given whether `lstat` found a directory there.
-"""
-```
-
-And at the backend layer, which only a backend author sees:
-
-```python
-@dataclass(frozen=True, slots=True)
-class Touched:
-    """This path, and nothing under it, may have changed."""
-
-    path: Path
-
-
-@dataclass(frozen=True, slots=True)
-class Rescan:
-    """Something under this path changed, and the backend has lost track of what."""
-
-    path: Path
-
-
-type Hint = Touched | Rescan
-
-type Backend = Callable[[tuple[Path, ...], Stream[frozenset[Path]]], Stream[Hint]]
-"""Absolute roots and the desired directories in, hints under those roots out."""
-```
-
-### The core
-
-```python
-@dataclass(frozen=True, slots=True)
-class Entry:
-    """
-    What `lstat` says about one path. A directory's `size` and `mtime_ns` are zero, since
-    they move with every entry added or removed inside it, which that entry reports.
-    """
-
-    inode: int
-    size: int
-    mtime_ns: int
-    is_dir: bool
-
-
-type Snapshot = frozendict[Path, Entry]
-
-
-class Depth(Enum):
-    ENTRY = "entry"  # stat this path
-    LISTING = "listing"  # stat this path and its direct children
-    TREE = "tree"  # stat everything under it
-
-
-@dataclass(frozen=True, slots=True)
-class Survey:
-    regions: frozendict[Path, Depth]
-    lookups: frozendict[Path, frozenset[Path]]
-    """Hinted paths the snapshot holds no key for, by the `LISTING` region that spells them."""
-
-
-class Filesystem(Protocol):
-    """The two calls a survey makes: `os` in production, a model with its own name rules in tests."""
-
-    def lstat(self, path: Path) -> Entry | None: ...
-    def scandir(self, path: Path) -> Iterable[tuple[str, Entry]]: ...
-
-
-@dataclass(frozen=True, slots=True)
-class Observation:
-    """What a survey found: everything under each surveyed region, as it is now."""
-
-    survey: Survey
-    entries: frozendict[Path, Entry]
-    touched: frozenset[Path]  # in the filesystem's spelling
-    unwalked: frozenset[Path]  # listed children a lookup resolved to that need a walk
-
-
-@dataclass(frozen=True, slots=True)
-class Applied:
-    snapshot: Snapshot
-    changes: frozenset[Change]
-
-
-def plan(snapshot: Snapshot, hints: Iterable[Hint], roots: tuple[Path, ...], prune: Prune) -> Survey:
-    """
-    The least survey that answers every hint.
-
-    `Rescan` is a `TREE`. `Touched` is an `ENTRY` when the snapshot holds the path, and
-    otherwise a lookup under a `LISTING` of the nearest ancestor it holds; a `Rescan` of a
-    path the snapshot does not hold is a lookup whose match is then walked. Hints outside
-    the roots or under a pruned path are dropped, and a region inside another region's
-    `TREE` is subsumed by it.
-    """
-
-
-def survey(filesystem: Filesystem, regions: Survey, prune: Prune) -> Observation:
-    """
-    The I/O half: `lstat` and `scandir` over each region, never following a symlink, and
-    each lookup resolved to the listed child whose inode matches the hinted path's.
-    """
-
-
-def apply(snapshot: Snapshot, observation: Observation) -> Applied:
-    """
-    Replace each surveyed region in the snapshot, and report what differs. A directory an
-    `ENTRY` finds gone takes everything the snapshot held under it along.
-    """
-
-
-def unexplored(observation: Observation, applied: Applied) -> Survey:
-    """
-    A `TREE` for every directory the last pass added or replaced, and for every one a
-    lookup left unwalked, so the next pass walks it.
-    """
-
-
-def merge(earlier: frozenset[Change], later: frozenset[Change]) -> frozenset[Change]:
-    """
-    One net `Change` per path across the passes of one burst: a path `ADDED` by an
-    earlier pass stays `ADDED` when a later pass finds it modified, and one added and then
-    removed within the burst is not reported.
-    """
-
-
-def directories(snapshot: Snapshot, roots: tuple[Path, ...]) -> frozenset[Path]:
-    """Every directory the snapshot holds, and the parent of each root that is a file."""
-    held = frozenset(path for path, entry in snapshot.items() if entry.is_dir)
-    return held | {root.parent for root in roots if root in snapshot and root not in held}
-```
+Built, in `packages/without_watch/src/without_watch/`:
+`Change`, `Kind`, and `Prune` in [`changes.py`](../packages/without_watch/src/without_watch/changes.py),
+the backend layer's `Touched`, `Rescan`, and `Backend` in [`hints.py`](../packages/without_watch/src/without_watch/hints.py),
+and the core in [`core.py`](../packages/without_watch/src/without_watch/core.py).
+The snapshot is a `Snapshot` holding the entries and an index of each held directory's held children,
+which `apply` patches rather than rebuilds,
+so a `LISTING` or a `TREE` finds what it replaces without scanning every entry.
+`plan`, `apply`, `unexplored`, and `merge` are pure;
+`observe` is the I/O half, through a `Filesystem` it is handed
+(`LOCAL` in [`local.py`](../packages/without_watch/src/without_watch/local.py), the model in tests).
+`converge(filesystem, snapshot, hints, roots, prune)` runs the passes one burst needs
+and returns the next snapshot with the burst's net changes,
+and the initial walk is `converge` from `EMPTY` over a `Rescan` of each root.
 
 ### The Linux backend
 
@@ -913,49 +829,31 @@ async def watch(
     if prune is None:
         prune = any_of(CONVENTIONAL, await asyncio.to_thread(gitignored, *roots))
     backend = backend or native()
-    snapshot = survey(...).entries  # the initial walk of every root
-    yield frozenset(Change(path, Kind.ADDED) for path in snapshot)  # the first batch, before any action on it
+    initial = await asyncio.to_thread(converge, LOCAL, EMPTY, [Rescan(root) for root in roots], roots, prune)
+    snapshot = initial.snapshot
+    yield initial.changes  # the first batch, every path ADDED, before any action on it
     desired = Latest(directories(snapshot, roots))  # a latest-wins value read as a stream, private to the watcher
     hints = backend(roots, desired.stream())  # opens with a `Rescan` of each root once its watch is in place
     async for burst in debounce(hints, quiet=quiet, max_wait=max_wait, max_items=max_hints, into=set, add=set.add):
-        changes: frozenset[Change] = frozenset()
-        pending = plan(snapshot, burst, roots, prune)
-        while pending.regions:
-            observation = await asyncio.to_thread(survey, OS, pending, prune)
-            applied = apply(snapshot, observation)
-            snapshot, changes = applied.snapshot, merge(changes, applied.changes)
-            pending = unexplored(observation, applied)
+        applied = await asyncio.to_thread(converge, LOCAL, snapshot, burst, roots, prune)
+        snapshot = applied.snapshot
         desired.set(directories(snapshot, roots))
-        if changes:
-            yield changes
+        if applied.changes:
+            yield applied.changes
 ```
 
-`survey` runs off the loop with `asyncio.to_thread`,
-one region set per hop, since `stat` and `scandir` block on a slow filesystem.
+`converge` runs off the loop with `asyncio.to_thread`, one hop per burst,
+since `stat` and `scandir` block on a slow filesystem.
+The watcher is the snapshot's only owner and runs one burst at a time,
+so holding one pool thread for a burst's passes takes nothing from anyone else.
 
 ### Prunes
 
+`named`, `matching`, `any_of`, `nothing`, and `CONVENTIONAL` are built,
+in [`prunes.py`](../packages/without_watch/src/without_watch/prunes.py).
+`gitignored` is still to come:
+
 ```python
-def named(*names: str) -> Prune:
-    wanted = frozenset(names)
-    return lambda path, is_dir: path.name in wanted
-
-
-def matching(*patterns: str) -> Prune:
-    return lambda path, is_dir: any(fnmatch(path.name, pattern) for pattern in patterns)
-
-
-def any_of(*prunes: Prune) -> Prune:
-    return lambda path, is_dir: any(prune(path, is_dir) for prune in prunes)
-
-
-CONVENTIONAL = any_of(
-    named(".git", ".hg", ".svn", ".venv", ".tox", "node_modules", "__pycache__", ".idea"),
-    named(".mypy_cache", ".pytest_cache", ".ruff_cache", ".hypothesis"),
-    matching("*.py[cod]", ".*.sw?", "*~", ".#*", ".DS_Store", "flycheck_*", "*.___jb_???___"),
-)
-
-
 def gitignored(*roots: Path, global_ignore: Path | None = GIT_DEFAULT_GLOBAL_IGNORE) -> Prune:
     """
     True for a path some ignore file applying to its root ignores: a `.gitignore` in the
@@ -1146,7 +1044,7 @@ so the core is tested with properties over generated trees and edits.
 Hypothesis is already a dev dependency of the workspace.
 
 **The core, against a model filesystem, on every platform.**
-`survey` takes its `Filesystem` as an argument,
+`observe` takes its `Filesystem` as an argument,
 so the tests pass an in-memory model:
 a tree of names with inodes, sizes, and mtimes,
 and a parameter for when two names are the same
@@ -1159,11 +1057,12 @@ rename a file or a directory, a rename that changes only case,
 replace a file with a directory, `mkdir -p` then a write inside, remove a subtree,
 move a subtree in from outside the roots or out of them, and edit a pruned path.
 For each burst it generates the hints a backend may honestly report:
-every changed path `Touched` in some spelling the model treats as the same,
+every changed path `Touched` in some spelling the model treats as the same
+(the stored one at least once, for a path that came into existence),
 or under a `Rescan` of an ancestor in any such spelling (an overflow),
 or inside a directory the burst created, which the core walks unasked,
 with duplicates, spurious hints, and a parent's hint beside its child's mixed in.
-After `plan`, `survey`, `apply`, and `unexplored` run to quiescence on each burst:
+After `converge` runs on each burst:
 
 - The snapshot equals a fresh walk of the model: no phantoms, and every spelling the walk's.
 - `ADDED` and `REMOVED` are exactly the net difference between fresh walks before and after the burst.
@@ -1264,17 +1163,23 @@ and this one waits for a second consumer that needs it.
 - Every burst re-stats what its hints name, where an event-translating watcher would not,
   and a path the snapshot does not hold (every created file) costs a listing of its directory.
 - A rename is a removal and an addition; nothing pairs them.
-- A pruned subtree is still reported by FSEvents and Windows, and filtered in `plan`.
+- A pruned subtree is still reported by FSEvents and Windows,
+  and each burst there costs a listing of the pruned directory's parent before `observe` prunes it.
   Only on Linux does pruning save watches.
+- On Windows, `WindowsPath` compares and hashes case-insensitively,
+  so the snapshot cannot hold `a` beside `A`,
+  and a case-only rename reports no `Change`.
+  The property tests skip the exact-name model there for the same reason.
 - Linux watches count against `fs.inotify.max_user_watches`;
   exceeding it is an `OSError` from `add_watch` that `watch` raises, not a silent gap.
 - No automatic switch to polling: `polling` is a backend the caller chooses,
   for a mount the kernel does not notify about (a Docker volume, NFS).
 - The command does not tell the process what changed,
   and does not run Python functions by dotted path.
-- On Windows, the open handle on a watched root is expected to stop its parent directories
-  being renamed or deleted while the watch runs, as an open file inside them would.
-  For a dev server watching its own project that is acceptable, and the Windows probe confirms it.
+- On Windows, the open handle on a watched root stops its parent directories
+  being renamed or deleted while the watch runs, as an open file inside them would
+  (a rename of the parent raised `PermissionError` on the Windows CI leg).
+  For a dev server watching its own project that is acceptable.
 - A descendant that leaves its process group escapes a stop on POSIX,
   and without `interactive` a restarted process cannot read from the terminal.
 
@@ -1311,6 +1216,8 @@ and this one waits for a second consumer that needs it.
 - Every backend opens with a `Rescan` of each root once its watch is in place.
 - A `Prune` is told whether its path is a directory, so gitignore's directory-only patterns
   prune the directory itself.
+  It is asked only of spellings a stat or a listing supplied, never of a hint's,
+  and the shipped ones match case-sensitively on every platform.
 - A stop always ends by killing the group, since a shell's background jobs ignore `SIGINT`
   and can outlive the leader.
 - `watch` prunes `CONVENTIONAL` and `gitignored` paths by default,
@@ -1351,8 +1258,8 @@ and this one waits for a second consumer that needs it.
 ## Slices
 
 - [x] `debounce` in `without-streams`: the pure `deadline`, the shell with its three bounds and its collection, and tests that run with no clock.
-- [ ] Probe FSEvents (including the paths it reports, their case, and `F_GETPATH` on a root spelled in another case), `ReadDirectoryChangesW` (including whether its handle stops a parent's rename, and whether a record names a file in another case or by its short name), and a Job Object (including console reads and Ctrl+C in a new process group) through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
-- [ ] The core (`plan`, `survey`, `apply`, `unexplored`), the model filesystem with its properties, the prunes, and the `polling` backend, tested on every platform.
+- [x] Probe FSEvents (including the paths it reports, their case, and `F_GETPATH` on a root spelled in another case), `ReadDirectoryChangesW` (including whether its handle stops a parent's rename, and whether a record names a file in another case or by its short name), and a Job Object (including console reads and Ctrl+C in a new process group) through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
+- [x] The core (`plan`, `observe`, `apply`, `unexplored`, `converge`), the model filesystem with its properties, the prunes, and the `polling` backend, tested on every platform.
 - [ ] The Linux backend, its pure half table-tested and property-tested against a model `wd` table, the real-filesystem state machine, `watch` itself with its first batch, and the open question on where that batch comes from settled by measurement.
 - [ ] Delete `without-configmap` and `without-env`: the mounted-config recipe and the directory-not-file note in the `without-watch` guide, the integration toys (`pool_reload`, both transform shells) on their own config sources, every reference to either package removed, and a CHANGELOG entry.
 - [ ] The macOS and Windows backends under the same state machine, with per-platform coverage pragmas.
