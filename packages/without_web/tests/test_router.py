@@ -518,6 +518,13 @@ async def test_ws_mount_wraps_a_nested_delegate_with_its_middleware() -> None:
     assert await _ws_texts(app.dispatch(object(), _ws_scope("/admin/legacy/ping"))) == ["zone", "/ping|/admin/legacy"]
 
 
+def test_a_ws_mount_without_middleware_leaves_a_delegate_unwrapped() -> None:
+    # With nothing to stack, the delegate keeps its own dispatch rather than
+    # gaining a per-connection wrapper that would compose an empty stack.
+    rebased = ws_mount("/admin")(ws_delegate("/legacy", _ws_echo))
+    assert rebased == ws_delegate("/admin/legacy", _ws_echo)
+
+
 def _ws_reflect_state(state: object, scope: WebsocketScope) -> WebsocketHandler:
     def processor(inputs: Stream[WebsocketInbound]) -> Stream[WebsocketOutbound]:
         return stream_from_iterable((WebsocketSend(WebsocketText(text=f"{state}|{scope.path}")),))

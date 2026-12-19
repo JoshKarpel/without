@@ -219,7 +219,7 @@ exclude_also = [
     "if TYPE_CHECKING:",
     "raise NotImplementedError",
     "@(abc\\.)?abstractmethod",
-    "\\.\\.\\.",
+    "^\\s*\\.\\.\\.\\s*$",
 ]
 
 [tool.mypy]

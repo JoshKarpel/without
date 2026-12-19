@@ -199,6 +199,8 @@ def _path_parameters(segments: tuple[Segment, ...], schema_for: SchemaFor) -> li
                 continue
             case Param(name, converter) | CatchAll(name, converter):
                 schema = dict(converter.schema)
+            case _ as unreachable:
+                assert_never(unreachable)
         parameters.append({"name": name, "in": "path", "required": True, "schema": schema})
     return parameters
 
