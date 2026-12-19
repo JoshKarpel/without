@@ -1114,7 +1114,7 @@ async def restarting(
     stop: Stop = Stop(),
     interactive: bool = False,  # hand each run the terminal's foreground, on POSIX when stdin is a terminal
 ) -> AsyncIterator[Exited]:
-    """Run `command`, stop and rerun it on each trigger, and report how each run ended."""
+    """Start `command` on each trigger, stopping the run in hand first, and report how each run ended."""
 ```
 
 The benchmark harness's server fixture becomes a `spawned` with the signal Tachyon needs,
