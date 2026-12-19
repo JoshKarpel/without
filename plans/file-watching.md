@@ -5,16 +5,18 @@ A file watcher for the `without` family:
 a stream of settled batches of filesystem changes under a set of roots,
 on Linux, macOS, and Windows,
 built on the operating systems' own interfaces through `ctypes`,
-with no compiled extension and no async framework underneath,
-and a command that restarts a process on each batch.
-It replaces [watchfiles](https://github.com/samuelcolvin/watchfiles)
+with no compiled extension and no async framework underneath.
+Beside it, `without-process` runs a child process as a tree it can stop whole,
+and restarts it on any stream of triggers,
+and a command composes the two into watchfiles' one-liner.
+Together they replace [watchfiles](https://github.com/samuelcolvin/watchfiles)
 in `without-configmap`, in `without-site`'s dev server,
 and in the `just watch` and `just blog` recipes,
-and it starts by adding a generic `debounce` to `without-streams`,
+and they start by adding a generic `debounce` to `without-streams`,
 which the watcher composes rather than owns.
 This plan covers the contract, the layers, a code sketch of each
 (including consumers that do and don't care what changed),
-the prune predicates it ships, the command, and the slices to build.
+the prune predicates the watcher ships, restarting, the command, and the slices to build.
 
 ## Why not watchfiles, or another package
 
@@ -359,30 +361,89 @@ A `.gitignore` edited during a watch changes what should be pruned.
 a prune that follows edits would be derived from the snapshot,
 which holds the `.gitignore` files anyway, and waits for a user who needs it.
 
-### A command that restarts a process
+### Restarting a process: `without-process`
 
-`without-watch -- <command>` runs the command,
-and on each settled batch stops it and runs it again,
-which is what `just blog` needs from watchfiles today.
-A command that exits by itself (`just test`) is run again on the next batch.
+Restarting a command on change is mostly the problem of stopping it,
+and the hard part of stopping is that a command is a tree.
+`just test` and `uv run python -m integration.blog` each start children of their own,
+and a signal sent to the direct child's pid alone leaves them running.
+An orphaned dev server keeps its port, so the next start fails with `EADDRINUSE`.
+watchfiles stops only the pid it started
+(`os.kill(self.pid, SIGINT)`, then `SIGKILL`),
+and this repository already met the same problem outside of watching:
+the benchmark harness's server fixture notes that a `SIGTERM`
+"kills it with an empty profile and leaves the server running as an orphan",
+works around it by choosing the signal per command,
+and waits on the exit with no timeout.
+
+A probe on Linux and Python 3.15 shows both halves.
+`sh -c 'sleep 300 & echo $!; wait'` signalled by pid exits,
+and its background `sleep` stays alive;
+started with `process_group=0` and stopped with `os.killpg`, the `sleep` dies with it.
+
+Nothing about this is file-specific, so it is a package of its own, `without-process`,
+whose subject is a child process's lifetime:
+
+- `Stop`, a value saying how to stop a tree:
+  the signal every process in it gets (`SIGINT` on POSIX, so Python runs its `finally` blocks
+  and a profiler writes its profile; `CTRL_BREAK_EVENT` on Windows),
+  and the `grace` to wait before killing them all.
+- `spawned(command, stop=...)`, an async context manager holding the command
+  in a process group of its own,
+  `process_group=0` on POSIX and `CREATE_NEW_PROCESS_GROUP`
+  plus a Job Object with kill-on-close on Windows.
+  On exit, cancellation included, it signals the group, waits out the grace,
+  kills the group, and reaps the child, so no exit path leaves a process behind.
+  The stop is shielded, and a second cancellation (a second Ctrl+C) skips to the kill.
+- `restarting(command, triggers, stop=...)`, built on `spawned`,
+  which runs the command, stops and reruns it on each trigger,
+  and yields an `Exited(returncode, stopped)` each time a run ends,
+  so the caller decides what an exit means and whether to log it.
+  Triggers that arrive while a run is stopping or starting collapse into one restart,
+  a run that ends on its own waits for the next trigger,
+  and the end of the triggers stops the run in hand and ends the stream.
+
+The triggers are any `AsyncIterable`, which every `Stream` is,
+so `without-process` needs no stream vocabulary and depends on no other `without` package
+beyond `without-async`.
+A watch is one source of triggers;
+a config change, a deploy signal, or a timer is another.
+
+What a process group does not hold:
+a descendant that leaves it (`setsid`, a server that daemonizes) escapes the stop on POSIX,
+where a cgroup or `PR_SET_CHILD_SUBREAPER` on Linux would hold it,
+and that is left for a user who meets it.
+On Windows, a child can start children of its own
+before it is assigned to the Job Object,
+unless it is created suspended and resumed after assignment,
+which `subprocess` does not expose; the Windows probe checks how wide that gap is.
+And a child in a process group of its own is not the terminal's foreground group,
+so it cannot read from the terminal (it stops on `SIGTTIN`),
+which breaks a `breakpoint()` in a restarted server.
+
+### The command: one opinionated layer
+
+`without-watch -- <command>` is `watch` and `restarting` composed,
+for the one-liner watchfiles' command gives:
+it runs the command, and on each settled batch stops the whole tree and runs it again.
 `--path` (repeatable, default `.`) names the roots,
 `--prune` adds prunes to the default and `--no-gitignore` drops `gitignored` from it,
 `--poll 300ms` chooses the polling backend,
-and `--select` keeps only changes whose final component matches a pattern,
-so `--select '*.py'` is watchfiles' `--filter python`.
-The command is parsed with `without-cli`,
-so it lives in a `cli` extra rather than making every library user install the parser.
-Supervising a process is different contents from watching files,
-but it is a thin consumer of `watch` and nothing else depends on it,
-so the extra costs one console script that fails to import without it,
-where a package of its own would cost a distribution to version and publish.
+`--select` keeps only changes whose final component matches a pattern
+(so `--select '*.py'` is watchfiles' `--filter python`),
+and `--grace` sets the stop's grace.
 
-Stopping a process is the part with depth:
-the command runs in a new session (POSIX) or process group (Windows),
-so stopping it reaches the children a recipe runner starts,
-with `SIGINT` to the group, then `SIGKILL` after `--stop-timeout`
-(watchfiles' `--sigint-timeout`, default 5 s);
-on Windows, `CTRL_BREAK_EVENT` to the group, then `TerminateProcess`.
+It is one opinion about how those layers fit,
+and the guide says so in its first lines:
+a project whose needs outgrow the flags writes its own script from the same two functions,
+and the guide shows the command's own body as that script,
+so the exemplar is the implementation rather than a second copy of it.
+Flags are added for what most projects need, not for what one project needs:
+a predicate a glob cannot say belongs in a script.
+
+The command is parsed with `without-cli`,
+so it lives in the watcher's `cli` extra, which also pulls in `without-process`,
+rather than making every library user install either.
 
 The command is not told what changed,
 where watchfiles sets `WATCHFILES_CHANGES` to a JSON list.
@@ -405,11 +466,13 @@ flowchart LR
     backend -- "Hint" --> D["debounce into a set (without-streams)"]
     D -- "set[Hint]" --> S["survey: pure plan, then stat/scandir"]
     S -- "Observation" --> A["apply: pure snapshot + diff"]
-    A -- "frozenset[Change]" --> C["consumer, or the restart command"]
+    A -- "frozenset[Change]" --> C["consumer"]
+    A -- "frozenset[Change] as triggers" --> R["restarting (without-process)"]
     A -. "directories(snapshot)" .-> L
 ```
 
 The solid edges are the stream; the dotted one is the fed-back behavior.
+The command is the edge into `restarting`, with flags.
 
 ## Code sketch
 
@@ -783,15 +846,59 @@ to decide whether only stylesheets moved,
 and with `Change`s in hand it could skip a rebuild
 when every change is under a path the site does not read.
 
-### The command
+### Restarting
+
+`without-process`:
 
 ```python
-async def supervise(command: Sequence[str], batches: Stream[frozenset[Change]], stop: StopPolicy) -> None:
-    """Run `command`, and stop and rerun it after each batch, until cancelled."""
-    process = await start(command)  # a new session (POSIX) or process group (Windows)
-    async for _ in batches:
-        await terminate(process, stop)  # SIGINT or CTRL_BREAK_EVENT to the group, then kill
-        process = await start(command)
+@dataclass(frozen=True, slots=True)
+class Stop:
+    """How to stop a process tree: what every process in it is sent, and how long to wait before killing them."""
+
+    signal: int = DEFAULT_SIGNAL  # SIGINT on POSIX, CTRL_BREAK_EVENT on Windows
+    grace: timedelta = timedelta(seconds=5)
+
+
+@dataclass(frozen=True, slots=True)
+class Exited:
+    returncode: int
+    stopped: bool  # true when it was stopped for a trigger, false when it ended on its own
+
+
+@asynccontextmanager
+async def spawned(command: Sequence[str], *, stop: Stop = Stop()) -> AsyncIterator[asyncio.subprocess.Process]:
+    """`command` in a process group of its own, the whole group stopped on exit, cancellation included."""
+
+
+async def restarting(
+    command: Sequence[str], triggers: AsyncIterable[object], *, stop: Stop = Stop()
+) -> AsyncIterator[Exited]:
+    """Run `command`, stop and rerun it on each trigger, and report how each run ended."""
+```
+
+The benchmark harness's server fixture becomes a `spawned` with the signal Tachyon needs,
+and its wait gains the grace it lacks:
+
+```python
+async with spawned(command, stop=Stop(signal=signal.SIGINT, grace=timedelta(seconds=30))) as server:
+    await _await_ready(f"http://{host}:{port}{_READINESS_PATH}")
+    yield server
+```
+
+### The command, and the script it stands for
+
+The guide's build-your-own script, which is also the command's body without its flags:
+
+```python
+async def main() -> None:
+    batches = watch(Path("packages"))
+    python = (batch async for batch in batches if any(change.path.suffix == ".py" for change in batch))
+    async for exited in restarting([sys.executable, "-m", "integration.blog"], python):
+        if not exited.stopped:
+            print(f"exited with {exited.returncode}; waiting for a change")
+
+
+asyncio.run(main())
 ```
 
 ```text
@@ -865,6 +972,8 @@ but needs `CAP_SYS_ADMIN`.
   for a mount the kernel does not notify about (a Docker volume, NFS).
 - The command does not tell the process what changed,
   and does not run Python functions by dotted path.
+- A descendant that leaves its process group escapes a stop on POSIX,
+  and a restarted process cannot read from the terminal.
 
 ## Decisions
 
@@ -881,12 +990,22 @@ but needs `CAP_SYS_ADMIN`.
   and a root the caller names is watched even when git ignores it.
   gitignore matching uses `pathspec`, an ordinary dependency.
 - Polling is a backend the caller chooses, per mount, with no automatic switch to it.
-- The restart command is parsed with `without-cli` behind a `cli` extra.
+- Restarting lives in `without-process`, a package of its own whose triggers are any async iterable,
+  and which neither the watcher nor the streams depend on.
+  It stops a command as a process group, with a `Stop` value the caller can change.
+- The command is one opinionated composition of `watch` and `restarting`,
+  parsed with `without-cli` behind the watcher's `cli` extra,
+  and its guide leads with writing your own from the same two functions.
 
 ## Open questions
 
-- The package's name. `without-watch` names its contents but is broad;
+- The packages' names. `without-watch` names its contents but is broad;
   `without-fswatch` is narrower.
+  `without-process` could be `without-subprocess`, which is the stdlib's word,
+  though the package is about a child's whole tree rather than one `Popen`.
+- Whether `restarting` should hand the child's process group the terminal's foreground
+  (`tcsetpgrp`, as a shell does) so a `breakpoint()` works,
+  at the cost of Ctrl+C then reaching the child rather than the supervisor.
 - Whether `gitignored` honors a global ignore file moved by `core.excludesFile`.
   Finding it means reading git's configuration files (with their includes),
   where the default location needs none.
@@ -902,10 +1021,11 @@ but needs `CAP_SYS_ADMIN`.
 ## Slices
 
 - [ ] `debounce` in `without-streams`: the pure `deadline`, the shell with its three bounds and its collection, and tests that run with no clock.
-- [ ] Probe FSEvents (including the paths it reports) and `ReadDirectoryChangesW` through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
+- [ ] Probe FSEvents (including the paths it reports), `ReadDirectoryChangesW`, and a Job Object through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
 - [ ] The core (`plan`, `survey`, `apply`, `unexplored`), the prunes, and the `polling` backend, tested on every platform.
 - [ ] The Linux backend, its pure half table-tested, and `watch` replacing watchfiles in `without-configmap`.
 - [ ] The macOS and Windows backends, with per-platform coverage pragmas.
 - [ ] `without-site`'s dev server on `watch`, and watchfiles dropped from both packages' dependencies.
 - [ ] `gitignored`, with `pathspec` as a dependency.
-- [ ] The restart command, `just watch` and `just blog` moved onto it, and watchfiles dropped from the workspace.
+- [ ] `without-process` (`Stop`, `spawned`, `restarting`), tested on every platform, with the benchmark harness's server fixture moved onto `spawned`.
+- [ ] The command, `just watch` and `just blog` moved onto it, and watchfiles dropped from the workspace.
