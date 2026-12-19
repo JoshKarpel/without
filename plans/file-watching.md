@@ -1,12 +1,12 @@
 # Watching files without watchfiles
 Artifact: https://claude.ai/code/artifact/b35154c5-fcf8-4921-9d58-805ce82c56ff
 
-A file watcher for the `without` family:
+A file watcher for the `without` family, `without-watch`:
 a stream of settled batches of filesystem changes under a set of roots,
 on Linux, macOS, and Windows,
 built on the operating systems' own interfaces through `ctypes`,
 with no compiled extension and no async framework underneath.
-Beside it, `without-process` runs a child process as a tree it can stop whole,
+Beside it, `without-subprocess` runs a child process as a tree it can stop whole,
 and restarts it on any stream of triggers,
 and a command composes the two into watchfiles' one-liner.
 Together they replace [watchfiles](https://github.com/samuelcolvin/watchfiles)
@@ -361,7 +361,7 @@ A `.gitignore` edited during a watch changes what should be pruned.
 a prune that follows edits would be derived from the snapshot,
 which holds the `.gitignore` files anyway, and waits for a user who needs it.
 
-### Restarting a process: `without-process`
+### Restarting a process: `without-subprocess`
 
 Restarting a command on change is mostly the problem of stopping it,
 and the hard part of stopping is that a command is a tree.
@@ -381,8 +381,13 @@ A probe on Linux and Python 3.15 shows both halves.
 and its background `sleep` stays alive;
 started with `process_group=0` and stopped with `os.killpg`, the `sleep` dies with it.
 
-Nothing about this is file-specific, so it is a package of its own, `without-process`,
-whose subject is a child process's lifetime:
+Nothing about this is file-specific, so it is a package of its own, `without-subprocess`,
+whose subject is the lifetime of a child process this one starts, tree and all.
+The name is the stdlib's word for that subject
+(`subprocess`, `asyncio.create_subprocess_exec`),
+and it keeps out what a bare "process" would admit:
+the current process's own concerns, such as its signal handlers or a pidfile.
+It holds:
 
 - `Stop`, a value saying how to stop a tree:
   the signal every process in it gets (`SIGINT` on POSIX, so Python runs its `finally` blocks
@@ -404,7 +409,7 @@ whose subject is a child process's lifetime:
   and the end of the triggers stops the run in hand and ends the stream.
 
 The triggers are any `AsyncIterable`, which every `Stream` is,
-so `without-process` needs no stream vocabulary and depends on no other `without` package
+so `without-subprocess` needs no stream vocabulary and depends on no other `without` package
 beyond `without-async`.
 A watch is one source of triggers;
 a config change, a deploy signal, or a timer is another.
@@ -442,7 +447,7 @@ Flags are added for what most projects need, not for what one project needs:
 a predicate a glob cannot say belongs in a script.
 
 The command is parsed with `without-cli`,
-so it lives in the watcher's `cli` extra, which also pulls in `without-process`,
+so it lives in the watcher's `cli` extra, which also pulls in `without-subprocess`,
 rather than making every library user install either.
 
 The command is not told what changed,
@@ -467,7 +472,7 @@ flowchart LR
     D -- "set[Hint]" --> S["survey: pure plan, then stat/scandir"]
     S -- "Observation" --> A["apply: pure snapshot + diff"]
     A -- "frozenset[Change]" --> C["consumer"]
-    A -- "frozenset[Change] as triggers" --> R["restarting (without-process)"]
+    A -- "frozenset[Change] as triggers" --> R["restarting (without-subprocess)"]
     A -. "directories(snapshot)" .-> L
 ```
 
@@ -848,7 +853,7 @@ when every change is under a path the site does not read.
 
 ### Restarting
 
-`without-process`:
+`without-subprocess`:
 
 ```python
 @dataclass(frozen=True, slots=True)
@@ -977,6 +982,10 @@ but needs `CAP_SYS_ADMIN`.
 
 ## Decisions
 
+- The watcher is `without-watch`, which is also its command's name,
+  and its guide states the membership rule (watching filesystem paths)
+  that keeps a watch of anything else out.
+  The process-tree package is `without-subprocess`.
 - A consumer sees `frozenset[Change]` per settled batch, at absolute paths
   spelled under the roots as given, describing net differences rather than history.
 - Backends report hints, which differ in depth (`Touched`, `Rescan`) and stay at the backend layer.
@@ -990,7 +999,7 @@ but needs `CAP_SYS_ADMIN`.
   and a root the caller names is watched even when git ignores it.
   gitignore matching uses `pathspec`, an ordinary dependency.
 - Polling is a backend the caller chooses, per mount, with no automatic switch to it.
-- Restarting lives in `without-process`, a package of its own whose triggers are any async iterable,
+- Restarting lives in `without-subprocess`, a package of its own whose triggers are any async iterable,
   and which neither the watcher nor the streams depend on.
   It stops a command as a process group, with a `Stop` value the caller can change.
 - The command is one opinionated composition of `watch` and `restarting`,
@@ -999,10 +1008,6 @@ but needs `CAP_SYS_ADMIN`.
 
 ## Open questions
 
-- The packages' names. `without-watch` names its contents but is broad;
-  `without-fswatch` is narrower.
-  `without-process` could be `without-subprocess`, which is the stdlib's word,
-  though the package is about a child's whole tree rather than one `Popen`.
 - Whether `restarting` should hand the child's process group the terminal's foreground
   (`tcsetpgrp`, as a shell does) so a `breakpoint()` works,
   at the cost of Ctrl+C then reaching the child rather than the supervisor.
@@ -1027,5 +1032,5 @@ but needs `CAP_SYS_ADMIN`.
 - [ ] The macOS and Windows backends, with per-platform coverage pragmas.
 - [ ] `without-site`'s dev server on `watch`, and watchfiles dropped from both packages' dependencies.
 - [ ] `gitignored`, with `pathspec` as a dependency.
-- [ ] `without-process` (`Stop`, `spawned`, `restarting`), tested on every platform, with the benchmark harness's server fixture moved onto `spawned`.
+- [ ] `without-subprocess` (`Stop`, `spawned`, `restarting`), tested on every platform, with the benchmark harness's server fixture moved onto `spawned`.
 - [ ] The command, `just watch` and `just blog` moved onto it, and watchfiles dropped from the workspace.
