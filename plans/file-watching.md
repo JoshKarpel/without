@@ -195,7 +195,8 @@ It costs a walk and memory, measured on this repository (Python 3.15, warm cache
 | Everything | 11,925 | 1,959 | 669 ms | 18.1 MB | ~1.5 KB |
 
 Most of each entry is its `Path` key, so keying by `str` is the first lever if it matters.
-The bigger lever is pruning, which is why `watch` prunes conventional directories by default.
+The bigger lever is pruning,
+which is why `watch` prunes conventional and git-ignored paths by default.
 The walk itself is not new: a recursive inotify watcher has to visit every directory
 at start to place its watches, so the snapshot adds a `stat` per file and holding the result.
 
@@ -314,26 +315,44 @@ The watcher ships a few, composed rather than configured:
 
 - `named(*names)` and `matching(*patterns)`, on a path's final component
   (`fnmatch` patterns), and `any_of(*prunes)` to combine them.
-- `CONVENTIONAL`, the default for `watch`:
-  version-control and virtual-environment directories, tool caches,
+- `CONVENTIONAL`: version-control and virtual-environment directories, tool caches,
   and editor temporary files, after watchfiles' `DefaultFilter` list
   with `.ruff_cache` added.
-- `gitignored(root)`, which reads every `.gitignore` that applies to `root`,
-  each scoped to its own directory, plus `.git/info/exclude`.
-  That is the files in `root` and every unpruned directory below it,
-  and also those in its ancestors up to the repository's top level
-  (the directory holding `.git`),
-  since watching `packages/` is still governed by the repository's own `.gitignore`.
+- `gitignored(*roots)`, which reads every ignore file that applies to each root,
+  each scoped to its own directory.
+  That is the `.gitignore` in the root and in every unpruned directory below it,
+  those in its ancestors up to the repository's top level
+  (since watching `packages/` is still governed by the repository's own `.gitignore`),
+  the repository's `info/exclude`,
+  and the user's global ignore file at git's default location
+  (`$XDG_CONFIG_HOME/git/ignore`, else `~/.config/git/ignore`).
+  The top level is the nearest ancestor holding a `.git`,
+  which in a worktree is a file naming the git directory rather than the directory itself,
+  and there `info/exclude` lives in the common git directory, not the worktree's own.
   gitignore's pattern syntax is an external standard
   (negation, anchoring, directory-only patterns, `**`),
   so matching goes through [`pathspec`](https://pypi.org/project/pathspec/)'s `GitIgnoreSpec`
   rather than a hand-rolled copy.
-  Respecting `.gitignore` is what most watching of a source tree wants,
-  so pathspec is an ordinary dependency of the package rather than an extra:
-  it is pure Python with no required dependencies and releases since 2013,
-  and the one alternative, asking git, is weighed under the alternatives.
-  pathspec matches patterns but does not discover `.gitignore` files;
+  pathspec matches patterns but does not discover ignore files;
   that walk is ours.
+
+The default for `watch` is both:
+`CONVENTIONAL` plus `gitignored` over the roots it was given,
+since a watched source tree is almost always a git repository
+and what git ignores is what a developer expects a watcher to ignore too.
+A root no repository holds (a ConfigMap mount) finds no ignore files
+beyond the global one, and the global one's patterns are about source trees,
+so it prunes nothing that matters there.
+A caller opts out by passing `prune` explicitly, `prune=CONVENTIONAL` for instance.
+The default is why pathspec is an ordinary dependency of the package rather than an extra:
+every default `watch` uses it.
+It is pure Python with no required dependencies and releases since 2013,
+and the one alternative, asking git, is weighed under the alternatives.
+
+A root the caller names is watched even when git ignores it:
+watching a build's output directory is a deliberate choice that no `.gitignore` overrides.
+So `gitignored` skips a root that is itself ignored, or under an ignored directory,
+rather than pruning everything beneath it.
 
 A `.gitignore` edited during a watch changes what should be pruned.
 `gitignored` reads the files once, so an edit takes effect on restart;
@@ -347,7 +366,7 @@ and on each settled batch stops it and runs it again,
 which is what `just blog` needs from watchfiles today.
 A command that exits by itself (`just test`) is run again on the next batch.
 `--path` (repeatable, default `.`) names the roots,
-`--prune` and `--gitignore` choose prunes,
+`--prune` adds prunes to the default and `--no-gitignore` drops `gitignored` from it,
 `--poll 300ms` chooses the polling backend,
 and `--select` keeps only changes whose final component matches a pattern,
 so `--select '*.py'` is watchfiles' `--filter python`.
@@ -643,7 +662,7 @@ The serial owner of the snapshot, and the one place the feedback edge is closed:
 ```python
 async def watch(
     *roots: Path,
-    prune: Prune = CONVENTIONAL,
+    prune: Prune | None = None,  # None is any_of(CONVENTIONAL, gitignored(*roots))
     quiet: timedelta = timedelta(milliseconds=50),
     max_wait: timedelta = timedelta(milliseconds=1600),
     max_hints: int = 10_000,
@@ -651,6 +670,8 @@ async def watch(
 ) -> AsyncIterator[frozenset[Change]]:
     """Each settled batch of changes under `roots`, at absolute paths, after an initial snapshot."""
     roots = tuple(root.absolute() for root in roots)
+    if prune is None:
+        prune = any_of(CONVENTIONAL, await asyncio.to_thread(gitignored, *roots))
     backend = backend or native()
     snapshot = survey(...).entries  # the initial walk of every root
     desired = Latest(directories(snapshot))  # a latest-wins value, read as a stream
@@ -693,12 +714,15 @@ CONVENTIONAL = any_of(
 )
 
 
-def gitignored(root: Path) -> Prune:
+def gitignored(*roots: Path) -> Prune:
     """
-    True for a path some `.gitignore` applying to `root` (in it, below it, or in an ancestor
-    up to the repository's top level) or `.git/info/exclude` ignores, each file's patterns
-    scoped to its own directory and matched by `pathspec.GitIgnoreSpec`.
-    Read once: an edit to a `.gitignore` takes effect on restart.
+    True for a path some ignore file applying to its root ignores: a `.gitignore` in the
+    root, below it, or in an ancestor up to the repository's top level, the repository's
+    `info/exclude`, or the global ignore file at git's default location. Each file's
+    patterns are scoped to its own directory and matched by `pathspec.GitIgnoreSpec`.
+
+    The files are read here, once, so the returned predicate does no I/O and an edit
+    takes effect on restart. A root git ignores is skipped rather than pruned whole.
     """
 ```
 
@@ -771,7 +795,7 @@ async def supervise(command: Sequence[str], batches: Stream[frozenset[Change]], 
 ```
 
 ```text
-$ without-watch --path packages/ --gitignore --select '*.py' -- python -m integration.blog
+$ without-watch --path packages/ --select '*.py' -- python -m integration.blog
 $ without-watch --path /mnt/shared --poll 300ms -- just test
 ```
 
@@ -818,7 +842,7 @@ but each backend then carries its own state machine for its own quirks,
 and the contract promises what FSEvents cannot deliver reliably.
 
 **Asking git what it ignores** (`git check-ignore --stdin`, or `git ls-files --ignored`)
-would match git exactly, including the user's global excludes file,
+would match git exactly, including a global ignore file moved by `core.excludesFile`,
 but needs git installed, a repository around the root, and a process to talk to.
 
 **kqueue on macOS** is in the stdlib and pollable,
@@ -853,7 +877,8 @@ but needs `CAP_SYS_ADMIN`.
   The watcher collects hints into a `set`.
 - The Linux watch set is fed back as the latest desired directory set and reconciled,
   adds before removes.
-- `watch` prunes `CONVENTIONAL` paths by default;
+- `watch` prunes `CONVENTIONAL` and `gitignored` paths by default,
+  and a root the caller names is watched even when git ignores it.
   gitignore matching uses `pathspec`, an ordinary dependency.
 - Polling is a backend the caller chooses, per mount, with no automatic switch to it.
 - The restart command is parsed with `without-cli` behind a `cli` extra.
@@ -862,10 +887,9 @@ but needs `CAP_SYS_ADMIN`.
 
 - The package's name. `without-watch` names its contents but is broad;
   `without-fswatch` is narrower.
-- Whether `watch`'s default prune adds `gitignored` for each root to `CONVENTIONAL`.
-  It would make the common case need no argument,
-  at the cost of reading `.gitignore` files for a root no repository holds
-  (a ConfigMap mount), where it finds none and prunes nothing.
+- Whether `gitignored` honors a global ignore file moved by `core.excludesFile`.
+  Finding it means reading git's configuration files (with their includes),
+  where the default location needs none.
 - The default `max_hints`, to settle by measurement in the `debounce` slice.
 - Whether `without-streams` already wants a latest-wins value with a stream view
   (the `Latest` in the loop sketch), or whether it stays private to the watcher until a second user appears.
