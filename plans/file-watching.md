@@ -136,7 +136,15 @@ in batches of `frozenset[Change]`.
 `watch` makes each root absolute where it enters (`Path.absolute()`, not `resolve()`,
 so a root reached through a symlink keeps its spelling),
 and a backend reporting a resolved path maps it back.
+The survey follows a symlink at a root itself (`stat`, where everything below it gets `lstat`),
+since a root named `current` that links to `releases/v2` would otherwise be a lone symlink
+with nothing under it walked or watched.
 A caller never reassembles a path from a relative one and its own knowledge of the roots.
+A root may be a file (`without-site`'s dev server watches `style.css` beside `content/`):
+no platform watches a file well (inotify and Windows need a directory,
+and an editor replaces a file by renaming over it),
+so the backend watches the file's parent,
+and `plan` drops hints for the parent's other children.
 
 A batch is a set because a `Change` describes the net difference
 between the tree before a burst and after it, not the history inside it.
@@ -170,9 +178,13 @@ and the two kinds differ in depth, not in what sort of path they carry:
 - `Rescan(path)`: everything under this path,
   for when the backend has lost track of what happened there.
   That is overflow (`Q_OVERFLOW`, `MustScanSubDirs`, a zero-byte Windows read),
-  the root itself moving (`RootChanged`),
-  a new Linux watch (the race in [the feedback section](#feeding-back-the-desired-directories)),
-  and every tick of the polling backend.
+  the root itself moving (`RootChanged`, or `IN_MOVE_SELF` or `IN_DELETE_SELF` on a root's `wd`),
+  a new Linux watch or one rebound to a renamed directory
+  (the race in [the feedback section](#feeding-back-the-desired-directories)),
+  every tick of the polling backend,
+  and every backend's start: each emits a `Rescan` of every root once its watch is in place,
+  since `watch` takes its initial snapshot before the backend runs,
+  and a change between the two would otherwise never be reported.
 
 A hint is never the answer; the filesystem is.
 Nothing about hints reaches a consumer of `watch`, so the type system need not
@@ -182,6 +194,12 @@ promise that a `Touched` path is a file: the survey stats it and finds out.
 
 The watcher keeps a **snapshot** of the watched tree,
 each path mapped to an `Entry` of `(inode, size, mtime_ns, is_dir)` from `lstat`.
+A directory's entry keeps its inode and zeroes its size and mtime:
+both move whenever an entry inside it is added or removed,
+which that entry's own `Change` already reports,
+and only some surveys re-stat the parent (a `LISTING` does, an `ENTRY` of a deleted file does not),
+so keeping them would leave the snapshot's copy stale
+and report the parent `MODIFIED` on one backend and not another for the same edit.
 A settled batch of hints becomes a **survey**,
 the set of paths to re-stat and subtrees to re-walk,
 and the stat results become an **observation**.
@@ -193,6 +211,9 @@ A directory the diff reports as added, or as replaced (its inode changed),
 is walked in full on the next pass,
 which repeats until no new directory appears,
 so a tree copied in all at once is seen whole.
+A path two passes both report keeps one net `Change`,
+measured against the snapshot the burst began with:
+a directory the first pass `ADDED` is not also `MODIFIED` because the walk re-stated it.
 
 Every spelling in the snapshot comes from the filesystem, never from a hint.
 On a case-insensitive filesystem (the default on macOS and Windows)
@@ -252,8 +273,9 @@ at start to place its watches, so the snapshot adds a `stat` per file and holdin
 
 Linux is the one backend whose source needs state from downstream:
 which directories to hold watches on.
-That set is a function of the snapshot,
-`directories(snapshot)`, every directory the caller's `prune` keeps,
+That set is a function of the snapshot and the roots,
+`directories(snapshot, roots)`, every directory the caller's `prune` keeps
+and the parent of each root that is a file,
 so the watcher feeds it back as a stream of desired sets,
 and the Linux backend reconciles its watches against the latest one,
 the way a Kubernetes controller reconciles against a spec.
@@ -280,6 +302,13 @@ so reconcile adds the desired paths first,
 rebinds a returned `wd` that is already in the table,
 and only then removes the `wd`s no desired path claimed.
 Removing first would drop the watch the rename kept.
+A rebind emits `Rescan` of the new path, as a new watch does:
+until it lands, the table still files the `wd` under the old path,
+so an edit inside the renamed directory after the walk that found it
+arrives as a hint under a path that no longer exists and matches nothing.
+Every `add_watch` passes `IN_ONLYDIR | IN_DONT_FOLLOW`,
+so a directory replaced by a symlink between the walk and the reconcile
+fails to watch rather than watching whatever the symlink points at.
 
 ### Polling
 
@@ -352,9 +381,16 @@ so it is tested without a clock.
 
 ### Prune predicates
 
-A `Prune` is a predicate on an absolute path:
+A `Prune` is a predicate on an absolute path and whether `lstat` found a directory there:
 true means that path and everything under it is neither watched, listed, nor reported.
 It applies to files as well as directories, so one predicate covers `.git` and `*.pyc`.
+It is told which one it has because gitignore's directory-only patterns need to know:
+`pathspec` matches `build/` against `build/x` and `build/`, but not against `build`,
+so a predicate that saw only the path would leave each such directory itself unpruned,
+reporting a `dist` or `mutants` directory created and removed by every build
+(this repository's `.gitignore` writes most of its directories that way).
+`survey` passes what it stats,
+and `plan` drops a hint under a directory the snapshot holds and the predicate prunes.
 Pruning is not selecting:
 which changes a consumer cares about (only `*.py`, say) is a filter on the batches,
 downstream of `watch`, and pruned paths cost nothing upstream of it.
@@ -431,7 +467,12 @@ and waits on the exit with no timeout.
 A probe on Linux and Python 3.15 shows both halves.
 `sh -c 'sleep 300 & echo $!; wait'` signalled by pid exits,
 and its background `sleep` stays alive;
-started with `process_group=0` and stopped with `os.killpg`, the `sleep` dies with it.
+started with `process_group=0` and stopped with `os.killpg(SIGTERM)`, the `sleep` dies with it.
+With `os.killpg(SIGINT)` the shell exits and the `sleep` survives,
+since a non-interactive shell starts its background jobs with `SIGINT` ignored,
+and only the group's `SIGKILL` ends it.
+So a stop always ends by killing the group, even when the leader exits within the grace,
+since the leader's exit says nothing about the rest of its group.
 
 Nothing about this is file-specific, so it is a package of its own, `without-subprocess`,
 whose subject is the lifetime of a child process this one starts, tree and all.
@@ -445,12 +486,17 @@ It holds:
   the signal every process in it gets (`SIGINT` on POSIX, so Python runs its `finally` blocks
   and a profiler writes its profile; `CTRL_BREAK_EVENT` on Windows),
   and the `grace` to wait before killing them all.
+  A shell's background job ignores `SIGINT`,
+  so a command that starts one waits out the full grace on every stop,
+  and a caller with such a command passes `Stop(signal=SIGTERM)`.
 - `spawned(command, stop=...)`, an async context manager holding the command
   in a process group of its own,
   `process_group=0` on POSIX and `CREATE_NEW_PROCESS_GROUP`
   plus a Job Object with kill-on-close on Windows.
-  On exit, cancellation included, it signals the group, waits out the grace,
-  kills the group, and reaps the child, so no exit path leaves a process behind.
+  On exit, cancellation included, it signals the group,
+  waits for the leader's exit for at most the grace,
+  kills the group whether or not the leader has exited,
+  and reaps the child, so no exit path leaves a process behind.
   The stop is shielded, and a second cancellation (a second Ctrl+C) skips to the kill.
 - `restarting(command, triggers, stop=..., interactive=False)`, built on `spawned`,
   which runs the command, stops and reruns it on each trigger,
@@ -482,11 +528,20 @@ watchfiles does not meet this, because it leaves the child in the supervisor's p
 which is also why it orphans the child's children.
 `interactive=True` hands the terminal over the way a shell does:
 when stdin is a terminal, the child's group becomes the foreground group (`tcsetpgrp`)
-once it starts, and the supervisor takes the terminal back before each stop,
+once it starts, and the supervisor takes the terminal back before each stop
+and as soon as a run ends on its own,
 ignoring `SIGTTOU` while it is in the background.
+Otherwise a run that crashed would leave the foreground on a group with no members,
+and a Ctrl+C while `restarting` waits for the next trigger would reach nobody.
 A `breakpoint()` then prompts, and Ctrl+C reaches the child rather than the supervisor,
 so a run that ends from Ctrl+C while it holds the terminal ends `restarting` too,
 which is what the person pressing it meant.
+The supervisor sees only the exit status,
+so it reads a run killed by `SIGINT` (or exiting 130, a shell's report of one) as Ctrl+C.
+A child that catches the interrupt and exits cleanly
+(`integration.blog` suppresses `KeyboardInterrupt` and exits 0) looks like a run that ended on its own,
+so `restarting` waits for the next trigger,
+and a second Ctrl+C, now that the supervisor holds the terminal again, ends it.
 It is off by default, since it makes a run's behavior depend on whether stdin is a terminal,
 and it does nothing on Windows, where a child in its own process group
 already reads the console and only Ctrl+C is withheld from it
@@ -599,7 +654,11 @@ async def debounce(source, *, quiet, max_wait, max_items, into=list, add=list.ap
                 pending = asyncio.ensure_future(anext(iterator))
             yield burst
     finally:
+        # Await the cancelled pull, so the source's own cleanup (a backend closing its fd)
+        # has run by the time `debounce` is closed, as `spool`'s `background_task` does.
         pending.cancel()
+        with suppress(asyncio.CancelledError, StopAsyncIteration):
+            await pending
 ```
 
 The end of the source (`StopAsyncIteration` from `pending`)
@@ -622,8 +681,11 @@ class Change:
     kind: Kind
 
 
-type Prune = Callable[[Path], bool]
-"""True for an absolute path that, with everything under it, is neither watched nor reported."""
+type Prune = Callable[[Path, bool], bool]
+"""
+True for an absolute path that, with everything under it, is neither watched nor
+reported, given whether `lstat` found a directory there.
+"""
 ```
 
 And at the backend layer, which only a backend author sees:
@@ -654,6 +716,11 @@ type Backend = Callable[[tuple[Path, ...], Stream[frozenset[Path]]], Stream[Hint
 ```python
 @dataclass(frozen=True, slots=True)
 class Entry:
+    """
+    What `lstat` says about one path. A directory's `size` and `mtime_ns` are zero, since
+    they move with every entry added or removed inside it, which that entry reports.
+    """
+
     inode: int
     size: int
     mtime_ns: int
@@ -732,8 +799,18 @@ def unexplored(observation: Observation, applied: Applied) -> Survey:
     """
 
 
-def directories(snapshot: Snapshot) -> frozenset[Path]:
-    return frozenset(path for path, entry in snapshot.items() if entry.is_dir)
+def merge(earlier: frozenset[Change], later: frozenset[Change]) -> frozenset[Change]:
+    """
+    One net `Change` per path across the passes of one burst: a path `ADDED` by an
+    earlier pass stays `ADDED` when a later pass finds it modified, and one added and then
+    removed within the burst is not reported.
+    """
+
+
+def directories(snapshot: Snapshot, roots: tuple[Path, ...]) -> frozenset[Path]:
+    """Every directory the snapshot holds, and the parent of each root that is a file."""
+    held = frozenset(path for path, entry in snapshot.items() if entry.is_dir)
+    return held | {root.parent for root in roots if root in snapshot and root not in held}
 ```
 
 ### The Linux backend
@@ -756,8 +833,9 @@ def parse(data: bytes) -> tuple[RawEvent, ...]:
 
 def to_hints(table: frozendict[int, Path], events: Iterable[RawEvent], roots: tuple[Path, ...]) -> tuple[Hint, ...]:
     """
-    `Q_OVERFLOW` is a `Rescan` of every root; any other event with a name is `Touched`
-    at its absolute path, a new directory included, since the survey walks one it finds.
+    `Q_OVERFLOW` is a `Rescan` of every root, and `IN_MOVE_SELF` or `IN_DELETE_SELF` on a
+    root's `wd` is a `Rescan` of that root; any other event with a name is `Touched` at
+    its absolute path, a new directory included, since the survey walks one it finds.
     An event whose `wd` the table no longer holds (one queued before its `IGNORED`) is dropped.
     """
 
@@ -779,8 +857,9 @@ def reconcile(table: frozendict[int, Path], desired: frozenset[Path], added: fro
 async def inotify(roots: tuple[Path, ...], desired: Stream[frozenset[Path]]) -> AsyncIterator[Hint]:
     """
     Read the fd with `add_reader` and, concurrently, reconcile the watches against each
-    desired set: add first, record the returned `wd`s, then remove. Each new watch
-    emits a `Rescan` of its directory.
+    desired set: add first (`IN_ONLYDIR | IN_DONT_FOLLOW`), record the returned `wd`s,
+    then remove. Each new watch, and each `wd` rebound to a new path, emits a `Rescan`
+    of its directory.
     """
 ```
 
@@ -791,12 +870,16 @@ async def fsevents(roots: tuple[Path, ...], desired: Stream[frozenset[Path]]) ->
     """
     One recursive FSEvents stream; the callback hands batches over with
     `call_soon_threadsafe`, and each reported path is mapped back onto its root as given,
-    from the root's resolved spelling found once with `F_GETPATH`.
+    from the root's resolved spelling found once with `F_GETPATH`. A `Rescan` of every
+    root once the stream has started.
     """
 
 
 async def read_directory_changes(roots: tuple[Path, ...], desired: Stream[frozenset[Path]]) -> AsyncIterator[Hint]:
-    """One blocking `ReadDirectoryChangesW` per root through `stream_from_blocking`, cancelled with `CancelIoEx`."""
+    """
+    One blocking `ReadDirectoryChangesW` per root through `stream_from_blocking`, cancelled
+    with `CancelIoEx`, and a `Rescan` of every root once the first call is issued.
+    """
 
 
 def polling(every: timedelta) -> Backend:
@@ -833,17 +916,17 @@ async def watch(
         prune = any_of(CONVENTIONAL, await asyncio.to_thread(gitignored, *roots))
     backend = backend or native()
     snapshot = survey(...).entries  # the initial walk of every root
-    desired = Latest(directories(snapshot))  # a latest-wins value read as a stream, private to the watcher
-    hints = backend(roots, desired.stream())
+    desired = Latest(directories(snapshot, roots))  # a latest-wins value read as a stream, private to the watcher
+    hints = backend(roots, desired.stream())  # opens with a `Rescan` of each root once its watch is in place
     async for burst in debounce(hints, quiet=quiet, max_wait=max_wait, max_items=max_hints, into=set, add=set.add):
         changes: frozenset[Change] = frozenset()
         pending = plan(snapshot, burst, roots, prune)
         while pending.regions:
             observation = await asyncio.to_thread(survey, OS, pending, prune)
             applied = apply(snapshot, observation)
-            snapshot, changes = applied.snapshot, changes | applied.changes
+            snapshot, changes = applied.snapshot, merge(changes, applied.changes)
             pending = unexplored(observation, applied)
-        desired.set(directories(snapshot))
+        desired.set(directories(snapshot, roots))
         if changes:
             yield changes
 ```
@@ -856,15 +939,15 @@ one region set per hop, since `stat` and `scandir` block on a slow filesystem.
 ```python
 def named(*names: str) -> Prune:
     wanted = frozenset(names)
-    return lambda path: path.name in wanted
+    return lambda path, is_dir: path.name in wanted
 
 
 def matching(*patterns: str) -> Prune:
-    return lambda path: any(fnmatch(path.name, pattern) for pattern in patterns)
+    return lambda path, is_dir: any(fnmatch(path.name, pattern) for pattern in patterns)
 
 
 def any_of(*prunes: Prune) -> Prune:
-    return lambda path: any(prune(path) for prune in prunes)
+    return lambda path, is_dir: any(prune(path, is_dir) for prune in prunes)
 
 
 CONVENTIONAL = any_of(
@@ -879,7 +962,8 @@ def gitignored(*roots: Path, global_ignore: Path | None = GIT_DEFAULT_GLOBAL_IGN
     True for a path some ignore file applying to its root ignores: a `.gitignore` in the
     root, below it, or in an ancestor up to the repository's top level, the repository's
     `info/exclude`, or `global_ignore`. Each file's patterns are scoped to its own
-    directory and matched by `pathspec.GitIgnoreSpec`.
+    directory and matched by `pathspec.GitIgnoreSpec`, a directory matched with a
+    trailing `/` so that a directory-only pattern (`build/`) prunes the directory itself.
 
     The files are read here, once, so the returned predicate does no I/O and an edit
     takes effect on restart. A root git ignores is skipped rather than pruned whole.
@@ -920,17 +1004,25 @@ so the snapshot reports it as modified with no ConfigMap-specific code.
 
 Mirroring a tree acts on each change.
 The paths are absolute, so the target path is one `relative_to` away,
-and the order comes from the paths: creations shallowest first,
-removals deepest first.
+and the order comes from the paths: every removal before any creation, removals
+deepest first, creations shallowest first.
+A `MODIFIED` path may have changed type (a file replaced by a directory, or the reverse),
+which no `Change` says, so `replace` clears whatever the destination holds before copying.
 
 ```python
+def order(change: Change) -> tuple[bool, int]:
+    """Removals first and deepest first, then everything else shallowest first."""
+    depth = len(change.path.parts)
+    return (change.kind is not Kind.REMOVED, depth if change.kind is not Kind.REMOVED else -depth)
+
+
 async def mirror(source: Path, target: Path, prune: Prune) -> None:
     async for batch in watch(source, prune=prune):
         for change in sorted(batch, key=order):
             destination = target / change.path.relative_to(source.absolute())
             match change.kind:
                 case Kind.ADDED | Kind.MODIFIED:
-                    await asyncio.to_thread(copy, change.path, destination)
+                    await asyncio.to_thread(replace, change.path, destination)
                 case Kind.REMOVED:
                     await asyncio.to_thread(remove, destination)
                 case _ as unreachable:
@@ -1076,7 +1168,7 @@ After `plan`, `survey`, `apply`, and `unexplored` run to quiescence on each burs
 - `ADDED` and `REMOVED` are exactly the net difference between fresh walks before and after the burst.
 - `MODIFIED` includes every modification in that net difference,
   and nothing beyond it except files a hint touched.
-- `directories(snapshot)` equals the walk's directories,
+- `directories(snapshot, roots)` equals the walk's directories (with each file root's parent),
   the set the Linux backend reconciles its watches toward.
 
 That hint generator is the contract between the backends and the core, written as code:
@@ -1193,7 +1285,12 @@ but needs `CAP_SYS_ADMIN`.
 - The `Latest` value on the feedback edge stays private to `without-watch`
   until a second user wants a latest-wins value with a stream view.
 - The Linux watch set is fed back as the latest desired directory set and reconciled,
-  adds before removes.
+  adds before removes, with a `Rescan` for each watch added or rebound.
+- Every backend opens with a `Rescan` of each root once its watch is in place.
+- A `Prune` is told whether its path is a directory, so gitignore's directory-only patterns
+  prune the directory itself.
+- A stop always ends by killing the group, since a shell's background jobs ignore `SIGINT`
+  and can outlive the leader.
 - `watch` prunes `CONVENTIONAL` and `gitignored` paths by default,
   and a root the caller names is watched even when git ignores it.
   gitignore matching uses `pathspec`, an ordinary dependency.
