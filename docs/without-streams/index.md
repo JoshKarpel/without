@@ -109,3 +109,21 @@ wakes to notice, rather than parking on a semaphore nobody will post to.
 `ticks` is the clock as a source: a stream of moments, one now and one every
 interval after, so *when* periodic work happens is a stream a caller supplies
 rather than a loop buried inside the work.
+
+### Batching in time
+
+`debounce` turns a stream into a stream of bursts: it yields every item of a burst
+once the source has been quiet for `quiet`, once `max_wait` has passed since the
+burst began, or once the burst holds `max_items`, whichever comes first. A file
+watcher uses it to turn a `git checkout`'s hundreds of events into one pass. All
+three bounds are required, since without `max_wait` a trickle faster than `quiet`
+never ends a burst, and without `max_items` a burst's memory is bounded only by
+time.
+
+The caller chooses what a burst is collected into (`into=set, add=set.add` for
+items that repeat and whose order means nothing), and owns each collection once it
+is yielded. Unlike lodash's and RxJS's debounce, which keep a burst's last item, it
+keeps all of them. When a burst ends is the pure `deadline`, so it is tested
+without a clock, and `debounce` itself keeps one pull of the source in flight
+rather than cancelling it on a timeout, since cancelling a pending `anext` closes
+an async generator.

@@ -412,10 +412,13 @@ Two constraints shape the implementation.
 A timeout around `anext()` on the source cancels it,
 and cancelling a pending `anext()` closes an async generator
 (`spool` is one too, so it cannot sit in between),
-so `debounce` keeps one pending `__anext__` task across timeouts,
+so `debounce` keeps a pull that outlives a burst's deadline for the next burst,
 waiting on it with `asyncio.wait(..., timeout=...)`, which does not cancel.
-That keeps backpressure (nothing is pulled while a burst is being consumed)
-without a queue.
+It starts a pull only when it wants the item,
+so a full burst is yielded with nothing pulled ahead,
+which keeps backpressure without a queue.
+`asyncio.wait` with no time left still returns an item that is ready,
+so a passed deadline is checked before waiting rather than left to the timeout.
 And when a burst ends is a pure function of two arrival times,
 so it is tested without a clock.
 
@@ -653,61 +656,11 @@ signatures are the proposal, bodies are elided where they say nothing new.
 
 ### Pre-step: `debounce` in `without-streams`
 
-```python
-def deadline(started: float, latest: float, quiet: timedelta, max_wait: timedelta) -> float:
-    """When a burst that began at `started` and last grew at `latest` ends, if nothing else arrives."""
-    return min(latest + quiet.total_seconds(), started + max_wait.total_seconds())
-
-
-@overload
-def debounce[T](
-    source: Stream[T], *, quiet: timedelta, max_wait: timedelta, max_items: int
-) -> AsyncIterator[list[T]]: ...
-@overload
-def debounce[T, B: Sized](
-    source: Stream[T],
-    *,
-    quiet: timedelta,
-    max_wait: timedelta,
-    max_items: int,
-    into: Callable[[], B],
-    add: Callable[[B, T], object],
-) -> AsyncIterator[B]: ...
-async def debounce(source, *, quiet, max_wait, max_items, into=list, add=list.append, clock=time.monotonic):
-    """
-    Every item of each burst from `source`, collected `into` a fresh collection the
-    caller then owns, once the source has been quiet for `quiet`, `max_wait` has passed
-    since the burst began, or the collection holds `max_items`.
-    """
-    if max_items < 1:
-        raise ValueError(f"max_items must be at least 1, but got {max_items}")
-    iterator = aiter(source)
-    pending = asyncio.ensure_future(anext(iterator))
-    try:
-        while True:
-            burst = into()
-            add(burst, await pending)  # an idle source costs nothing: no timer runs between bursts
-            started = latest = clock()
-            pending = asyncio.ensure_future(anext(iterator))
-            while len(burst) < max_items:
-                remaining = deadline(started, latest, quiet, max_wait) - clock()
-                done, _ = await asyncio.wait({pending}, timeout=max(remaining, 0))
-                if not done:
-                    break
-                add(burst, pending.result())
-                latest = clock()
-                pending = asyncio.ensure_future(anext(iterator))
-            yield burst
-    finally:
-        # Await the cancelled pull, so the source's own cleanup (a backend closing its fd)
-        # has run by the time `debounce` is closed, as `spool`'s `background_task` does.
-        pending.cancel()
-        with suppress(asyncio.CancelledError, StopAsyncIteration):
-            await pending
-```
-
-The end of the source (`StopAsyncIteration` from `pending`)
-flushes the burst in hand and ends the stream; the sketch elides it.
+Built: `deadline` and `debounce` in
+[`wiring.py`](../packages/without_streams/src/without_streams/wiring.py),
+with the tests in `packages/without_streams/tests/test_debounce.py`.
+`debounce` is a plain function that checks `max_items` at the call
+and returns the generator, so a bad bound fails where it is written.
 
 ### The vocabulary
 
@@ -1397,7 +1350,7 @@ and this one waits for a second consumer that needs it.
 
 ## Slices
 
-- [ ] `debounce` in `without-streams`: the pure `deadline`, the shell with its three bounds and its collection, and tests that run with no clock.
+- [x] `debounce` in `without-streams`: the pure `deadline`, the shell with its three bounds and its collection, and tests that run with no clock.
 - [ ] Probe FSEvents (including the paths it reports, their case, and `F_GETPATH` on a root spelled in another case), `ReadDirectoryChangesW` (including whether its handle stops a parent's rename, and whether a record names a file in another case or by its short name), and a Job Object (including console reads and Ctrl+C in a new process group) through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
 - [ ] The core (`plan`, `survey`, `apply`, `unexplored`), the model filesystem with its properties, the prunes, and the `polling` backend, tested on every platform.
 - [ ] The Linux backend, its pure half table-tested and property-tested against a model `wd` table, the real-filesystem state machine, `watch` itself with its first batch, and the open question on where that batch comes from settled by measurement.
