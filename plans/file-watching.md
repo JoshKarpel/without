@@ -90,7 +90,12 @@ Renames are `ItemRenamed` with no reliable pairing,
 overflow is `MustScanSubDirs`,
 and `WatchRoot` adds `RootChanged` when the root itself moves.
 The paths are expected to be resolved ones (`/private/var/...` for a root under `/var`),
+in the case the filesystem stores,
 which the backend maps back onto the root as the caller spelled it.
+So it finds the root's own resolved spelling once at start
+(`fcntl` with `F_GETPATH` on the root, since `os.path.realpath` follows symlinks
+but is not expected to correct case),
+or a root given as `~/Projects` for `~/projects` would match no reported path.
 The alternative, the stdlib's `select.kqueue`,
 needs an open fd per *file* to see content changes,
 against a default soft limit of 256 fds, so it does not scale to a source tree.
@@ -106,6 +111,9 @@ FILE_NOTIFY_INFORMATION { NextEntryOffset, Action, FileNameLength, FileName (UTF
 `Action` is `ADDED`, `REMOVED`, `MODIFIED`,
 or a `RENAMED_OLD_NAME`/`RENAMED_NEW_NAME` pair,
 and nothing says whether the name is a file or a directory.
+Where a file has both a long name and an 8.3 short name,
+the record carries
+[one of them, "unspecified which one"](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-file_notify_information).
 On overflow the call succeeds with zero bytes,
 and a parent directory reports `MODIFIED` whenever its contents change.
 The call blocks, or completes through overlapped I/O.
@@ -185,6 +193,31 @@ A directory the diff reports as added, or as replaced (its inode changed),
 is walked in full on the next pass,
 which repeats until no new directory appears,
 so a tree copied in all at once is seen whole.
+
+Every spelling in the snapshot comes from the filesystem, never from a hint.
+On a case-insensitive filesystem (the default on macOS and Windows)
+`lstat("foo.txt")` succeeds when the file is `Foo.txt`,
+so surveying a hint in its own spelling would add a second key for one file,
+report it `ADDED`, and leave a phantom behind once the file is removed under its real name.
+Comparing names by some rule of our own cannot fix that:
+APFS also ignores Unicode normalization, NTFS folds case by a per-volume table,
+Windows may name a file by its 8.3 short name (`PROGRA~1`),
+and case sensitivity varies per volume and even per directory.
+So the filesystem answers it.
+`plan` gives a `Touched` path the snapshot already holds an `ENTRY`,
+and any other path a **lookup**:
+a `LISTING` of the nearest ancestor the snapshot holds, whose `scandir` supplies the spellings.
+The survey stats the hinted path one component below that ancestor
+and takes the listed child with the same inode as the one meant.
+If the hint reaches deeper than that child, or is a `Rescan`,
+the child is walked as a `TREE`,
+being a directory either new or held under another spelling.
+A path the filesystem no longer has matches nothing,
+and the listing reports it `REMOVED` under the snapshot's own spelling.
+Every created file is such a path, so a create costs a listing of its directory
+where it would otherwise cost one stat.
+On Linux the directory part of a hint comes from the `wd` table,
+already in the snapshot's spelling, so only a created entry takes the lookup.
 
 The snapshot is what decouples the platforms from the contract.
 It answers "what is different" rather than trusting "what was reported":
@@ -632,10 +665,22 @@ type Snapshot = frozendict[Path, Entry]
 
 class Depth(Enum):
     ENTRY = "entry"  # stat this path
+    LISTING = "listing"  # stat this path and its direct children
     TREE = "tree"  # stat everything under it
 
 
-type Survey = frozendict[Path, Depth]
+@dataclass(frozen=True, slots=True)
+class Survey:
+    regions: frozendict[Path, Depth]
+    lookups: frozendict[Path, frozenset[Path]]
+    """Hinted paths the snapshot holds no key for, by the `LISTING` region that spells them."""
+
+
+class Filesystem(Protocol):
+    """The two calls a survey makes: `os` in production, a model with its own name rules in tests."""
+
+    def lstat(self, path: Path) -> Entry | None: ...
+    def scandir(self, path: Path) -> Iterable[tuple[str, Entry]]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -644,7 +689,8 @@ class Observation:
 
     survey: Survey
     entries: frozendict[Path, Entry]
-    touched: frozenset[Path]
+    touched: frozenset[Path]  # in the filesystem's spelling
+    unwalked: frozenset[Path]  # listed children a lookup resolved to that need a walk
 
 
 @dataclass(frozen=True, slots=True)
@@ -657,13 +703,19 @@ def plan(snapshot: Snapshot, hints: Iterable[Hint], roots: tuple[Path, ...], pru
     """
     The least survey that answers every hint.
 
-    `Rescan` is a `TREE` and `Touched` is an `ENTRY`. Hints outside the roots or under a
-    pruned path are dropped, and a region inside another region's `TREE` is subsumed by it.
+    `Rescan` is a `TREE`. `Touched` is an `ENTRY` when the snapshot holds the path, and
+    otherwise a lookup under a `LISTING` of the nearest ancestor it holds; a `Rescan` of a
+    path the snapshot does not hold is a lookup whose match is then walked. Hints outside
+    the roots or under a pruned path are dropped, and a region inside another region's
+    `TREE` is subsumed by it.
     """
 
 
-def survey(regions: Survey, prune: Prune) -> Observation:
-    """The I/O half: `lstat` and `scandir` over each region, never following a symlink."""
+def survey(filesystem: Filesystem, regions: Survey, prune: Prune) -> Observation:
+    """
+    The I/O half: `lstat` and `scandir` over each region, never following a symlink, and
+    each lookup resolved to the listed child whose inode matches the hinted path's.
+    """
 
 
 def apply(snapshot: Snapshot, observation: Observation) -> Applied:
@@ -673,8 +725,11 @@ def apply(snapshot: Snapshot, observation: Observation) -> Applied:
     """
 
 
-def unexplored(applied: Applied) -> Survey:
-    """A `TREE` for every directory the last pass added or replaced, so the next pass walks it."""
+def unexplored(observation: Observation, applied: Applied) -> Survey:
+    """
+    A `TREE` for every directory the last pass added or replaced, and for every one a
+    lookup left unwalked, so the next pass walks it.
+    """
 
 
 def directories(snapshot: Snapshot) -> frozenset[Path]:
@@ -735,7 +790,8 @@ async def inotify(roots: tuple[Path, ...], desired: Stream[frozenset[Path]]) -> 
 async def fsevents(roots: tuple[Path, ...], desired: Stream[frozenset[Path]]) -> AsyncIterator[Hint]:
     """
     One recursive FSEvents stream; the callback hands batches over with
-    `call_soon_threadsafe`, and each reported path is mapped back onto its root as given.
+    `call_soon_threadsafe`, and each reported path is mapped back onto its root as given,
+    from the root's resolved spelling found once with `F_GETPATH`.
     """
 
 
@@ -781,11 +837,12 @@ async def watch(
     hints = backend(roots, desired.stream())
     async for burst in debounce(hints, quiet=quiet, max_wait=max_wait, max_items=max_hints, into=set, add=set.add):
         changes: frozenset[Change] = frozenset()
-        regions = plan(snapshot, burst, roots, prune)
-        while regions:
-            applied = apply(snapshot, await asyncio.to_thread(survey, regions, prune))
+        pending = plan(snapshot, burst, roots, prune)
+        while pending.regions:
+            observation = await asyncio.to_thread(survey, OS, pending, prune)
+            applied = apply(snapshot, observation)
             snapshot, changes = applied.snapshot, changes | applied.changes
-            regions = unexplored(applied)
+            pending = unexplored(observation, applied)
         desired.set(directories(snapshot))
         if changes:
             yield changes
@@ -978,6 +1035,76 @@ async for event in inotify_events(log_directory, mask=Mask.CLOSE_WRITE):
     ...
 ```
 
+## Testing
+
+The question to answer is whether the snapshot converges on the filesystem
+for anything a backend may honestly report.
+Its bugs live in interleavings
+(a rename into a directory still being created,
+a case-only rename in the same burst as a deletion)
+that nobody writes as an example,
+so the core is tested with properties over generated trees and edits.
+Hypothesis is already a dev dependency of the workspace.
+
+**The core, against a model filesystem, on every platform.**
+`survey` takes its `Filesystem` as an argument,
+so the tests pass an in-memory model:
+a tree of names with inodes, sizes, and mtimes,
+and a parameter for when two names are the same
+(exactly equal, equal ignoring case, equal ignoring case and Unicode normalization,
+and a short-name alias beside each long name).
+A case-insensitive tree is then tested on the Linux leg as thoroughly as anywhere.
+Each example generates a tree and a sequence of bursts of edits:
+create, a write that moves the mtime and one that does not, delete,
+rename a file or a directory, a rename that changes only case,
+replace a file with a directory, `mkdir -p` then a write inside, remove a subtree,
+move a subtree in from outside the roots or out of them, and edit a pruned path.
+For each burst it generates the hints a backend may honestly report:
+every changed path `Touched` in some spelling the model treats as the same,
+or under a `Rescan` of an ancestor in any such spelling (an overflow),
+or inside a directory the burst created, which the core walks unasked,
+with duplicates, spurious hints, and a parent's hint beside its child's mixed in.
+After `plan`, `survey`, `apply`, and `unexplored` run to quiescence on each burst:
+
+- The snapshot equals a fresh walk of the model: no phantoms, and every spelling the walk's.
+- `ADDED` and `REMOVED` are exactly the net difference between fresh walks before and after the burst.
+- `MODIFIED` includes every modification in that net difference,
+  and nothing beyond it except files a hint touched.
+- `directories(snapshot)` equals the walk's directories,
+  the set the Linux backend reconciles its watches toward.
+
+That hint generator is the contract between the backends and the core, written as code:
+a backend is correct when what it emits stays inside it,
+and the core is correct when it converges for anything inside it.
+Shrinking turns a failure into the smallest tree and burst that breaks it.
+The properties have to be shown able to fail:
+run against a `plan` that gives every `Touched` path an `ENTRY`,
+the case-insensitive model has to produce the phantom described above.
+
+**The Linux backend's pure half.**
+`to_hints` and `reconcile` run against a model of the `wd` table
+through generated renames, deletions, and new directories.
+After reconciling, the table holds exactly the desired directories,
+a renamed directory keeps its `wd`,
+and every event becomes hints inside the contract.
+
+**The whole watcher, against the real filesystem, on each CI leg.**
+A Hypothesis state machine (`RuleBasedStateMachine`) performs the same edits
+in a temporary directory that `watch` is watching,
+through the native backend and again through `polling`.
+Its invariant folds every `Change` seen so far into a set of paths
+and waits, on the next batch and under a deadline rather than a sleep,
+until that set equals a fresh walk.
+Temporary directories on macOS and Windows are case-insensitive by default,
+so there the case-only renames and other spellings run against the real platform,
+and the macOS one sits under `/var`, which exercises the root's resolved spelling.
+Each example costs real events and a settle,
+so the machine runs few examples per CI run and the model carries the breadth.
+
+**Mutation testing.**
+The core is pure, so `just mutate without-watch` runs it against the model's properties,
+and a mutant that survives there is a hole in the generator or the properties.
+
 ## Alternatives considered
 
 **Recursion inside the Linux backend**, adding a watch on each `CREATE|ISDIR` it reads,
@@ -996,6 +1123,16 @@ and the contract promises what FSEvents cannot deliver reliably.
 would match git exactly, including a global ignore file moved by `core.excludesFile`,
 but needs git installed, a repository around the root, and a process to talk to.
 
+**Keying the snapshot by a case-folded name** would make two spellings one key,
+but encodes one rule for every filesystem when each has its own
+(normalization on APFS, a per-volume table on NTFS, short names, case-sensitive volumes),
+and is wrong for a case-sensitive directory holding both `a` and `A`.
+
+**Asking the platform for each hint's real spelling**
+(`os.path.realpath` on Windows, `F_GETPATH` on macOS) costs an open per hint,
+and has no answer for a removed path,
+which is the one whose spelling the snapshot needs in order to drop it.
+
 **kqueue on macOS** is in the stdlib and pollable,
 but needs an fd per file, so it fails on any tree larger than the fd limit.
 
@@ -1006,7 +1143,8 @@ but needs `CAP_SYS_ADMIN`.
 
 - An initial walk of every root, and about 1.3 to 1.5 KB of memory per watched path
   as measured above.
-- Every burst re-stats what its hints name, where an event-translating watcher would not.
+- Every burst re-stats what its hints name, where an event-translating watcher would not,
+  and a path the snapshot does not hold (every created file) costs a listing of its directory.
 - A rename is a removal and an addition; nothing pairs them.
 - A pruned subtree is still reported by FSEvents and Windows, and filtered in `plan`.
   Only on Linux does pruning save watches.
@@ -1038,9 +1176,14 @@ but needs `CAP_SYS_ADMIN`.
   A distinct hint measured about 1.1 KB (11 MB for 10,000, mostly its `Path`),
   and this repository tracks 497 files, so a branch switch touching every one fits twenty times over.
   A burst past the bound costs an extra batch, not a lost change.
-- A `Touched` hint is one stat (`ENTRY`), and only `Rescan` or a directory found new or replaced
-  walks a subtree (`TREE`): every backend reports a directory's entries by their own paths,
-  so no hint needs a listing.
+- A `Touched` hint the snapshot holds is one stat (`ENTRY`),
+  and one it does not hold is looked up in a `LISTING` of its nearest held ancestor,
+  matched by inode, so every spelling in the snapshot is the filesystem's.
+  Only `Rescan`, a directory found new or replaced, or one a lookup reached past
+  walks a subtree (`TREE`).
+- The core is tested with Hypothesis properties against a model filesystem
+  whose name rules are a parameter,
+  and the whole watcher with a state machine against the real filesystem on each CI leg.
 - The `Latest` value on the feedback edge stays private to `without-watch`
   until a second user wants a latest-wins value with a stream view.
 - The Linux watch set is fed back as the latest desired directory set and reconciled,
@@ -1063,10 +1206,10 @@ but needs `CAP_SYS_ADMIN`.
 ## Slices
 
 - [ ] `debounce` in `without-streams`: the pure `deadline`, the shell with its three bounds and its collection, and tests that run with no clock.
-- [ ] Probe FSEvents (including the paths it reports), `ReadDirectoryChangesW` (including whether its handle stops a parent's rename), and a Job Object (including console reads and Ctrl+C in a new process group) through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
-- [ ] The core (`plan`, `survey`, `apply`, `unexplored`), the prunes, and the `polling` backend, tested on every platform.
-- [ ] The Linux backend, its pure half table-tested, and `watch` replacing watchfiles in `without-configmap`.
-- [ ] The macOS and Windows backends, with per-platform coverage pragmas.
+- [ ] Probe FSEvents (including the paths it reports, their case, and `F_GETPATH` on a root spelled in another case), `ReadDirectoryChangesW` (including whether its handle stops a parent's rename, and whether a record names a file in another case or by its short name), and a Job Object (including console reads and Ctrl+C in a new process group) through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
+- [ ] The core (`plan`, `survey`, `apply`, `unexplored`), the model filesystem with its properties, the prunes, and the `polling` backend, tested on every platform.
+- [ ] The Linux backend, its pure half table-tested and property-tested against a model `wd` table, the real-filesystem state machine, and `watch` replacing watchfiles in `without-configmap`.
+- [ ] The macOS and Windows backends under the same state machine, with per-platform coverage pragmas.
 - [ ] `without-site`'s dev server on `watch`, and watchfiles dropped from both packages' dependencies.
 - [ ] `gitignored`, with `pathspec` as a dependency.
 - [ ] `without-subprocess` (`Stop`, `spawned`, `restarting`), tested on every platform, with the benchmark harness's server fixture moved onto `spawned`.
