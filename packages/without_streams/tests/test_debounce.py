@@ -111,9 +111,11 @@ async def test_a_full_burst_is_yielded_with_nothing_pulled_ahead() -> None:
     pulled: list[int] = []
 
     async def counting() -> AsyncIterator[int]:
-        for item in range(100):
+        item = 0
+        while True:
             pulled.append(item)
             yield item
+            item += 1
 
     bursts = debounce(counting(), quiet=LONG, max_wait=LONG, max_items=3)
 
