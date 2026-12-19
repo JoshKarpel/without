@@ -1014,11 +1014,17 @@ A test drives the core with no backend and no kernel:
 
 ```python
 def test_a_rename_is_a_removal_and_an_addition() -> None:
-    before = frozendict({Path("/r/a"): Entry(inode=7, size=3, mtime_ns=11, is_dir=False)})
+    root = Entry(inode=2, size=64, mtime_ns=5, is_dir=True)
+    file = Entry(inode=7, size=3, mtime_ns=11, is_dir=False)
+    before = frozendict({Path("/r"): root, Path("/r/a"): file})
     observation = Observation(
-        survey=frozendict({Path("/r/a"): Depth.ENTRY, Path("/r/b"): Depth.ENTRY}),
-        entries=frozendict({Path("/r/b"): Entry(inode=7, size=3, mtime_ns=11, is_dir=False)}),
-        touched=frozenset(),
+        survey=Survey(
+            regions=frozendict({Path("/r"): Depth.LISTING}),
+            lookups=frozendict({Path("/r"): frozenset({Path("/r/b")})}),
+        ),
+        entries=frozendict({Path("/r"): root, Path("/r/b"): file}),
+        touched=frozenset({Path("/r/b")}),
+        unwalked=frozenset(),
     )
     assert apply(before, observation).changes == {
         Change(Path("/r/a"), Kind.REMOVED),
