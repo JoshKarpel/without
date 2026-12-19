@@ -5,17 +5,16 @@ A file watcher for the `without` family:
 a stream of settled batches of filesystem changes under a set of roots,
 on Linux, macOS, and Windows,
 built on the operating systems' own interfaces through `ctypes`,
-with no compiled extension and no async framework underneath.
+with no compiled extension and no async framework underneath,
+and a command that restarts a process on each batch.
 It replaces [watchfiles](https://github.com/samuelcolvin/watchfiles)
-in `without-configmap` and in `without-site`'s dev server,
+in `without-configmap`, in `without-site`'s dev server,
+and in the `just watch` and `just blog` recipes,
 and it starts by adding a generic `debounce` to `without-streams`,
 which the watcher composes rather than owns.
 This plan covers the contract, the layers, a code sketch of each
 (including consumers that do and don't care what changed),
-and the slices to build.
-It does not cover restarting a process on change
-(what the `watchfiles` command does for `just watch` and `just blog`),
-which is process supervision rather than watching.
+the prune predicates it ships, the command, and the slices to build.
 
 ## Why not watchfiles, or another package
 
@@ -88,6 +87,8 @@ in no stated order.
 Renames are `ItemRenamed` with no reliable pairing,
 overflow is `MustScanSubDirs`,
 and `WatchRoot` adds `RootChanged` when the root itself moves.
+The paths are expected to be resolved ones (`/private/var/...` for a root under `/var`),
+which the backend maps back onto the root as the caller spelled it.
 The alternative, the stdlib's `select.kqueue`,
 needs an open fd per *file* to see content changes,
 against a default soft limit of 256 fds, so it does not scale to a source tree.
@@ -101,7 +102,8 @@ FILE_NOTIFY_INFORMATION { NextEntryOffset, Action, FileNameLength, FileName (UTF
 ```
 
 `Action` is `ADDED`, `REMOVED`, `MODIFIED`,
-or a `RENAMED_OLD_NAME`/`RENAMED_NEW_NAME` pair.
+or a `RENAMED_OLD_NAME`/`RENAMED_NEW_NAME` pair,
+and nothing says whether the name is a file or a directory.
 On overflow the call succeeds with zero bytes,
 and a parent directory reports `MODIFIED` whenever its contents change.
 The call blocks, or completes through overlapped I/O.
@@ -110,23 +112,57 @@ The call blocks, or completes through overlapped I/O.
 > Only the Linux path has been run.
 > FSEvents and `ReadDirectoryChangesW` through `ctypes` are believed workable
 > (ctypes takes the GIL for a callback on a foreign thread)
-> but are unverified, which is why probing them is the first watcher slice.
+> but are unverified, as is FSEvents reporting resolved paths,
+> which is why probing them is the first watcher slice.
 
 ## The shape
 
-### Hints, not events
+### What a consumer sees: absolute paths and net changes
 
-The three platforms report different things for one edit:
+A consumer of `watch` sees one type,
+`Change(path, kind)` with `kind` one of `ADDED`, `REMOVED`, or `MODIFIED`,
+in batches of `frozenset[Change]`.
+`path` is always absolute, under the root as the caller spelled it:
+`watch` makes each root absolute where it enters (`Path.absolute()`, not `resolve()`,
+so a root reached through a symlink keeps its spelling),
+and a backend reporting a resolved path maps it back.
+A caller never reassembles a path from a relative one and its own knowledge of the roots.
+
+A batch is a set because a `Change` describes the net difference
+between the tree before a burst and after it, not the history inside it.
+Removing `a` then adding `b` and the reverse end in the same tree,
+and FSEvents could not say which happened first anyway.
+A rename is `REMOVED` for the old path and `ADDED` for the new,
+a rename over an existing file is `REMOVED` for the old path and `MODIFIED` for the target,
+and a swap of two files is `MODIFIED` for both, since each path's inode changed.
+A consumer that needs an order to apply changes in
+(parents before children, say) derives it from the paths.
+
+### Hints: what a backend says
+
+Below that, at the layer a backend author sees,
+the three platforms report different things for one edit:
 FSEvents merges flags, Windows splits a rename across two records,
 and inotify reports `CLOSE_WRITE` where the others report a modification.
-A cross-platform contract built on their events
-would promise what only some backends provide.
+A contract built on their events would promise what only some backends provide.
 
-What every backend can honestly report is a **hint**:
-`Touched(path)`, this path may have changed,
-or `Rescan(path)`, something under here changed and the backend cannot say what.
-Overflow on every platform is `Rescan(root)`.
+What every backend can honestly report is a **hint**,
+and the two kinds differ in depth, not in what sort of path they carry:
+
+- `Touched(path)`: this path, and if it is a directory, its direct entries.
+  Any path the platform names becomes one, file or directory,
+  including a directory that was just created or moved in,
+  since Windows cannot say which it is.
+- `Rescan(path)`: everything under this path,
+  for when the backend has lost track of what happened there.
+  That is overflow (`Q_OVERFLOW`, `MustScanSubDirs`, a zero-byte Windows read),
+  the root itself moving (`RootChanged`),
+  a new Linux watch (the race in [the feedback section](#feeding-back-the-desired-directories)),
+  and every tick of the polling backend.
+
 A hint is never the answer; the filesystem is.
+Nothing about hints reaches a consumer of `watch`, so the type system need not
+promise that a `Touched` path is a file: the survey stats it and finds out.
 
 ### Snapshot and diff: the platform-independent core
 
@@ -136,19 +172,32 @@ A settled batch of hints becomes a **survey**,
 the set of paths to re-stat and directories to re-list,
 and the stat results become an **observation**.
 `apply(snapshot, observation)` is pure:
-it returns the next snapshot and the `Change`s between them
-(`ADDED`, `REMOVED`, `MODIFIED`).
+it returns the next snapshot and the `Change`s between them.
 A file the backend `Touched` counts as modified even when its stat did not move,
 since a same-size write inside one `mtime_ns` tick is otherwise invisible.
-
-This makes every platform's output identical for the same edits,
-and makes the hard cases ordinary:
-overflow is a `Rescan` of the root,
-a rename is a removal and an addition,
-and a polling backend is a timer that hints the root.
 A directory the diff reports as added is walked in full on the next pass,
 which repeats until no new directory appears,
 so a tree copied in all at once is seen whole.
+
+The snapshot is what decouples the platforms from the contract.
+It answers "what is different" rather than trusting "what was reported":
+Windows reporting a parent directory `MODIFIED` costs one listing of that directory
+and yields only the entries that differ, not the whole directory;
+an FSEvents record with created, modified, and removed all set
+yields whatever is true now;
+and overflow, renames, and polling need no code of their own.
+
+It costs a walk and memory, measured on this repository (Python 3.15, warm cache):
+
+| Tree | Paths | Directories | Walk | Memory | Per path |
+|---|---|---|---|---|---|
+| Pruned of `.git`, `.venv`, and caches | 631 | 139 | 27 ms | 0.8 MB | ~1.3 KB |
+| Everything | 11,925 | 1,959 | 669 ms | 18.1 MB | ~1.5 KB |
+
+Most of each entry is its `Path` key, so keying by `str` is the first lever if it matters.
+The bigger lever is pruning, which is why `watch` prunes conventional directories by default.
+The walk itself is not new: a recursive inotify watcher has to visit every directory
+at start to place its watches, so the snapshot adds a `stat` per file and holding the result.
 
 ### Feeding back the desired directories
 
@@ -189,27 +238,109 @@ A burst of hints (a `git checkout`, an editor's write-rename-chmod)
 should become one survey, not hundreds.
 That is a time-based batching of any stream, with nothing file-specific about it,
 so it is a combinator in `without-streams`:
-`debounce(source, quiet=..., max_wait=...)` yields a tuple of every item in a burst,
+`debounce(source, quiet=..., max_wait=..., max_items=...)` yields every item of a burst
 once the source has been quiet for `quiet`,
-or once `max_wait` has passed since the burst began, whichever comes first.
-watchfiles' `step=50` and `debounce=1600` are those two numbers.
+once `max_wait` has passed since the burst began,
+or once the burst holds `max_items`, whichever comes first.
+watchfiles' `step=50` and `debounce=1600` are the first two.
+
+All three bounds are required, with no defaults.
+Without `max_wait`, a trickle faster than `quiet` never ends a burst,
+and the burst grows for as long as the trickle lasts;
+without `max_items`, its memory is bounded only by time.
+Like `spool`'s `ahead`, the bound is a decision `debounce` leaves to its caller,
+and `max_items` below 1 is a `ValueError`.
+The watcher passes its own defaults.
+
+The caller also chooses what a burst is collected into,
+with `into` (a factory) and `add` (how one item goes in),
+defaulting to a `list`.
+`debounce` yields that collection itself and never touches it again,
+so the caller owns it and nothing is copied.
+A `set` is the right choice where items repeat and their order means nothing,
+which is the watcher's case:
+an editor rewriting one file a hundred times is one hint, not a hundred,
+and `max_items` counts what the collection holds (`len`), so it counts distinct hints.
+Hint order means nothing to the watcher because the survey asks the filesystem
+what is true now.
 
 The name follows [lodash's `debounce`](https://lodash.com/docs/4.17.15#debounce),
 whose `maxWait` it also borrows.
 It differs from lodash and from RxJS's `debounceTime` in one way:
-those keep only the last item of a burst, and this yields all of them.
-That is a superset (the last item is `burst[-1]`),
-and a file watcher needs every hint in the burst.
+those keep only the last item of a burst, and this keeps all of them,
+a superset that the default `list` makes `burst[-1]` away.
 
-Two constraints shape its implementation.
+Two constraints shape the implementation.
 A timeout around `anext()` on the source cancels it,
-and cancelling a pending `anext()` closes an async generator,
+and cancelling a pending `anext()` closes an async generator
+(`spool` is one too, so it cannot sit in between),
 so `debounce` keeps one pending `__anext__` task across timeouts,
 waiting on it with `asyncio.wait(..., timeout=...)`, which does not cancel.
 That keeps backpressure (nothing is pulled while a burst is being consumed)
 without a queue.
-And the decision of when a burst ends is a pure function of arrival times,
+And when a burst ends is a pure function of two arrival times,
 so it is tested without a clock.
+
+### Prune predicates
+
+A `Prune` is a predicate on an absolute path:
+true means that path and everything under it is neither watched, listed, nor reported.
+It applies to files as well as directories, so one predicate covers `.git` and `*.pyc`.
+Pruning is not selecting:
+which changes a consumer cares about (only `*.py`, say) is a filter on the batches,
+downstream of `watch`, and pruned paths cost nothing upstream of it.
+
+The watcher ships a few, composed rather than configured:
+
+- `named(*names)` and `matching(*patterns)`, on a path's final component
+  (`fnmatch` patterns), and `any_of(*prunes)` to combine them.
+- `CONVENTIONAL`, the default for `watch`:
+  version-control and virtual-environment directories, tool caches,
+  and editor temporary files, after watchfiles' `DefaultFilter` list
+  with `.ruff_cache` added.
+- `gitignored(root)`, which reads `.gitignore` in `root` and every unpruned directory below it,
+  each scoped to its own directory, plus `.git/info/exclude`.
+  gitignore's pattern syntax is an external standard
+  (negation, anchoring, directory-only patterns, `**`),
+  so matching goes through [`pathspec`](https://pypi.org/project/pathspec/)'s `GitIgnoreSpec`
+  rather than a hand-rolled copy.
+  pathspec has no required dependencies and releases since 2013,
+  and `gitignored` lives in a `gitignore` extra so nobody else installs it.
+  pathspec matches patterns but does not discover nested `.gitignore` files;
+  that walk is ours.
+
+A `.gitignore` edited during a watch changes what should be pruned.
+`gitignored` reads the files once, so an edit takes effect on restart;
+a prune that follows edits would be derived from the snapshot,
+which holds the `.gitignore` files anyway, and waits for a user who needs it.
+
+### A command that restarts a process
+
+`without-watch -- <command>` runs the command,
+and on each settled batch stops it and runs it again,
+which is what `just blog` needs from watchfiles today.
+A command that exits by itself (`just test`) is run again on the next batch.
+`--path` (repeatable, default `.`) names the roots,
+`--prune` and `--gitignore` choose prunes,
+and `--select` keeps only changes whose final component matches a pattern,
+so `--select '*.py'` is watchfiles' `--filter python`.
+The command is parsed with `without-cli`,
+so it lives in a `cli` extra rather than making every library user install the parser.
+
+Stopping a process is the part with depth:
+the command runs in a new session (POSIX) or process group (Windows),
+so stopping it reaches the children a recipe runner starts,
+with `SIGINT` to the group, then `SIGKILL` after `--stop-timeout`
+(watchfiles' `--sigint-timeout`, default 5 s);
+on Windows, `CTRL_BREAK_EVENT` to the group, then `TerminateProcess`.
+
+The command is not told what changed,
+where watchfiles sets `WATCHFILES_CHANGES` to a JSON list.
+An environment variable has a size limit (`MAX_ARG_STRLEN`, 128 KiB on Linux),
+so a large batch would fail the `exec`,
+and a program that needs the changes is better served by `watch` as a library.
+Nor does it run a Python function by dotted path in a spawned process,
+watchfiles' `--target-type function`; a command covers that with `python -c`.
 
 ### The layers
 
@@ -221,10 +352,10 @@ flowchart LR
         W["ReadDirectoryChangesW: one recursive handle"]
         P["polling: ticks"]
     end
-    backend -- "Hint" --> D["debounce (without-streams)"]
-    D -- "tuple[Hint, ...]" --> S["survey: pure plan, then stat/scandir"]
+    backend -- "Hint" --> D["debounce into a set (without-streams)"]
+    D -- "set[Hint]" --> S["survey: pure plan, then stat/scandir"]
     S -- "Observation" --> A["apply: pure snapshot + diff"]
-    A -- "frozenset[Change]" --> C["consumer"]
+    A -- "frozenset[Change]" --> C["consumer, or the restart command"]
     A -. "directories(snapshot)" .-> L
 ```
 
@@ -238,50 +369,50 @@ signatures are the proposal, bodies are elided where they say nothing new.
 ### Pre-step: `debounce` in `without-streams`
 
 ```python
-@dataclass(frozen=True, slots=True)
-class Burst:
-    """When the burst being collected began and when its latest item arrived."""
-
-    started: float
-    latest: float
+def deadline(started: float, latest: float, quiet: timedelta, max_wait: timedelta) -> float:
+    """When a burst that began at `started` and last grew at `latest` ends, if nothing else arrives."""
+    return min(latest + quiet.total_seconds(), started + max_wait.total_seconds())
 
 
-def deadline(burst: Burst, quiet: timedelta, max_wait: timedelta | None) -> float:
-    """The moment the burst ends if nothing else arrives: pure, so tested with no clock."""
-    end = burst.latest + quiet.total_seconds()
-    if max_wait is None:
-        return end
-    return min(end, burst.started + max_wait.total_seconds())
-
-
-async def debounce[T](
+@overload
+def debounce[T](
+    source: Stream[T], *, quiet: timedelta, max_wait: timedelta, max_items: int
+) -> AsyncIterator[list[T]]: ...
+@overload
+def debounce[T, B: Sized](
     source: Stream[T],
     *,
     quiet: timedelta,
-    max_wait: timedelta | None = None,
-    clock: Callable[[], float] = time.monotonic,
-) -> AsyncIterator[tuple[T, ...]]:
+    max_wait: timedelta,
+    max_items: int,
+    into: Callable[[], B],
+    add: Callable[[B, T], object],
+) -> AsyncIterator[B]: ...
+async def debounce(source, *, quiet, max_wait, max_items, into=list, add=list.append, clock=time.monotonic):
     """
-    Every item of each burst from `source`, once it has been quiet for `quiet`
-    or `max_wait` has passed since the burst began.
+    Every item of each burst from `source`, collected `into` a fresh collection the
+    caller then owns, once the source has been quiet for `quiet`, `max_wait` has passed
+    since the burst began, or the collection holds `max_items`.
     """
+    if max_items < 1:
+        raise ValueError(f"max_items must be at least 1, but got {max_items}")
     iterator = aiter(source)
     pending = asyncio.ensure_future(anext(iterator))
     try:
         while True:
-            items = [await pending]  # an idle source costs nothing: no timer runs between bursts
-            now = clock()
-            burst = Burst(started=now, latest=now)
+            burst = into()
+            add(burst, await pending)  # an idle source costs nothing: no timer runs between bursts
+            started = latest = clock()
             pending = asyncio.ensure_future(anext(iterator))
-            while True:
-                remaining = deadline(burst, quiet, max_wait) - clock()
+            while len(burst) < max_items:
+                remaining = deadline(started, latest, quiet, max_wait) - clock()
                 done, _ = await asyncio.wait({pending}, timeout=max(remaining, 0))
                 if not done:
                     break
-                items.append(pending.result())
-                burst = Burst(started=burst.started, latest=clock())
+                add(burst, pending.result())
+                latest = clock()
                 pending = asyncio.ensure_future(anext(iterator))
-            yield tuple(items)
+            yield burst
     finally:
         pending.cancel()
 ```
@@ -292,23 +423,6 @@ flushes the burst in hand and ends the stream; the sketch elides it.
 ### The vocabulary
 
 ```python
-@dataclass(frozen=True, slots=True)
-class Touched:
-    """This path may have changed: trust it as modified even if its stat did not move."""
-
-    path: Path
-
-
-@dataclass(frozen=True, slots=True)
-class Rescan:
-    """Something under this path changed, and the backend cannot say what."""
-
-    path: Path
-
-
-type Hint = Touched | Rescan
-
-
 class Kind(Enum):
     ADDED = "added"
     REMOVED = "removed"
@@ -317,14 +431,37 @@ class Kind(Enum):
 
 @dataclass(frozen=True, slots=True)
 class Change:
+    """A difference between the tree before a burst and after it, at an absolute path."""
+
     path: Path
     kind: Kind
 
 
-type Prune = Callable[[Path], bool]  # true for a path whose subtree is never watched or listed
+type Prune = Callable[[Path], bool]
+"""True for an absolute path that, with everything under it, is neither watched nor reported."""
+```
+
+And at the backend layer, which only a backend author sees:
+
+```python
+@dataclass(frozen=True, slots=True)
+class Touched:
+    """This path, and its direct entries if it is a directory, may have changed."""
+
+    path: Path
+
+
+@dataclass(frozen=True, slots=True)
+class Rescan:
+    """Something under this path changed, and the backend has lost track of what."""
+
+    path: Path
+
+
+type Hint = Touched | Rescan
 
 type Backend = Callable[[tuple[Path, ...], Stream[frozenset[Path]]], Stream[Hint]]
-"""Roots and the desired directories in, hints out; a backend that recurses itself ignores the second."""
+"""Absolute roots and the desired directories in, hints under those roots out."""
 ```
 
 ### The core
@@ -411,9 +548,9 @@ def parse(data: bytes) -> tuple[RawEvent, ...]:
 
 def to_hints(table: frozendict[int, Path], events: Iterable[RawEvent], roots: tuple[Path, ...]) -> tuple[Hint, ...]:
     """
-    `Q_OVERFLOW` is a `Rescan` of every root; a `CREATE` or `MOVED_TO` with `ISDIR` is a
-    `Rescan` of that directory; anything else with a name is `Touched`. An event whose `wd`
-    the table no longer holds (one queued before its `IGNORED`) is dropped.
+    `Q_OVERFLOW` is a `Rescan` of every root; any other event with a name is `Touched`
+    at its absolute path, a new directory included, since the survey walks one it finds.
+    An event whose `wd` the table no longer holds (one queued before its `IGNORED`) is dropped.
     """
 
 
@@ -443,7 +580,10 @@ async def inotify(roots: tuple[Path, ...], desired: Stream[frozenset[Path]]) -> 
 
 ```python
 async def fsevents(roots: tuple[Path, ...], desired: Stream[frozenset[Path]]) -> AsyncIterator[Hint]:
-    """One recursive FSEvents stream; the callback hands batches over with `call_soon_threadsafe`."""
+    """
+    One recursive FSEvents stream; the callback hands batches over with
+    `call_soon_threadsafe`, and each reported path is mapped back onto its root as given.
+    """
 
 
 async def read_directory_changes(roots: tuple[Path, ...], desired: Stream[frozenset[Path]]) -> AsyncIterator[Hint]:
@@ -472,17 +612,19 @@ The serial owner of the snapshot, and the one place the feedback edge is closed:
 ```python
 async def watch(
     *roots: Path,
-    prune: Prune = never,
+    prune: Prune = CONVENTIONAL,
     quiet: timedelta = timedelta(milliseconds=50),
     max_wait: timedelta = timedelta(milliseconds=1600),
+    max_hints: int = 10_000,
     backend: Backend | None = None,
 ) -> AsyncIterator[frozenset[Change]]:
-    """Each settled batch of changes under `roots`, after an initial snapshot."""
+    """Each settled batch of changes under `roots`, at absolute paths, after an initial snapshot."""
+    roots = tuple(root.absolute() for root in roots)
     backend = backend or native()
     snapshot = survey(...).entries  # the initial walk of every root
     desired = Latest(directories(snapshot))  # a latest-wins value, read as a stream
     hints = backend(roots, desired.stream())
-    async for burst in debounce(hints, quiet=quiet, max_wait=max_wait):
+    async for burst in debounce(hints, quiet=quiet, max_wait=max_wait, max_items=max_hints, into=set, add=set.add):
         changes: frozenset[Change] = frozenset()
         regions = plan(snapshot, burst, roots, prune)
         while regions:
@@ -496,6 +638,37 @@ async def watch(
 
 `survey` runs off the loop with `asyncio.to_thread`,
 one region set per hop, since `stat` and `scandir` block on a slow filesystem.
+
+### Prunes
+
+```python
+def named(*names: str) -> Prune:
+    wanted = frozenset(names)
+    return lambda path: path.name in wanted
+
+
+def matching(*patterns: str) -> Prune:
+    return lambda path: any(fnmatch(path.name, pattern) for pattern in patterns)
+
+
+def any_of(*prunes: Prune) -> Prune:
+    return lambda path: any(prune(path) for prune in prunes)
+
+
+CONVENTIONAL = any_of(
+    named(".git", ".hg", ".svn", ".venv", ".tox", "node_modules", "__pycache__", ".idea"),
+    named(".mypy_cache", ".pytest_cache", ".ruff_cache", ".hypothesis"),
+    matching("*.py[cod]", ".*.sw?", "*~", ".#*", ".DS_Store", "flycheck_*", "*.___jb_???___"),
+)
+
+
+def gitignored(root: Path) -> Prune:
+    """
+    True for a path some `.gitignore` under `root` (or `.git/info/exclude`) ignores,
+    each file's patterns scoped to its own directory and matched by `pathspec.GitIgnoreSpec`.
+    Read once: an edit to a `.gitignore` takes effect on restart.
+    """
+```
 
 ### A consumer that doesn't care what changed
 
@@ -529,14 +702,16 @@ so the snapshot reports it as modified with no ConfigMap-specific code.
 
 ### A consumer that does
 
-Mirroring a tree acts on each change,
-creating parents before children and removing children before parents:
+Mirroring a tree acts on each change.
+The paths are absolute, so the target path is one `relative_to` away,
+and the order comes from the paths: creations shallowest first,
+removals deepest first.
 
 ```python
 async def mirror(source: Path, target: Path, prune: Prune) -> None:
     async for batch in watch(source, prune=prune):
-        for change in sorted(batch, key=lambda change: order(change)):
-            destination = target / change.path.relative_to(source)
+        for change in sorted(batch, key=order):
+            destination = target / change.path.relative_to(source.absolute())
             match change.kind:
                 case Kind.ADDED | Kind.MODIFIED:
                     await asyncio.to_thread(copy, change.path, destination)
@@ -551,6 +726,21 @@ today it rebuilds on any change and diffs the built files
 to decide whether only stylesheets moved,
 and with `Change`s in hand it could skip a rebuild
 when every change is under a path the site does not read.
+
+### The command
+
+```python
+async def supervise(command: Sequence[str], batches: Stream[frozenset[Change]], stop: StopPolicy) -> None:
+    """Run `command`, and stop and rerun it after each batch, until cancelled."""
+    process = await start(command)  # a new session (POSIX) or process group (Windows)
+    async for _ in batches:
+        await terminate(process, stop)  # SIGINT or CTRL_BREAK_EVENT to the group, then kill
+        process = await start(command)
+```
+
+```text
+$ without-watch --path packages/ --select '*.py' -- python -m integration.blog
+```
 
 ### Descending a layer
 
@@ -594,6 +784,10 @@ gives callers rename pairing and fewer stats,
 but each backend then carries its own state machine for its own quirks,
 and the contract promises what FSEvents cannot deliver reliably.
 
+**Asking git what it ignores** (`git check-ignore --stdin`, or `git ls-files --ignored`)
+would match git exactly, including the user's global excludes file,
+but needs git installed, a repository around the root, and a process to talk to.
+
 **kqueue on macOS** is in the stdlib and pollable,
 but needs an fd per file, so it fails on any tree larger than the fd limit.
 
@@ -602,7 +796,8 @@ but needs `CAP_SYS_ADMIN`.
 
 ## What it costs, and what it does not do
 
-- An initial walk of every root, and memory proportional to the number of watched paths.
+- An initial walk of every root, and about 1.3 to 1.5 KB of memory per watched path
+  as measured above.
 - Every burst re-stats what its hints name, where an event-translating watcher would not.
 - A rename is a removal and an addition; nothing pairs them.
 - A pruned subtree is still reported by FSEvents and Windows, and filtered in `plan`.
@@ -611,21 +806,33 @@ but needs `CAP_SYS_ADMIN`.
   exceeding it is an `OSError` from `add_watch` that `watch` raises, not a silent gap.
 - No automatic switch to polling: `polling` is a backend the caller chooses,
   for a mount the kernel does not notify about (a Docker volume, NFS).
-- No process restarting; the `watchfiles` command stays a dev tool for `just watch` and `just blog`.
+- The command does not tell the process what changed,
+  and does not run Python functions by dotted path.
 
 ## Decisions
 
-- The contract is settled batches of `Change`, recovered from a snapshot, on every platform.
-  Backends report hints and nothing downstream reads their native events.
+- A consumer sees `frozenset[Change]` per settled batch, at absolute paths
+  spelled under the roots as given, describing net differences rather than history.
+- Backends report hints, which differ in depth (`Touched`, `Rescan`) and stay at the backend layer.
 - The backend is an argument, defaulting to the one for `sys.platform`.
-- `debounce` lives in `without-streams`, yields whole bursts, and is a prerequisite slice.
+- `debounce` lives in `without-streams`, requires all three of its bounds,
+  and yields a caller-chosen collection it hands over without copying.
+  The watcher collects hints into a `set`.
 - The Linux watch set is fed back as the latest desired directory set and reconciled,
   adds before removes.
+- `watch` prunes `CONVENTIONAL` paths by default;
+  gitignore matching uses `pathspec` behind a `gitignore` extra.
+- The restart command is parsed with `without-cli` behind a `cli` extra.
 
 ## Open questions
 
 - The package's name. `without-watch` names its contents but is broad;
   `without-fswatch` is narrower.
+- Whether the command belongs in this package's `cli` extra
+  or in a package of its own, since supervising a process is different contents from watching files.
+  An extra keeps one install;
+  a package keeps a console script from being installed where its dependencies are not.
+- The default `max_hints`, to settle by measurement in the `debounce` slice.
 - Whether `without-streams` already wants a latest-wins value with a stream view
   (the `Latest` in the loop sketch), or whether it stays private to the watcher until a second user appears.
 - Whether `Touched` on a directory should be a `LISTING` on Windows,
@@ -636,9 +843,11 @@ but needs `CAP_SYS_ADMIN`.
 
 ## Slices
 
-- [ ] `debounce` in `without-streams`: the pure `deadline`, the shell, and tests that run with no clock.
-- [ ] Probe FSEvents and `ReadDirectoryChangesW` through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
-- [ ] The core (`plan`, `survey`, `apply`, `unexplored`) and the `polling` backend, tested on every platform.
+- [ ] `debounce` in `without-streams`: the pure `deadline`, the shell with its three bounds and its collection, and tests that run with no clock.
+- [ ] Probe FSEvents (including the paths it reports) and `ReadDirectoryChangesW` through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
+- [ ] The core (`plan`, `survey`, `apply`, `unexplored`), the prunes, and the `polling` backend, tested on every platform.
 - [ ] The Linux backend, its pure half table-tested, and `watch` replacing watchfiles in `without-configmap`.
 - [ ] The macOS and Windows backends, with per-platform coverage pragmas.
 - [ ] `without-site`'s dev server on `watch`, and watchfiles dropped from both packages' dependencies.
+- [ ] `gitignored` behind the `gitignore` extra.
+- [ ] The restart command, `just watch` and `just blog` moved onto it, and watchfiles dropped from the workspace.
