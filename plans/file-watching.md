@@ -232,6 +232,26 @@ rebinds a returned `wd` that is already in the table,
 and only then removes the `wd`s no desired path claimed.
 Removing first would drop the watch the rename kept.
 
+### Polling
+
+Some filesystems never notify:
+a Docker bind mount from a macOS or Windows host, NFS and SMB shares,
+and WSL's view of Windows drives under `/mnt`.
+For those, `polling(every)` is a backend in its own right,
+emitting `Rescan` of every root on each tick.
+The snapshot core does the rest,
+so the backend is a few lines over `without-streams`' `ticks`,
+and it runs on every platform, which also makes it the backend the core's tests drive.
+
+Each tick re-walks every root,
+so the interval has to sit well above the walk time:
+27 ms for this repository pruned,
+as [measured for the snapshot](#snapshot-and-diff-the-platform-independent-core),
+against watchfiles' default poll delay of 300 ms.
+The interval is the caller's, per mount,
+and polling is never switched to automatically,
+since the watcher cannot tell a quiet filesystem from one that does not notify.
+
 ### Debounce, in `without-streams`
 
 A burst of hints (a `git checkout`, an editor's write-rename-chmod)
@@ -298,15 +318,21 @@ The watcher ships a few, composed rather than configured:
   version-control and virtual-environment directories, tool caches,
   and editor temporary files, after watchfiles' `DefaultFilter` list
   with `.ruff_cache` added.
-- `gitignored(root)`, which reads `.gitignore` in `root` and every unpruned directory below it,
+- `gitignored(root)`, which reads every `.gitignore` that applies to `root`,
   each scoped to its own directory, plus `.git/info/exclude`.
+  That is the files in `root` and every unpruned directory below it,
+  and also those in its ancestors up to the repository's top level
+  (the directory holding `.git`),
+  since watching `packages/` is still governed by the repository's own `.gitignore`.
   gitignore's pattern syntax is an external standard
   (negation, anchoring, directory-only patterns, `**`),
   so matching goes through [`pathspec`](https://pypi.org/project/pathspec/)'s `GitIgnoreSpec`
   rather than a hand-rolled copy.
-  pathspec has no required dependencies and releases since 2013,
-  and `gitignored` lives in a `gitignore` extra so nobody else installs it.
-  pathspec matches patterns but does not discover nested `.gitignore` files;
+  Respecting `.gitignore` is what most watching of a source tree wants,
+  so pathspec is an ordinary dependency of the package rather than an extra:
+  it is pure Python with no required dependencies and releases since 2013,
+  and the one alternative, asking git, is weighed under the alternatives.
+  pathspec matches patterns but does not discover `.gitignore` files;
   that walk is ours.
 
 A `.gitignore` edited during a watch changes what should be pruned.
@@ -322,10 +348,15 @@ which is what `just blog` needs from watchfiles today.
 A command that exits by itself (`just test`) is run again on the next batch.
 `--path` (repeatable, default `.`) names the roots,
 `--prune` and `--gitignore` choose prunes,
+`--poll 300ms` chooses the polling backend,
 and `--select` keeps only changes whose final component matches a pattern,
 so `--select '*.py'` is watchfiles' `--filter python`.
 The command is parsed with `without-cli`,
 so it lives in a `cli` extra rather than making every library user install the parser.
+Supervising a process is different contents from watching files,
+but it is a thin consumer of `watch` and nothing else depends on it,
+so the extra costs one console script that fails to import without it,
+where a package of its own would cost a distribution to version and publish.
 
 Stopping a process is the part with depth:
 the command runs in a new session (POSIX) or process group (Windows),
@@ -664,8 +695,9 @@ CONVENTIONAL = any_of(
 
 def gitignored(root: Path) -> Prune:
     """
-    True for a path some `.gitignore` under `root` (or `.git/info/exclude`) ignores,
-    each file's patterns scoped to its own directory and matched by `pathspec.GitIgnoreSpec`.
+    True for a path some `.gitignore` applying to `root` (in it, below it, or in an ancestor
+    up to the repository's top level) or `.git/info/exclude` ignores, each file's patterns
+    scoped to its own directory and matched by `pathspec.GitIgnoreSpec`.
     Read once: an edit to a `.gitignore` takes effect on restart.
     """
 ```
@@ -739,7 +771,8 @@ async def supervise(command: Sequence[str], batches: Stream[frozenset[Change]], 
 ```
 
 ```text
-$ without-watch --path packages/ --select '*.py' -- python -m integration.blog
+$ without-watch --path packages/ --gitignore --select '*.py' -- python -m integration.blog
+$ without-watch --path /mnt/shared --poll 300ms -- just test
 ```
 
 ### Descending a layer
@@ -821,17 +854,18 @@ but needs `CAP_SYS_ADMIN`.
 - The Linux watch set is fed back as the latest desired directory set and reconciled,
   adds before removes.
 - `watch` prunes `CONVENTIONAL` paths by default;
-  gitignore matching uses `pathspec` behind a `gitignore` extra.
+  gitignore matching uses `pathspec`, an ordinary dependency.
+- Polling is a backend the caller chooses, per mount, with no automatic switch to it.
 - The restart command is parsed with `without-cli` behind a `cli` extra.
 
 ## Open questions
 
 - The package's name. `without-watch` names its contents but is broad;
   `without-fswatch` is narrower.
-- Whether the command belongs in this package's `cli` extra
-  or in a package of its own, since supervising a process is different contents from watching files.
-  An extra keeps one install;
-  a package keeps a console script from being installed where its dependencies are not.
+- Whether `watch`'s default prune adds `gitignored` for each root to `CONVENTIONAL`.
+  It would make the common case need no argument,
+  at the cost of reading `.gitignore` files for a root no repository holds
+  (a ConfigMap mount), where it finds none and prunes nothing.
 - The default `max_hints`, to settle by measurement in the `debounce` slice.
 - Whether `without-streams` already wants a latest-wins value with a stream view
   (the `Latest` in the loop sketch), or whether it stays private to the watcher until a second user appears.
@@ -849,5 +883,5 @@ but needs `CAP_SYS_ADMIN`.
 - [ ] The Linux backend, its pure half table-tested, and `watch` replacing watchfiles in `without-configmap`.
 - [ ] The macOS and Windows backends, with per-platform coverage pragmas.
 - [ ] `without-site`'s dev server on `watch`, and watchfiles dropped from both packages' dependencies.
-- [ ] `gitignored` behind the `gitignore` extra.
+- [ ] `gitignored`, with `pathspec` as a dependency.
 - [ ] The restart command, `just watch` and `just blog` moved onto it, and watchfiles dropped from the workspace.
