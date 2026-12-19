@@ -151,10 +151,14 @@ A contract built on their events would promise what only some backends provide.
 What every backend can honestly report is a **hint**,
 and the two kinds differ in depth, not in what sort of path they carry:
 
-- `Touched(path)`: this path, and if it is a directory, its direct entries.
+- `Touched(path)`: this path, and nothing under it.
   Any path the platform names becomes one, file or directory,
   including a directory that was just created or moved in,
   since Windows cannot say which it is.
+  Every backend reports a directory's entries by their own paths,
+  so a directory's own record never needs a listing to explain it:
+  a directory that turns out to be new or replaced is walked by the next pass,
+  and one that is merely modified costs a single stat.
 - `Rescan(path)`: everything under this path,
   for when the backend has lost track of what happened there.
   That is overflow (`Q_OVERFLOW`, `MustScanSubDirs`, a zero-byte Windows read),
@@ -171,20 +175,22 @@ promise that a `Touched` path is a file: the survey stats it and finds out.
 The watcher keeps a **snapshot** of the watched tree,
 each path mapped to an `Entry` of `(inode, size, mtime_ns, is_dir)` from `lstat`.
 A settled batch of hints becomes a **survey**,
-the set of paths to re-stat and directories to re-list,
+the set of paths to re-stat and subtrees to re-walk,
 and the stat results become an **observation**.
 `apply(snapshot, observation)` is pure:
 it returns the next snapshot and the `Change`s between them.
 A file the backend `Touched` counts as modified even when its stat did not move,
 since a same-size write inside one `mtime_ns` tick is otherwise invisible.
-A directory the diff reports as added is walked in full on the next pass,
+A directory the diff reports as added, or as replaced (its inode changed),
+is walked in full on the next pass,
 which repeats until no new directory appears,
 so a tree copied in all at once is seen whole.
 
 The snapshot is what decouples the platforms from the contract.
 It answers "what is different" rather than trusting "what was reported":
-Windows reporting a parent directory `MODIFIED` costs one listing of that directory
-and yields only the entries that differ, not the whole directory;
+Windows reporting a parent directory `MODIFIED` beside every change inside it
+costs one stat of that directory and reports nothing unless the directory itself changed,
+while the child's own record reports the child;
 an FSEvents record with created, modified, and removed all set
 yields whatever is true now;
 and overflow, renames, and polling need no code of their own.
@@ -326,8 +332,14 @@ The watcher ships a few, composed rather than configured:
   those in its ancestors up to the repository's top level
   (since watching `packages/` is still governed by the repository's own `.gitignore`),
   the repository's `info/exclude`,
-  and the user's global ignore file at git's default location
+  and the user's global ignore file,
+  a `global_ignore` argument that defaults to git's default location
   (`$XDG_CONFIG_HOME/git/ignore`, else `~/.config/git/ignore`).
+  A global file moved by `core.excludesFile` is not found on its own:
+  finding it means reading git's configuration files,
+  their includes, and their conditional includes,
+  which is a parser of git's own to keep in step with git.
+  A user who moved it passes its path, or `None` for no global file.
   The top level is the nearest ancestor holding a `.git`,
   which in a worktree is a file naming the git directory rather than the directory itself,
   and there `info/exclude` lives in the common git directory, not the worktree's own.
@@ -400,7 +412,7 @@ It holds:
   On exit, cancellation included, it signals the group, waits out the grace,
   kills the group, and reaps the child, so no exit path leaves a process behind.
   The stop is shielded, and a second cancellation (a second Ctrl+C) skips to the kill.
-- `restarting(command, triggers, stop=...)`, built on `spawned`,
+- `restarting(command, triggers, stop=..., interactive=False)`, built on `spawned`,
   which runs the command, stops and reruns it on each trigger,
   and yields an `Exited(returncode, stopped)` each time a run ends,
   so the caller decides what an exit means and whether to log it.
@@ -422,9 +434,23 @@ On Windows, a child can start children of its own
 before it is assigned to the Job Object,
 unless it is created suspended and resumed after assignment,
 which `subprocess` does not expose; the Windows probe checks how wide that gap is.
-And a child in a process group of its own is not the terminal's foreground group,
-so it cannot read from the terminal (it stops on `SIGTTIN`),
+
+A child in a process group of its own is not the terminal's foreground group,
+so on POSIX it cannot read from the terminal (it stops on `SIGTTIN`),
 which breaks a `breakpoint()` in a restarted server.
+watchfiles does not meet this, because it leaves the child in the supervisor's process group,
+which is also why it orphans the child's children.
+`interactive=True` hands the terminal over the way a shell does:
+when stdin is a terminal, the child's group becomes the foreground group (`tcsetpgrp`)
+once it starts, and the supervisor takes the terminal back before each stop,
+ignoring `SIGTTOU` while it is in the background.
+A `breakpoint()` then prompts, and Ctrl+C reaches the child rather than the supervisor,
+so a run that ends from Ctrl+C while it holds the terminal ends `restarting` too,
+which is what the person pressing it meant.
+It is off by default, since it makes a run's behavior depend on whether stdin is a terminal,
+and it does nothing on Windows, where a child in its own process group
+already reads the console and only Ctrl+C is withheld from it
+(the Windows probe confirms both).
 
 ### The command: one opinionated layer
 
@@ -436,7 +462,8 @@ it runs the command, and on each settled batch stops the whole tree and runs it 
 `--poll 300ms` chooses the polling backend,
 `--select` keeps only changes whose final component matches a pattern
 (so `--select '*.py'` is watchfiles' `--filter python`),
-and `--grace` sets the stop's grace.
+`--grace` sets the stop's grace,
+and `--interactive` hands the restarted process the terminal.
 
 It is one opinion about how those layers fit,
 and the guide says so in its first lines:
@@ -564,7 +591,7 @@ And at the backend layer, which only a backend author sees:
 ```python
 @dataclass(frozen=True, slots=True)
 class Touched:
-    """This path, and its direct entries if it is a directory, may have changed."""
+    """This path, and nothing under it, may have changed."""
 
     path: Path
 
@@ -598,7 +625,6 @@ type Snapshot = frozendict[Path, Entry]
 
 class Depth(Enum):
     ENTRY = "entry"  # stat this path
-    LISTING = "listing"  # stat it and its direct children
     TREE = "tree"  # stat everything under it
 
 
@@ -624,9 +650,8 @@ def plan(snapshot: Snapshot, hints: Iterable[Hint], roots: tuple[Path, ...], pru
     """
     The least survey that answers every hint.
 
-    `Rescan` is a `TREE`; `Touched` is a `LISTING` for a known directory and an `ENTRY`
-    otherwise. Hints outside the roots or under a pruned path are dropped, and a region
-    inside another region's `TREE` is subsumed by it.
+    `Rescan` is a `TREE` and `Touched` is an `ENTRY`. Hints outside the roots or under a
+    pruned path are dropped, and a region inside another region's `TREE` is subsumed by it.
     """
 
 
@@ -635,11 +660,14 @@ def survey(regions: Survey, prune: Prune) -> Observation:
 
 
 def apply(snapshot: Snapshot, observation: Observation) -> Applied:
-    """Replace each surveyed region in the snapshot, and report what differs."""
+    """
+    Replace each surveyed region in the snapshot, and report what differs. A directory an
+    `ENTRY` finds gone takes everything the snapshot held under it along.
+    """
 
 
 def unexplored(applied: Applied) -> Survey:
-    """A `TREE` for every directory the last pass added, so the next pass walks it."""
+    """A `TREE` for every directory the last pass added or replaced, so the next pass walks it."""
 
 
 def directories(snapshot: Snapshot) -> frozenset[Path]:
@@ -742,7 +770,7 @@ async def watch(
         prune = any_of(CONVENTIONAL, await asyncio.to_thread(gitignored, *roots))
     backend = backend or native()
     snapshot = survey(...).entries  # the initial walk of every root
-    desired = Latest(directories(snapshot))  # a latest-wins value, read as a stream
+    desired = Latest(directories(snapshot))  # a latest-wins value read as a stream, private to the watcher
     hints = backend(roots, desired.stream())
     async for burst in debounce(hints, quiet=quiet, max_wait=max_wait, max_items=max_hints, into=set, add=set.add):
         changes: frozenset[Change] = frozenset()
@@ -782,12 +810,12 @@ CONVENTIONAL = any_of(
 )
 
 
-def gitignored(*roots: Path) -> Prune:
+def gitignored(*roots: Path, global_ignore: Path | None = GIT_DEFAULT_GLOBAL_IGNORE) -> Prune:
     """
     True for a path some ignore file applying to its root ignores: a `.gitignore` in the
     root, below it, or in an ancestor up to the repository's top level, the repository's
-    `info/exclude`, or the global ignore file at git's default location. Each file's
-    patterns are scoped to its own directory and matched by `pathspec.GitIgnoreSpec`.
+    `info/exclude`, or `global_ignore`. Each file's patterns are scoped to its own
+    directory and matched by `pathspec.GitIgnoreSpec`.
 
     The files are read here, once, so the returned predicate does no I/O and an edit
     takes effect on restart. A root git ignores is skipped rather than pruned whole.
@@ -876,7 +904,11 @@ async def spawned(command: Sequence[str], *, stop: Stop = Stop()) -> AsyncIterat
 
 
 async def restarting(
-    command: Sequence[str], triggers: AsyncIterable[object], *, stop: Stop = Stop()
+    command: Sequence[str],
+    triggers: AsyncIterable[object],
+    *,
+    stop: Stop = Stop(),
+    interactive: bool = False,  # hand each run the terminal's foreground, on POSIX when stdin is a terminal
 ) -> AsyncIterator[Exited]:
     """Run `command`, stop and rerun it on each trigger, and report how each run ended."""
 ```
@@ -920,7 +952,7 @@ A test drives the core with no backend and no kernel:
 def test_a_rename_is_a_removal_and_an_addition() -> None:
     before = frozendict({Path("/r/a"): Entry(inode=7, size=3, mtime_ns=11, is_dir=False)})
     observation = Observation(
-        survey=frozendict({Path("/r"): Depth.LISTING}),
+        survey=frozendict({Path("/r/a"): Depth.ENTRY, Path("/r/b"): Depth.ENTRY}),
         entries=frozendict({Path("/r/b"): Entry(inode=7, size=3, mtime_ns=11, is_dir=False)}),
         touched=frozenset(),
     )
@@ -977,8 +1009,11 @@ but needs `CAP_SYS_ADMIN`.
   for a mount the kernel does not notify about (a Docker volume, NFS).
 - The command does not tell the process what changed,
   and does not run Python functions by dotted path.
+- On Windows, the open handle on a watched root is expected to stop its parent directories
+  being renamed or deleted while the watch runs, as an open file inside them would.
+  For a dev server watching its own project that is acceptable, and the Windows probe confirms it.
 - A descendant that leaves its process group escapes a stop on POSIX,
-  and a restarted process cannot read from the terminal.
+  and without `interactive` a restarted process cannot read from the terminal.
 
 ## Decisions
 
@@ -992,41 +1027,36 @@ but needs `CAP_SYS_ADMIN`.
 - The backend is an argument, defaulting to the one for `sys.platform`.
 - `debounce` lives in `without-streams`, requires all three of its bounds,
   and yields a caller-chosen collection it hands over without copying.
-  The watcher collects hints into a `set`.
+  The watcher collects hints into a `set`, and holds at most `max_hints=10_000` of them per burst.
+  A distinct hint measured about 1.1 KB (11 MB for 10,000, mostly its `Path`),
+  and this repository tracks 497 files, so a branch switch touching every one fits twenty times over.
+  A burst past the bound costs an extra batch, not a lost change.
+- A `Touched` hint is one stat (`ENTRY`), and only `Rescan` or a directory found new or replaced
+  walks a subtree (`TREE`): every backend reports a directory's entries by their own paths,
+  so no hint needs a listing.
+- The `Latest` value on the feedback edge stays private to `without-watch`
+  until a second user wants a latest-wins value with a stream view.
 - The Linux watch set is fed back as the latest desired directory set and reconciled,
   adds before removes.
 - `watch` prunes `CONVENTIONAL` and `gitignored` paths by default,
   and a root the caller names is watched even when git ignores it.
   gitignore matching uses `pathspec`, an ordinary dependency.
+  The global ignore file is an argument defaulting to git's default location,
+  rather than read from `core.excludesFile` in git's configuration.
 - Polling is a backend the caller chooses, per mount, with no automatic switch to it.
 - Restarting lives in `without-subprocess`, a package of its own whose triggers are any async iterable,
   and which neither the watcher nor the streams depend on.
   It stops a command as a process group, with a `Stop` value the caller can change.
+  `interactive=True` (`--interactive` on the command) hands each run the terminal's foreground on POSIX,
+  off by default.
 - The command is one opinionated composition of `watch` and `restarting`,
   parsed with `without-cli` behind the watcher's `cli` extra,
   and its guide leads with writing your own from the same two functions.
 
-## Open questions
-
-- Whether `restarting` should hand the child's process group the terminal's foreground
-  (`tcsetpgrp`, as a shell does) so a `breakpoint()` works,
-  at the cost of Ctrl+C then reaching the child rather than the supervisor.
-- Whether `gitignored` honors a global ignore file moved by `core.excludesFile`.
-  Finding it means reading git's configuration files (with their includes),
-  where the default location needs none.
-- The default `max_hints`, to settle by measurement in the `debounce` slice.
-- Whether `without-streams` already wants a latest-wins value with a stream view
-  (the `Latest` in the loop sketch), or whether it stays private to the watcher until a second user appears.
-- Whether `Touched` on a directory should be a `LISTING` on Windows,
-  where every change also reports its parent as `MODIFIED`,
-  or be dropped there since the child's own record arrives too.
-- Whether the watched root's handle on Windows stops its parent from being renamed,
-  and whether that is acceptable for a dev server.
-
 ## Slices
 
 - [ ] `debounce` in `without-streams`: the pure `deadline`, the shell with its three bounds and its collection, and tests that run with no clock.
-- [ ] Probe FSEvents (including the paths it reports), `ReadDirectoryChangesW`, and a Job Object through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
+- [ ] Probe FSEvents (including the paths it reports), `ReadDirectoryChangesW` (including whether its handle stops a parent's rename), and a Job Object (including console reads and Ctrl+C in a new process group) through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
 - [ ] The core (`plan`, `survey`, `apply`, `unexplored`), the prunes, and the `polling` backend, tested on every platform.
 - [ ] The Linux backend, its pure half table-tested, and `watch` replacing watchfiles in `without-configmap`.
 - [ ] The macOS and Windows backends, with per-platform coverage pragmas.
