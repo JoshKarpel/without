@@ -32,6 +32,7 @@ members = [
     "without-markdown",
     "without-site",
     "without-streams",
+    "without-watch",
     "without-web",
     "without-workspace",
 ]
@@ -2376,7 +2377,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "h11" },
     { name = "jh2" },
-    { name = "qh3", marker = "((platform_machine == 'AMD64' and platform_python_implementation == 'CPython') or (platform_machine == 'ARM64' and platform_python_implementation == 'CPython') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython') or (platform_machine == 'arm64' and platform_python_implementation == 'CPython') or (platform_machine == 'armv7l' and platform_python_implementation == 'CPython') or (platform_machine == 'i686' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64le' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64gc' and platform_python_implementation == 'CPython') or (platform_machine == 's390x' and platform_python_implementation == 'CPython') or (platform_machine == 'x86' and platform_python_implementation == 'CPython') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython')) and (sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "qh3", marker = "((platform_machine == 'AMD64' and platform_python_implementation == 'CPython') or (platform_machine == 'ARM64' and platform_python_implementation == 'CPython') or (platform_machine == 'arm64' and platform_python_implementation == 'CPython') or (platform_machine == 'armv7l' and platform_python_implementation == 'CPython') or (platform_machine == 'i686' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64le' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64gc' and platform_python_implementation == 'CPython') or (platform_machine == 's390x' and platform_python_implementation == 'CPython') or (platform_machine == 'x86' and platform_python_implementation == 'CPython') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython')) and (sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32') or platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/fd/30/cf3f81c6c160275c8c0205fd241ff099b5ff2c95cf0463dbde00f9438fad/urllib3_future-2.25.907.tar.gz", hash = "sha256:bbfd8540fc8350200fb7f96441fc53b6209adbd7ce87498744492dc3174fb662", size = 1708257, upload-time = "2026-11-19T09:46:02.591Z" }
 wheels = [
@@ -2794,6 +2795,17 @@ dependencies = [
 requires-dist = [{ name = "without-async", editable = "packages/without_async" }]
 
 [[package]]
+name = "without-watch"
+version = "0.0.0"
+source = { editable = "packages/without_watch" }
+dependencies = [
+    { name = "without-streams" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "without-streams", editable = "packages/without_streams" }]
+
+[[package]]
 name = "without-web"
 version = "0.0.0"
 source = { editable = "packages/without_web" }
@@ -2829,6 +2841,7 @@ dependencies = [
     { name = "without-markdown" },
     { name = "without-site" },
     { name = "without-streams" },
+    { name = "without-watch" },
     { name = "without-web" },
 ]
 
@@ -2879,6 +2892,7 @@ requires-dist = [
     { name = "without-markdown", editable = "packages/without_markdown" },
     { name = "without-site", editable = "packages/without_site" },
     { name = "without-streams", editable = "packages/without_streams" },
+    { name = "without-watch", editable = "packages/without_watch" },
     { name = "without-web", editable = "packages/without_web" },
 ]
 

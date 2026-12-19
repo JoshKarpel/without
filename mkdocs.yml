@@ -122,6 +122,9 @@ nav:
   - without-site:
       - without-site/index.md
       - Reference: without-site/reference.md
+  - without-watch:
+      - without-watch/index.md
+      - Reference: without-watch/reference.md
   - without-dag:
       - without-dag/index.md
       - Reference: without-dag/reference.md
