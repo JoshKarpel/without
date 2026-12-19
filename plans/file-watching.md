@@ -1288,6 +1288,20 @@ but needs an fd per file, so it fails on any tree larger than the fd limit.
 **Linux fanotify** with `FAN_MARK_FILESYSTEM` watches a whole filesystem with one mark,
 but needs `CAP_SYS_ADMIN`.
 
+**A flag to skip the first batch** (`initial=False`) costs one `if` around one `yield`,
+and saves naming the iterator to `await anext` it before the loop.
+But the consumer likeliest to reach for it acts on the tree first,
+`build()` and then `async for _ in watch(root, initial=False): build()`,
+which is the race the first batch exists to close, made a one-liner that looks correct.
+The consumer that truly wants only later changes (a notifier logging each one)
+is the one the flag would help, and it pays one line without it.
+Leaving the flag out keeps the racy shape the awkward one.
+If skipping proves common, the fix is a general stream operator in `without-streams`,
+a `drop(1, watch(root))` that inlines in the loop and names the discarded state where it is dropped,
+rather than a parameter on `watch`;
+`without-streams` has few itertools-style operators yet,
+and this one waits for a second consumer that needs it.
+
 ## What it costs, and what it does not do
 
 - An initial walk of every root, and about 1.3 to 1.5 KB of memory per watched path
