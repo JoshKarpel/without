@@ -160,6 +160,42 @@ and a swap of two files is `MODIFIED` for both, since each path's inode changed.
 A consumer that needs an order to apply changes in
 (parents before children, say) derives it from the paths.
 
+### The first batch: the tree as it stands
+
+The first batch `watch` yields is its initial snapshot, every path `ADDED`:
+the net difference from an empty tree, so the contract needs no second shape for it.
+It is always yielded, with no flag to turn it off.
+
+The common consumer acts once and then again on each change
+(build the docs, then rebuild on every edit),
+and written as an action before the loop, that pattern loses edits.
+`watch` is an async generator, so it takes no snapshot until its first `__anext__`,
+which comes after the action returns.
+An edit during the action, to a file the action has already read,
+lands before the snapshot, so it is never a change
+and the output stays stale until something else is edited.
+`without-site`'s dev server has this race today:
+it builds (`dev.py:297`), and only then starts pulling from `awatch` (`dev.py:301`).
+With the snapshot as the first batch, the order holds by construction:
+snapshot, then the action, then every edit after the snapshot reported,
+which the backend's opening `Rescan` covers even before its watch is in place.
+
+Every kind of consumer then has one loop and no separate start:
+
+- One that rebuilds is `async for _ in watch(root): rebuild()`.
+- A mirror's initial copy is the same code path as every later change,
+  instead of a walk of its own that races the watcher's.
+  This is the list-then-watch shape of a Kubernetes informer,
+  whose existing objects arrive as adds before the first update.
+- `restarting` starts the command on each trigger,
+  so the first run comes from the first batch
+  rather than from a run before any trigger.
+
+A consumer that wants only later changes skips one batch (`await anext(batches)`),
+which is the convenience given up for every other consumer starting correctly.
+The `Change`s in the first batch can share their `Path`s with the snapshot,
+so the batch is expected to cost little beyond the snapshot itself; that is unmeasured.
+
 ### Hints: what a backend says
 
 Below that, at the layer a backend author sees,
@@ -503,12 +539,16 @@ It holds:
   and reaps the child, so no exit path leaves a process behind.
   The stop is shielded, and a second cancellation (a second Ctrl+C) skips to the kill.
 - `restarting(command, triggers, stop=..., interactive=False)`, built on `spawned`,
-  which runs the command, stops and reruns it on each trigger,
+  which starts the command on each trigger, stopping the run in hand first,
   and yields an `Exited(returncode, stopped)` each time a run ends,
   so the caller decides what an exit means and whether to log it.
   Triggers that arrive while a run is stopping or starting collapse into one restart,
   a run that ends on its own waits for the next trigger,
   and the end of the triggers stops the run in hand and ends the stream.
+  Nothing runs before the first trigger:
+  a watch's first batch is one,
+  and a caller whose triggers don't fire at start puts one in front
+  (an async generator that yields once, then yields from the triggers).
 
 The triggers are any `AsyncIterable`, which every `Stream` is,
 so `without-subprocess` needs no stream vocabulary and depends on no other `without` package
@@ -555,7 +595,8 @@ already reads the console and only Ctrl+C is withheld from it
 
 `without-watch -- <command>` is `watch` and `restarting` composed,
 for the one-liner watchfiles' command gives:
-it runs the command, and on each settled batch stops the whole tree and runs it again.
+it runs the command on the first batch,
+and on each later batch stops the whole tree and runs it again.
 `--path` (repeatable, default `.`) names the roots,
 `--prune` adds prunes to the default and `--no-gitignore` drops `gitignored` from it,
 `--poll 300ms` chooses the polling backend,
@@ -914,12 +955,13 @@ async def watch(
     max_hints: int = 10_000,
     backend: Backend | None = None,
 ) -> AsyncIterator[frozenset[Change]]:
-    """Each settled batch of changes under `roots`, at absolute paths, after an initial snapshot."""
+    """The tree under `roots` as one batch of additions, then each settled batch of changes, at absolute paths."""
     roots = tuple(root.absolute() for root in roots)
     if prune is None:
         prune = any_of(CONVENTIONAL, await asyncio.to_thread(gitignored, *roots))
     backend = backend or native()
     snapshot = survey(...).entries  # the initial walk of every root
+    yield frozenset(Change(path, Kind.ADDED) for path in snapshot)  # the first batch, before any action on it
     desired = Latest(directories(snapshot, roots))  # a latest-wins value read as a stream, private to the watcher
     hints = backend(roots, desired.stream())  # opens with a `Rescan` of each root once its watch is in place
     async for burst in debounce(hints, quiet=quiet, max_wait=max_wait, max_items=max_hints, into=set, add=set.add):
@@ -983,8 +1025,7 @@ so the package is deleted and the guide carries the recipe in its place:
 
 ```python
 async def mounted_config[T](mount: Path, parse: Callable[[Path], T]) -> AsyncIterator[T]:
-    yield parse(mount)
-    async for _ in watch(mount):
+    async for _ in watch(mount):  # the first batch is the mount as it stands
         yield parse(mount)
 
 
@@ -1178,6 +1219,8 @@ After `plan`, `survey`, `apply`, and `unexplored` run to quiescence on each burs
 - `directories(snapshot, roots)` equals the walk's directories (with each file root's parent),
   the set the Linux backend reconciles its watches toward.
 
+The first batch is `ADDED` for exactly a fresh walk of the initial tree.
+
 That hint generator is the contract between the backends and the core, written as code:
 a backend is correct when what it emits stays inside it,
 and the core is correct when it converges for anything inside it.
@@ -1197,7 +1240,8 @@ and every event becomes hints inside the contract.
 A Hypothesis state machine (`RuleBasedStateMachine`) performs the same edits
 in a temporary directory that `watch` is watching,
 through the native backend and again through `polling`.
-Its invariant folds every `Change` seen so far into a set of paths
+Its invariant folds every `Change` seen so far, from the first batch on, into a set of paths,
+so it needs no walk of its own to start from,
 and waits, on the next batch and under a deadline rather than a sleep,
 until that set equals a fresh walk.
 Temporary directories on macOS and Windows are case-insensitive by default,
@@ -1248,6 +1292,8 @@ but needs `CAP_SYS_ADMIN`.
 
 - An initial walk of every root, and about 1.3 to 1.5 KB of memory per watched path
   as measured above.
+- A first batch as large as the tree,
+  which a consumer that wants only later changes reads and drops.
 - Every burst re-stats what its hints name, where an event-translating watcher would not,
   and a path the snapshot does not hold (every created file) costs a listing of its directory.
 - A rename is a removal and an addition; nothing pairs them.
@@ -1273,6 +1319,8 @@ but needs `CAP_SYS_ADMIN`.
   The process-tree package is `without-subprocess`.
 - A consumer sees `frozenset[Change]` per settled batch, at absolute paths
   spelled under the roots as given, describing net differences rather than history.
+- The first batch is always the initial snapshot as `ADDED`, with no flag,
+  so acting on the tree and then on each change is one loop with no race at its start.
 - Backends report hints, which differ in depth (`Touched`, `Rescan`) and stay at the backend layer.
 - The backend is an argument, defaulting to the one for `sys.platform`.
 - `debounce` lives in `without-streams`, requires all three of its bounds,
@@ -1306,7 +1354,8 @@ but needs `CAP_SYS_ADMIN`.
 - Polling is a backend the caller chooses, per mount, with no automatic switch to it.
 - Restarting lives in `without-subprocess`, a package of its own whose triggers are any async iterable,
   and which neither the watcher nor the streams depend on.
-  It stops a command as a process group, with a `Stop` value the caller can change.
+  It starts the command on each trigger, nothing before the first,
+  and stops it as a process group, with a `Stop` value the caller can change.
   `interactive=True` (`--interactive` on the command) hands each run the terminal's foreground on POSIX,
   off by default.
 - The command is one opinionated composition of `watch` and `restarting`,
@@ -1320,15 +1369,27 @@ but needs `CAP_SYS_ADMIN`.
   and the integration toys write their own config sources.
   They stop receiving lockstep releases, and their published versions stay installable.
 
+## Open questions
+
+- **Can the first batch come from the backend's opening `Rescan`?**
+  If `watch` started from an empty snapshot,
+  the `Rescan` of each root every backend opens with would produce the first batch,
+  and the separate initial walk would go.
+  On FSEvents, Windows, and polling that is one walk instead of two.
+  On Linux the watch set comes from the snapshot,
+  so startup would converge over several passes as watches are added,
+  each new one with a `Rescan` of its own.
+  The Linux slice measures startup walks both ways on this repository and decides.
+
 ## Slices
 
 - [ ] `debounce` in `without-streams`: the pure `deadline`, the shell with its three bounds and its collection, and tests that run with no clock.
 - [ ] Probe FSEvents (including the paths it reports, their case, and `F_GETPATH` on a root spelled in another case), `ReadDirectoryChangesW` (including whether its handle stops a parent's rename, and whether a record names a file in another case or by its short name), and a Job Object (including console reads and Ctrl+C in a new process group) through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
 - [ ] The core (`plan`, `survey`, `apply`, `unexplored`), the model filesystem with its properties, the prunes, and the `polling` backend, tested on every platform.
-- [ ] The Linux backend, its pure half table-tested and property-tested against a model `wd` table, the real-filesystem state machine, and `watch` itself.
+- [ ] The Linux backend, its pure half table-tested and property-tested against a model `wd` table, the real-filesystem state machine, `watch` itself with its first batch, and the open question on where that batch comes from settled by measurement.
 - [ ] Delete `without-configmap` and `without-env`: the mounted-config recipe and the directory-not-file note in the `without-watch` guide, the integration toys (`pool_reload`, both transform shells) on their own config sources, every reference to either package removed, and a CHANGELOG entry.
 - [ ] The macOS and Windows backends under the same state machine, with per-platform coverage pragmas.
-- [ ] `without-site`'s dev server on `watch`, and watchfiles dropped from its dependencies.
+- [ ] `without-site`'s dev server on `watch`, building on every batch from the first so an edit during the first build is seen, and watchfiles dropped from its dependencies.
 - [ ] `gitignored`, with `pathspec` as a dependency.
 - [ ] `without-subprocess` (`Stop`, `spawned`, `restarting`), tested on every platform, with the benchmark harness's server fixture moved onto `spawned`.
 - [ ] The command, `just watch` and `just blog` moved onto it, and watchfiles dropped from the workspace.
