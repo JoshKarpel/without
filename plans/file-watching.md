@@ -375,9 +375,18 @@ A rebind emits `Rescan` of the new path, as a new watch does:
 until it lands, the table still files the `wd` under the old path,
 so an edit inside the renamed directory after the walk that found it
 arrives as a hint under a path that no longer exists and matches nothing.
-Every `add_watch` passes `IN_ONLYDIR | IN_DONT_FOLLOW`,
+A rebind can leave a desired path without a watch
+(a directory renamed away and another made under its old name),
+so the adds go in rounds until every desired path has a watch or has been tried once.
+When the kernel drops a watch because its directory was deleted (`IN_IGNORED`),
+the table forgets it and the backend emits a `Rescan` of that path,
+so the burst it lands in reconciles again
+and a directory made again under the same name is watched again.
+Every `add_watch` below a root passes `IN_ONLYDIR | IN_DONT_FOLLOW`,
 so a directory replaced by a symlink between the walk and the reconcile
-fails to watch rather than watching whatever the symlink points at.
+fails to watch rather than watching whatever the symlink points at;
+a root, and a file root's directory, are watched through a symlink,
+since the caller named them.
 
 ### Polling
 
@@ -729,53 +738,17 @@ and the initial walk is `converge` from `EMPTY` over a `Rescan` of each root.
 
 ### The Linux backend
 
-The pure half parses records, turns them into hints, and decides the watches;
-the shell owns the fd and the `wd` table and does nothing but syscalls.
-
-```python
-@dataclass(frozen=True, slots=True)
-class RawEvent:
-    wd: int
-    mask: Mask  # an IntFlag of the IN_* bits
-    cookie: int
-    name: str | None
-
-
-def parse(data: bytes) -> tuple[RawEvent, ...]:
-    """Unpack the packed `inotify_event` records one `read` returned."""
-
-
-def to_hints(table: frozendict[int, Path], events: Iterable[RawEvent], roots: tuple[Path, ...]) -> tuple[Hint, ...]:
-    """
-    `Q_OVERFLOW` is a `Rescan` of every root, and `IN_MOVE_SELF` or `IN_DELETE_SELF` on a
-    root's `wd` is a `Rescan` of that root; any other event with a name is `Touched` at
-    its absolute path, a new directory included, since the survey walks one it finds.
-    An event whose `wd` the table no longer holds (one queued before its `IGNORED`) is dropped.
-    """
-
-
-@dataclass(frozen=True, slots=True)
-class Reconciliation:
-    add: frozenset[Path]
-    remove: frozenset[int]
-
-
-def reconcile(table: frozendict[int, Path], desired: frozenset[Path], added: frozendict[Path, int]) -> Reconciliation:
-    """
-    The watches to drop, once `added` holds the `wd` each desired path's `add_watch`
-    returned: a `wd` some desired path claimed is kept even if the table filed it under
-    a path that moved.
-    """
-
-
-async def inotify(roots: tuple[Path, ...], desired: Stream[frozenset[Path]]) -> AsyncIterator[Hint]:
-    """
-    Read the fd with `add_reader` and, concurrently, reconcile the watches against each
-    desired set: add first (`IN_ONLYDIR | IN_DONT_FOLLOW`), record the returned `wd`s,
-    then remove. Each new watch, and each `wd` rebound to a new path, emits a `Rescan`
-    of its directory.
-    """
-```
+Built: the pure half in [`inotify.py`](../packages/without_watch/src/without_watch/inotify.py)
+(`parse`, `to_hints`, `ignored`, `missing`, `flags`, and `reconcile`),
+the shell in [`linux.py`](../packages/without_watch/src/without_watch/linux.py),
+which owns the fd and the `wd` table and makes nothing but syscalls.
+`reconcile(table, desired, roots, add_watch)` takes the `add_watch` call as an argument,
+the way `observe` takes its `Filesystem`,
+so the rounds of adds it needs run against a model kernel in the tests.
+The shell reads with `add_reader` and reconciles in a second task,
+both feeding one queue a batch deep,
+so a consumer that stops pulling stops the reads
+and the kernel's own queue overflows into a `Rescan`.
 
 ### The other backends
 
@@ -805,47 +778,25 @@ def polling(every: timedelta) -> Backend:
                 yield Rescan(root)
 
     return backend
-
-
-def native() -> Backend:
-    """The backend for `sys.platform`: chosen per platform, never switched to on failure."""
 ```
+
+`native()`, in `watcher.py`, is the backend for `sys.platform`:
+chosen per platform, never switched to on failure.
 
 ### The loop
 
-The serial owner of the snapshot, and the one place the feedback edge is closed:
-
-```python
-async def watch(
-    *roots: Path,
-    prune: Prune | None = None,  # None is any_of(CONVENTIONAL, gitignored(*roots))
-    quiet: timedelta = timedelta(milliseconds=50),
-    max_wait: timedelta = timedelta(milliseconds=1600),
-    max_hints: int = 10_000,
-    backend: Backend | None = None,
-) -> AsyncIterator[frozenset[Change]]:
-    """The tree under `roots` as one batch of additions, then each settled batch of changes, at absolute paths."""
-    roots = tuple(root.absolute() for root in roots)
-    if prune is None:
-        prune = any_of(CONVENTIONAL, await asyncio.to_thread(gitignored, *roots))
-    backend = backend or native()
-    initial = await asyncio.to_thread(converge, LOCAL, EMPTY, [Rescan(root) for root in roots], roots, prune)
-    snapshot = initial.snapshot
-    yield initial.changes  # the first batch, every path ADDED, before any action on it
-    desired = Latest(directories(snapshot, roots))  # a latest-wins value read as a stream, private to the watcher
-    hints = backend(roots, desired.stream())  # opens with a `Rescan` of each root once its watch is in place
-    async for burst in debounce(hints, quiet=quiet, max_wait=max_wait, max_items=max_hints, into=set, add=set.add):
-        applied = await asyncio.to_thread(converge, LOCAL, snapshot, burst, roots, prune)
-        snapshot = applied.snapshot
-        desired.set(directories(snapshot, roots))
-        if applied.changes:
-            yield applied.changes
-```
-
-`converge` runs off the loop with `asyncio.to_thread`, one hop per burst,
+Built: `watch`, `native`, and the private `Latest` in
+[`watcher.py`](../packages/without_watch/src/without_watch/watcher.py).
+It takes the first batch with `converge` from `EMPTY` over a `Rescan` of each root,
+yields it, starts the backend with the snapshot's directories,
+and then runs `converge` on each debounced burst,
+off the loop with `asyncio.to_thread`, one hop per burst,
 since `stat` and `scandir` block on a slow filesystem.
 The watcher is the snapshot's only owner and runs one burst at a time,
 so holding one pool thread for a burst's passes takes nothing from anyone else.
+After each burst it sets the latest directories,
+which `Latest` hands the backend as a stream, skipping any set superseded before it was read.
+Its `prune` defaults to `CONVENTIONAL` until `gitignored` is built.
 
 ### Prunes
 
@@ -1100,7 +1051,10 @@ Temporary directories on macOS and Windows are case-insensitive by default,
 so there the case-only renames and other spellings run against the real platform,
 and the macOS one sits under `/var`, which exercises the root's resolved spelling.
 Each example costs real events and a settle,
-so the machine runs few examples per CI run and the model carries the breadth.
+so the machine runs few examples per CI run, derandomized so the coverage gate sees the same branches each time,
+and the model carries the breadth.
+Code that runs on one platform only is marked `# pragma: linux only` (or `darwin`, `win32`),
+which the coverage gate excludes everywhere but on that platform.
 
 **Mutation testing.**
 The core is pure, so `just mutate without-watch` runs it against the model's properties,
@@ -1172,6 +1126,8 @@ and this one waits for a second consumer that needs it.
   The property tests skip the exact-name model there for the same reason.
 - Linux watches count against `fs.inotify.max_user_watches`;
   exceeding it is an `OSError` from `add_watch` that `watch` raises, not a silent gap.
+- On Linux, a root removed while watched reports its removal
+  and is not watched again if it comes back, since nothing above it is watched.
 - No automatic switch to polling: `polling` is a backend the caller chooses,
   for a mount the kernel does not notify about (a Docker volume, NFS).
 - The command does not tell the process what changed,
@@ -1214,6 +1170,26 @@ and this one waits for a second consumer that needs it.
 - The Linux watch set is fed back as the latest desired directory set and reconciled,
   adds before removes, with a `Rescan` for each watch added or rebound.
 - Every backend opens with a `Rescan` of each root once its watch is in place.
+- The first batch comes from a walk before the backend starts,
+  not from the backend's opening `Rescan` over an empty snapshot.
+  Measured on this repository with inotify,
+  counting listings per directory from the start until the watcher went quiet:
+
+  | First batch from | Walks, pruned | First batch, pruned | Walks, unpruned |
+  |---|---|---|---|
+  | A walk before the backend | 2.0 | ~50 ms | 2.0 |
+  | The backend's opening `Rescan` | 2.4 | ~105 ms | 2.3 |
+
+  On Linux the watch set comes from the snapshot,
+  so starting empty watches only the roots, walks, then rescans every directory as its watch lands:
+  more walking, and a first batch that waits on the backend and a quiet period.
+  On FSEvents, Windows, and polling it would save one walk,
+  but that walk runs after the first batch is yielded, not before it,
+  and one shape for every platform keeps `watch` one loop.
+- A burst that rescans nested directories walks only the topmost of them,
+  since a directory under another being walked is walked with it.
+  Without that, the second strategy above measured 4.4 to 8 walks,
+  and so would any burst of new watches on Linux, such as a large tree copied in.
 - A `Prune` is told whether its path is a directory, so gitignore's directory-only patterns
   prune the directory itself.
   It is asked only of spellings a stat or a listing supplied, never of a hint's,
@@ -1243,24 +1219,12 @@ and this one waits for a second consumer that needs it.
   and the integration toys write their own config sources.
   They stop receiving lockstep releases, and their published versions stay installable.
 
-## Open questions
-
-- **Can the first batch come from the backend's opening `Rescan`?**
-  If `watch` started from an empty snapshot,
-  the `Rescan` of each root every backend opens with would produce the first batch,
-  and the separate initial walk would go.
-  On FSEvents, Windows, and polling that is one walk instead of two.
-  On Linux the watch set comes from the snapshot,
-  so startup would converge over several passes as watches are added,
-  each new one with a `Rescan` of its own.
-  The Linux slice measures startup walks both ways on this repository and decides.
-
 ## Slices
 
 - [x] `debounce` in `without-streams`: the pure `deadline`, the shell with its three bounds and its collection, and tests that run with no clock.
 - [x] Probe FSEvents (including the paths it reports, their case, and `F_GETPATH` on a root spelled in another case), `ReadDirectoryChangesW` (including whether its handle stops a parent's rename, and whether a record names a file in another case or by its short name), and a Job Object (including console reads and Ctrl+C in a new process group) through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
 - [x] The core (`plan`, `observe`, `apply`, `unexplored`, `converge`), the model filesystem with its properties, the prunes, and the `polling` backend, tested on every platform.
-- [ ] The Linux backend, its pure half table-tested and property-tested against a model `wd` table, the real-filesystem state machine, `watch` itself with its first batch, and the open question on where that batch comes from settled by measurement.
+- [x] The Linux backend, its pure half table-tested and property-tested against a model `wd` table, the real-filesystem state machine, `watch` itself with its first batch, and the open question on where that batch comes from settled by measurement.
 - [ ] Delete `without-configmap` and `without-env`: the mounted-config recipe and the directory-not-file note in the `without-watch` guide, the integration toys (`pool_reload`, both transform shells) on their own config sources, every reference to either package removed, and a CHANGELOG entry.
 - [ ] The macOS and Windows backends under the same state machine, with per-platform coverage pragmas.
 - [ ] `without-site`'s dev server on `watch`, building on every batch from the first so an edit during the first build is seen, and watchfiles dropped from its dependencies.

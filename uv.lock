@@ -2799,11 +2799,15 @@ name = "without-watch"
 version = "0.0.0"
 source = { editable = "packages/without_watch" }
 dependencies = [
+    { name = "without-async" },
     { name = "without-streams" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "without-streams", editable = "packages/without_streams" }]
+requires-dist = [
+    { name = "without-async", editable = "packages/without_async" },
+    { name = "without-streams", editable = "packages/without_streams" },
+]
 
 [[package]]
 name = "without-web"

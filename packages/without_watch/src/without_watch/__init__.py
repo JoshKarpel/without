@@ -28,6 +28,8 @@ from without_watch.prunes import any_of
 from without_watch.prunes import matching
 from without_watch.prunes import named
 from without_watch.prunes import nothing
+from without_watch.watcher import native
+from without_watch.watcher import watch
 
 __all__ = [
     "CONVENTIONAL",
@@ -55,9 +57,11 @@ __all__ = [
     "matching",
     "merge",
     "named",
+    "native",
     "nothing",
     "observe",
     "plan",
     "polling",
     "unexplored",
+    "watch",
 ]

@@ -220,6 +220,12 @@ exclude_also = [
     "raise NotImplementedError",
     "@(abc\\.)?abstractmethod",
     "^\\s*\\.\\.\\.\\s*$",
+    # Code that runs on one platform only, marked `# pragma: linux only` (or `darwin`,
+    # `win32`: the value of `sys.platform`), is measured on that platform and excluded
+    # elsewhere. The `test` recipe sets WITHOUT_COVERAGE_PLATFORM to `sys.platform`;
+    # unset, every marked block is excluded, so a bare `pytest --cov` reports the suite
+    # rather than the platform it happens to run on.
+    "#\\s*pragma: (?!${WITHOUT_COVERAGE_PLATFORM-none}\\b)[a-z0-9]+ only",
 ]
 
 [tool.mypy]

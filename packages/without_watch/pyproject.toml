@@ -27,8 +27,10 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "without-async",
     "without-streams",
 ]
 
 [tool.uv.sources]
+without-async = { workspace = true }
 without-streams = { workspace = true }

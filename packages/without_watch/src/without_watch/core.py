@@ -390,18 +390,21 @@ def reindex(
 def unexplored(observation: Observation, applied: Applied) -> Survey:
     """
     A `TREE` for every directory the last pass added or replaced, and every one a lookup
-    reached past, that the pass did not already walk, so the next pass reads it whole.
+    reached past, that the pass did not already walk and that lies under no other such
+    directory, so the next pass reads each whole and none twice.
     """
     regions = observation.survey.regions
     fresh = {change.path for change in applied.changes if change.kind is not Kind.REMOVED} | observation.unwalked
+    walking = {
+        path
+        for path in fresh
+        if is_directory(applied.snapshot.entries.get(path))
+        and not any(regions.get(walked) is Depth.TREE for walked in (path, *path.parents))
+    }
     return Survey(
+        # A directory under another being walked is walked with it, not again on its own.
         regions=frozendict(
-            {
-                path: Depth.TREE
-                for path in fresh
-                if is_directory(applied.snapshot.entries.get(path))
-                and not any(regions.get(walked) is Depth.TREE for walked in (path, *path.parents))
-            }
+            {path: Depth.TREE for path in walking if not any(parent in walking for parent in path.parents)}
         ),
         touched=frozenset(),
         lookups=frozendict(),

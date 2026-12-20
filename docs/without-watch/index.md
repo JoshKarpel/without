@@ -8,9 +8,44 @@ The design is in
 [`plans/file-watching.md`](https://github.com/JoshKarpel/without/blob/main/plans/file-watching.md),
 and the [`without_watch` API reference](reference.md) lists what the package exports.
 
-This page covers the platform-independent core, the prunes, and the polling backend:
-how a burst of reports from a platform becomes a set of `Change`s,
-and what a backend has to report for that to come out right.
+This page starts with `watch`, the loop most consumers want,
+then descends: the platform-independent core
+that turns a burst of reports from a platform into a set of `Change`s,
+the prunes, the backends, and what a backend has to report for the core to come out right.
+
+## Watching a tree
+
+`watch(*roots)` is an async generator of `frozenset[Change]` batches.
+Its first batch is the tree as it stands, every path `ADDED`,
+and each later batch is what changed in one settled burst:
+
+```python
+from pathlib import Path
+
+from without_watch import watch
+
+async for batch in watch(Path("docs"), Path("style.css")):
+    build()
+```
+
+The first batch is taken on the first `__anext__`, before `build` runs,
+so an edit made while `build` is running is in the next batch
+whether or not `build` had already read that file.
+Acting on the tree and then on each change is one loop with no race at its start.
+A consumer that wants only later changes skips one batch (`await anext(batches)`).
+
+A root may be a directory or a file, and is made absolute with `Path.absolute()`,
+so one reached through a symlink keeps its spelling in every `Change`.
+A root that does not exist raises `FileNotFoundError` before the first batch.
+Hints from the backend are collected until none has arrived for `quiet` (50 ms),
+`max_wait` (1.6 s) has passed since the first, or `max_hints` distinct hints are held,
+and a burst that changes nothing yields no batch.
+`prune` keeps paths out of the watch, `CONVENTIONAL` by default (see [Prunes](#prunes)).
+Closing the generator (`await batches.aclose()`, or leaving the `async for`) stops the backend
+and releases its watches.
+
+The backend is `native()` by default: inotify on Linux.
+Elsewhere, and on a filesystem that never notifies, pass `backend=polling(every)`.
 
 ## Changes are differences, not events
 
@@ -92,6 +127,24 @@ so `every` has to sit well above the time one walk of the tree takes.
 Nothing switches to it on its own, since a quiet filesystem and one that does not notify look the same:
 choose it per mount.
 
+## The Linux backend
+
+inotify does not recurse: each directory needs a watch of its own.
+Which directories to watch is the snapshot's to say,
+so `watch` hands the backend the latest set of directories after every burst
+(`directories(snapshot, roots)`, with each file root's directory),
+and the backend reconciles its watches against it.
+Each watch it adds is a `Rescan` of its directory,
+so anything created there before the watch existed is found by the listing.
+A directory renamed within the tree keeps its watch,
+rebound to the new path rather than removed with the old one.
+
+Each watch counts against `fs.inotify.max_user_watches`,
+and a watch that cannot be added for any reason but its directory having gone
+(that limit, or a directory the process cannot read) ends the stream with the `OSError`,
+rather than leaving a directory silently unwatched.
+Pruning saves watches, which is one reason `watch` prunes by default.
+
 ## Writing a backend
 
 A `Backend` takes the absolute roots and a stream of the directories the watcher wants watches on
@@ -119,3 +172,5 @@ or a hint for a path that did not change costs a stat and reports nothing.
 - A directory the watcher cannot read raises `PermissionError`
   rather than being held as empty, which would never report what it holds.
   Prune it.
+- On Linux, a root removed while watched reports its removal
+  and is not watched again if it comes back, since nothing above it is watched.
