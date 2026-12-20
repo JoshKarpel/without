@@ -454,7 +454,10 @@ so `debounce` keeps a pull that outlives a burst's deadline for the next burst,
 waiting on it with `asyncio.wait(..., timeout=...)`, which does not cancel.
 It starts a pull only when it wants the item,
 so a full burst is yielded with nothing pulled ahead,
-which keeps backpressure without a queue.
+which keeps backpressure without buffering items.
+Every pull runs in one long-lived task, answering one request at a time,
+because a task per pull would enter a source's `asyncio.timeout` in one task
+and leave it to cancel a finished one, so it never fires.
 `asyncio.wait` with no time left still returns an item that is ready,
 so a passed deadline is checked before waiting rather than left to the timeout.
 And when a burst ends is a pure function of two arrival times,

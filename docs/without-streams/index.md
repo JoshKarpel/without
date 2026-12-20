@@ -126,4 +126,6 @@ is yielded. Unlike lodash's and RxJS's debounce, which keep a burst's last item,
 keeps all of them. When a burst ends is the pure `deadline`, so it is tested
 without a clock, and `debounce` itself keeps one pull of the source in flight
 rather than cancelling it on a timeout, since cancelling a pending `anext` closes
-an async generator.
+an async generator. Every pull runs in one task, so a source that holds an
+`asyncio.timeout` or a `TaskGroup` open across its yields works as it would under
+a plain `async for`.
