@@ -83,6 +83,7 @@ dev = [
     "ruff>=0.16.2",
     "types-pyyaml>=6.0.12.20260724",
     "uvloop>=0.22.1 ; sys_platform != 'win32'",  # uvloop has no Windows support; the suite runs asyncio-only there
+    "coverage-conditional-plugin>=0.9.0",
 ]
 docs = [
     # MkDocs 2.0 is a backward-incompatible rewrite that drops the plugin system
@@ -168,6 +169,7 @@ asyncio_mode = "auto"
 
 [tool.coverage.run]
 branch = true
+plugins = ["coverage_conditional_plugin"]
 omit = [
     # Imperative benchmark shells, exercised by actually running a benchmark rather
     # than unit-tested, per functional-core/imperative-shell: the process-launch and
@@ -216,13 +218,16 @@ exclude_also = [
     "raise NotImplementedError",
     "@(abc\\.)?abstractmethod",
     "^\\s*\\.\\.\\.\\s*$",
-    # Code that runs on one platform only, marked `# pragma: linux only` (or `darwin`,
-    # `win32`: the value of `sys.platform`), is measured on that platform and excluded
-    # elsewhere. The `test` recipe sets WITHOUT_COVERAGE_PLATFORM to `sys.platform`;
-    # unset, every marked block is excluded, so a bare `pytest --cov` reports the suite
-    # rather than the platform it happens to run on.
-    "#\\s*pragma: (?!${WITHOUT_COVERAGE_PLATFORM-none}\\b)[a-z0-9]+ only",
 ]
+
+# Code that runs on one platform only, marked `# pragma: linux only` (or `darwin`, `win32`:
+# the value of `sys.platform`), is measured on that platform and excluded elsewhere. Each
+# key is a line pattern and each value the condition under which the plugin adds it to
+# the exclusions, so a value names where the code does *not* run.
+[tool.coverage.coverage_conditional_plugin.rules]
+"#\\s*pragma: linux only" = "sys_platform != 'linux'"
+"#\\s*pragma: darwin only" = "sys_platform != 'darwin'"
+"#\\s*pragma: win32 only" = "sys_platform != 'win32'"
 
 [tool.mypy]
 pretty = true

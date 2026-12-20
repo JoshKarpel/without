@@ -95,8 +95,6 @@ test *args:
       echo "no container engine found, so the tests that need the services in compose.yaml will skip"
     fi
     uv run mypy
-    # Measure this platform's `# pragma: <platform> only` code (see the note in pyproject.toml).
-    export WITHOUT_COVERAGE_PLATFORM="$(uv run python -c 'import sys; print(sys.platform)')"
     uv run pytest --failed-first --cov {{ args }}
 
 alias t := test

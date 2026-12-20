@@ -1050,7 +1050,8 @@ Each example costs real events and a settle,
 so the machine runs few examples per CI run, derandomized so the coverage gate sees the same branches each time,
 and the model carries the breadth.
 Code that runs on one platform only is marked `# pragma: linux only` (or `darwin`, `win32`),
-which the coverage gate excludes everywhere but on that platform.
+which [`coverage-conditional-plugin`](https://github.com/wemake-services/coverage-conditional-plugin)
+excludes everywhere but on that platform.
 
 **Mutation testing.**
 The core is pure, so `just mutate without-watch` runs it against the model's properties,
