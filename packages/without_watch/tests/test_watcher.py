@@ -85,6 +85,38 @@ async def test_a_root_that_does_not_exist_raises_before_the_first_batch(tmp_path
         await anext(watch(tmp_path, tmp_path / "missing", backend=scripted(desired=[], closed=[])))
 
 
+async def test_a_root_that_is_a_symlink_under_another_root_is_followed(tmp_path: Path) -> None:
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "file.txt").write_text("reached only through the link")
+    (outer / "link").symlink_to(tmp_path / "target", target_is_directory=True)
+
+    batches = watch(outer, outer / "link", backend=scripted(desired=[], closed=[]))
+
+    assert await anext(batches) == {
+        Change(outer, Kind.ADDED),
+        Change(outer / "link", Kind.ADDED),
+        Change(outer / "link" / "file.txt", Kind.ADDED),
+    }
+    await batches.aclose()
+
+
+async def test_relisting_the_outer_root_leaves_a_symlinked_inner_root_followed(tmp_path: Path) -> None:
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "file.txt").write_text("reached only through the link")
+    (outer / "link").symlink_to(tmp_path / "target", target_is_directory=True)
+    sibling = outer / "sibling.txt"
+    batches = watch(outer, outer / "link", max_hints=1, backend=scripted(Touched(sibling), desired=[], closed=[]))
+    await anext(batches)
+    sibling.write_text("made after the first batch")
+
+    assert await anext(batches) == {Change(sibling, Kind.ADDED)}
+    await batches.aclose()
+
+
 async def test_a_burst_that_changes_nothing_yields_no_batch(tmp_path: Path) -> None:
     edited = tmp_path / "edited.txt"
     hints = (Touched(tmp_path.parent / "outside-the-root"), Touched(edited))

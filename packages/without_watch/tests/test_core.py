@@ -11,6 +11,7 @@ from without_watch import Rescan
 from without_watch import Touched
 from without_watch import converge
 from without_watch import merge
+from without_watch import named
 from without_watch import nothing
 
 from .model import EXACT
@@ -90,3 +91,37 @@ def test_a_root_the_snapshot_lost_is_walked_whole_when_a_hint_reaches_under_it()
         Change(TREE / "back", Kind.ADDED),
         Change(TREE / "back" / "file", Kind.ADDED),
     }
+
+
+def test_a_root_under_another_roots_pruned_directory_is_walked_as_a_root() -> None:
+    inner = TREE / "vendored" / "inner"
+    roots = (TREE, inner)
+    model = Model(rule=EXACT)
+    model.mkdir(TREE)
+    model.mkdir(TREE / "vendored")
+    model.mkdir(inner)
+    model.write(inner / "file", size=3, moves_mtime=True)
+
+    start = converge(model, EMPTY, [Rescan(root) for root in roots], roots, named("vendored"))
+
+    assert start.changes == {
+        Change(TREE, Kind.ADDED),
+        Change(inner, Kind.ADDED),
+        Change(inner / "file", Kind.ADDED),
+    }
+
+
+def test_a_root_under_another_roots_pruned_directory_survives_a_rescan_of_both() -> None:
+    inner = TREE / "vendored" / "inner"
+    roots = (TREE, inner)
+    model = Model(rule=EXACT)
+    model.mkdir(TREE)
+    model.mkdir(TREE / "vendored")
+    model.mkdir(inner)
+    model.write(inner / "file", size=3, moves_mtime=True)
+    start = converge(model, EMPTY, [Rescan(root) for root in roots], roots, named("vendored"))
+    model.write(inner / "file", size=5, moves_mtime=True)
+
+    applied = converge(model, start.snapshot, [Rescan(root) for root in roots], roots, named("vendored"))
+
+    assert applied.changes == {Change(inner / "file", Kind.MODIFIED)}

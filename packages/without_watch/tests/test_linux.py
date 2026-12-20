@@ -15,6 +15,7 @@ from without_watch import Rescan
 from without_watch import Touched
 from without_watch.inotify import WATCHED
 from without_watch.linux import Instance
+from without_watch.linux import failing_into
 from without_watch.linux import inotify
 from without_watch.watcher import Latest
 
@@ -93,6 +94,25 @@ async def test_a_directory_that_cannot_be_watched_ends_the_stream_with_its_error
             await until(hints, Rescan(tmp_path / "never"))
     finally:
         (tmp_path / "locked").chmod(0o700)
+
+
+async def test_a_task_blocked_on_the_queue_does_not_mask_the_other_tasks_failure() -> None:  # pragma: linux only
+    queue: asyncio.Queue[tuple[Hint, ...]] = asyncio.Queue(maxsize=1)
+    queue.put_nowait((Rescan(Path("/queued")),))
+    full = OSError(errno.ENOSPC, "inotify_add_watch: No space left on device")
+
+    async def blocked() -> None:
+        await queue.put((Rescan(Path("/blocked")),))
+
+    async def failing() -> None:
+        await asyncio.sleep(0)
+        raise full
+
+    reading = asyncio.create_task(failing_into(queue, blocked()))
+    reconciling = asyncio.create_task(failing_into(queue, failing()))
+    await asyncio.wait({reading, reconciling})
+
+    assert (reading.result(), reconciling.exception()) == (None, full)
 
 
 async def test_closing_the_stream_closes_its_inotify_instance(tmp_path: Path) -> None:  # pragma: linux only

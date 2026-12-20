@@ -136,9 +136,17 @@ async def inotify(
 async def failing_into(
     queue: asyncio.Queue[tuple[Hint, ...]], work: Coroutine[object, object, None]
 ) -> None:  # pragma: linux only
-    """Run `work`, and if it fails, end the stream so the failure surfaces when it closes."""
+    """
+    Run `work`, and if it fails, end the stream so the failure surfaces when it closes.
+
+    `QueueShutDown` is the other task having failed first: a `put` blocked on the full
+    queue raises it. It ends this task quietly, since raising it from the block's exit
+    would replace the real failure (an `ENOSPC` from `add_watch`, say).
+    """
     try:
         await work
+    except asyncio.QueueShutDown:
+        return
     except Exception:
         queue.shutdown()
         raise

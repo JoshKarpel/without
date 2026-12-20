@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import IntEnum
+from itertools import takewhile
 from pathlib import Path
 from typing import Protocol
 from typing import assert_never
@@ -192,7 +193,11 @@ def plan(snapshot: Snapshot, hints: Iterable[Hint], roots: tuple[Path, ...]) -> 
             lookups[held].add(hint)
 
     return Survey(
-        regions=frozendict({path: depth for path, depth in regions.items() if not subsumed(path, depth, regions)}),
+        # A root is never subsumed: another root's walk would `lstat` and prune it like any
+        # other child, or not reach it at all under a pruned directory.
+        regions=frozendict(
+            {path: depth for path, depth in regions.items() if path in roots or not subsumed(path, depth, regions)}
+        ),
         touched=frozenset(touched),
         lookups=frozendict({held: frozenset(named) for held, named in lookups.items()}),
     )
@@ -241,11 +246,15 @@ def observe(filesystem: Filesystem, survey: Survey, roots: tuple[Path, ...], pru
             del entries[path]
             return []
         kept = []
-        for name, found in listing:
+        for name, listed_entry in listing:
             child = path / name
-            if not prune(child, found.is_dir):
-                entries[child] = found.settled()
-                kept.append(child)
+            # A root listed under another root keeps a root's rules: followed if it is a
+            # symlink, and never pruned.
+            found = filesystem.stat(child) if child in roots else listed_entry
+            if found is None or (child not in roots and prune(child, found.is_dir)):
+                continue
+            entries[child] = found.settled()
+            kept.append(child)
         listed[path] = kept
         return kept
 
@@ -294,16 +303,21 @@ def listed_spellings(
     `entries` without any path that a listing of its parent, or of an ancestor's parent, does
     not spell that way. A region stat'd in a stale spelling (a held name the filesystem now
     stores in another case) records under that spelling, and the listing is the authority.
-    Roots keep the caller's spelling whatever a listing says.
+    Roots keep the caller's spelling whatever a listing says, and so does everything under
+    a root above it: a root nested under another root's pruned directory is missing from
+    that directory's parent's listing, which says nothing about the root's own spelling.
     """
     spelled = {parent: set(children) for parent, children in listed.items()}
 
     def misspelled(path: Path) -> bool:
-        return path not in roots and (siblings := spelled.get(path.parent)) is not None and path not in siblings
+        return (siblings := spelled.get(path.parent)) is not None and path not in siblings
 
-    return {
-        path: entry for path, entry in entries.items() if not any(misspelled(step) for step in (path, *path.parents))
-    }
+    return {path: entry for path, entry in entries.items() if not any(map(misspelled, below_root(path, roots)))}
+
+
+def below_root(path: Path, roots: tuple[Path, ...]) -> Iterator[Path]:
+    """`path` and its ancestors, stopping before the nearest root that is or holds it."""
+    return takewhile(lambda step: step not in roots, (path, *path.parents))
 
 
 def matches(filesystem: Filesystem, named: Path, children: list[Path], entries: Mapping[Path, Entry]) -> set[Path]:

@@ -195,3 +195,25 @@ async def test_an_error_never_raised_is_marked_retrieved_on_close() -> None:
 def test_max_items_below_one_is_refused_at_the_call() -> None:
     with pytest.raises(ValueError, match="max_items must be at least 1, but got 0"):
         debounce(stream_from_iterable([1]), quiet=LONG, max_wait=LONG, max_items=0)
+
+
+async def test_a_timeout_the_source_holds_across_its_yields_still_fires() -> None:
+    async def bounded() -> AsyncIterator[int]:
+        try:
+            async with asyncio.timeout(0.05):
+                yield 1
+                await asyncio.Event().wait()
+        except TimeoutError:
+            raise RuntimeError("the source's own timeout fired") from None
+
+    bursts = debounce(bounded(), quiet=timedelta(milliseconds=1), max_wait=LONG, max_items=10)
+
+    assert await anext(bursts) == [1]
+    # Waited on rather than cancelled: cancelling the pull would wake the source's expired
+    # timeout and raise the same error whether or not it fired on its own.
+    second = asyncio.create_task(anext(bursts))
+    done, _ = await asyncio.wait({second}, timeout=5)
+    second.cancel()
+    with pytest.raises(RuntimeError, match="the source's own timeout fired"):
+        await second
+    assert done == {second}

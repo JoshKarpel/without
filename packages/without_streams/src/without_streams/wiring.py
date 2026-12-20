@@ -244,6 +244,10 @@ def debounce(
     Closing the stream cancels the pull in flight and waits for it, so the source's own
     cleanup has run by the time this is closed.
 
+    Every pull runs in one task of its own, started on the first pull, so a source that
+    holds a task-bound scope across its yields (an `asyncio.timeout`, a `TaskGroup`) sees
+    one task throughout, as it would under a plain `async for`.
+
     `clock` is the monotonic clock the deadlines are read from, in seconds, for a test
     that wants to end a burst without waiting one out.
     """
@@ -263,7 +267,7 @@ async def bursts[T, B: Sized](
     clock: Callable[[], float],
 ) -> AsyncGenerator[B]:
     """`debounce` once its arguments are checked, as a generator so they are checked at the call."""
-    iterator = aiter(source)
+    puller = Puller.start(aiter(source))
     # The pull in flight, if any. A burst that ends on time leaves its pull here for the
     # next burst rather than cancelling it, and a source's end or error waits here to be
     # raised once the burst in hand has been yielded.
@@ -271,7 +275,7 @@ async def bursts[T, B: Sized](
     try:
         while True:
             if pending is None:
-                pending = asyncio.ensure_future(anext(iterator))
+                pending = puller.pull()
             try:
                 first = await pending
             except StopAsyncIteration:
@@ -286,7 +290,7 @@ async def bursts[T, B: Sized](
                 remaining = deadline(started, latest, quiet=quiet, max_wait=max_wait) - clock()
                 if remaining <= 0:
                     break
-                pending = asyncio.ensure_future(anext(iterator))
+                pending = puller.pull()
                 done, _ = await asyncio.wait({pending}, timeout=remaining)
                 if not done or pending.exception() is not None:
                     break
@@ -295,23 +299,62 @@ async def bursts[T, B: Sized](
                 pending = None
             yield burst
     finally:
-        if pending is not None:
-            await settle(pending)
-
-
-async def settle[T](pending: asyncio.Future[T]) -> None:
-    """
-    Finish with a pull `debounce` no longer wants: cancel it and wait, so the source's
-    cleanup has run, or mark an end or error it never raised as retrieved, so asyncio
-    does not report it as lost.
-    """
-    if pending.done():
-        if not pending.cancelled():
+        await puller.stop()
+        # An end or error the source reached that no burst raised, marked retrieved so
+        # asyncio does not report it as lost.
+        if pending is not None and pending.done() and not pending.cancelled():
             pending.exception()
-        return
-    pending.cancel()
-    with suppress(asyncio.CancelledError, StopAsyncIteration):
-        await pending
+
+
+@dataclass(frozen=True, slots=True)
+class Puller[T]:
+    """
+    The one task `debounce` runs every `anext` of its source in, one pull per request.
+
+    A pull per task would enter a source's `asyncio.timeout` or `TaskGroup` in one task
+    and run the rest of its body in others, where the timeout cancels a finished task and
+    never fires. Stopping cancels the pull in flight, which closes the source the way
+    cancelling its consumer would, and waits for its cleanup.
+    """
+
+    requests: asyncio.Queue[asyncio.Future[T]]
+    task: asyncio.Task[None]
+
+    @classmethod
+    def start(cls, iterator: AsyncIterator[T]) -> Puller[T]:
+        requests: asyncio.Queue[asyncio.Future[T]] = asyncio.Queue()
+        return cls(requests=requests, task=asyncio.create_task(drive(iterator, requests)))
+
+    def pull(self) -> asyncio.Future[T]:
+        """A future for the source's next item, or for its end or error."""
+        future: asyncio.Future[T] = asyncio.get_running_loop().create_future()
+        self.requests.put_nowait(future)
+        return future
+
+    async def stop(self) -> None:
+        self.task.cancel()
+        with suppress(asyncio.CancelledError):
+            await self.task
+
+
+async def drive[T](iterator: AsyncIterator[T], requests: asyncio.Queue[asyncio.Future[T]]) -> None:
+    """
+    Answer each request with the source's next item, until the source ends or raises,
+    which answers the request that reached it.
+
+    A request is only ever cancelled by its consumer being cancelled while awaiting it,
+    and `debounce` then stops this task in the same step, before it can resume: the
+    `Puller.stop` has to stay in the consumer's `finally`, or an answer could land on a
+    cancelled future.
+    """
+    while True:
+        future = await requests.get()
+        try:
+            item = await anext(iterator)
+        except Exception as error:  # noqa: BLE001 - handed to the consumer, who raises it; the end is an answer too
+            future.set_exception(error)
+            return
+        future.set_result(item)
 
 
 @dataclass(frozen=True, slots=True)
