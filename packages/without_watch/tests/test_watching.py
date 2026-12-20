@@ -23,6 +23,7 @@ from hypothesis import assume
 from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine
+from hypothesis.stateful import initialize
 from hypothesis.stateful import invariant
 from hypothesis.stateful import precondition
 from hypothesis.stateful import rule
@@ -133,6 +134,32 @@ class Watching(RuleBasedStateMachine):
         self.writes += 1
         path.write_text("x" * self.writes)
         self.expected.add(path)
+
+    @initialize(data=st.data())
+    def one_of_each_edit(self, data: st.DataObject) -> None:
+        """
+        Every kind of edit once, in one burst, before the rules run. Each kind then runs in
+        every example whichever rules the search goes on to pick, so the coverage gate sees
+        each on every platform, and the watch starts with a burst of many edits at once.
+        """
+        # Two files under names no edit draws, so each edit finds what it needs whichever
+        # paths the others drew: a file to write or replace even when the first one made
+        # lands under a pruned name, and something left to delete after a rename has carried
+        # one of them under a pruned name and a move has taken another out.
+        self.write(self.root / "seed")
+        self.write(self.root / "spare")
+        for edit in (
+            self.create_file,
+            self.write_file,
+            self.replace_a_file_with_a_directory,
+            self.make_directories_and_a_file_inside,
+            self.rename,
+            self.rename_changing_only_case,
+            self.move_a_tree_in,
+            self.move_a_tree_out,
+            self.delete,
+        ):
+            edit(data)
 
     @rule(data=st.data())
     def create_file(self, data: st.DataObject) -> None:

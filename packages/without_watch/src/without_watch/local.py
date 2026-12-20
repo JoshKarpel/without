@@ -48,10 +48,23 @@ class LocalFilesystem:
 
     def scandir(self, path: Path) -> Iterable[tuple[str, Entry]] | None:
         try:
-            with os.scandir(path) as listing:
-                return [(found.name, entry_of(lstat_of(found))) for found in listing]
+            listing = os.scandir(path)
         except FileNotFoundError, NotADirectoryError:
             return None
+        with listing:
+            return [(found.name, entry) for found in listing if (entry := listed(found)) is not None]
+
+
+def listed(found: os.DirEntry[str]) -> Entry | None:
+    """
+    A listed child's entry, or `None` if it was removed between the listing and its own
+    stat: only that child is gone, not the directory listed, and the edit that removed it
+    is reported in its own right.
+    """
+    try:
+        return entry_of(lstat_of(found))
+    except FileNotFoundError:
+        return None
 
 
 # On Windows a listing's own stat leaves `st_ino` zero, and the core matches a hinted path

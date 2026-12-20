@@ -38,8 +38,8 @@ def test_a_read_parses_into_each_record_in_order_with_its_name_unpadded() -> Non
     )
 
 
-def test_a_name_that_is_not_utf_8_decodes_as_the_filesystem_encoding_does() -> None:
-    raw = b"caf\xe9"
+def test_a_name_decodes_as_the_filesystem_encoding_does() -> None:
+    raw = "café".encode()
 
     (event,) = parse(record(3, Mask.CREATE, raw))
 

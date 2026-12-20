@@ -1,7 +1,9 @@
+import os
 from pathlib import Path
 
 import pytest
 from without_watch import LOCAL
+from without_watch.local import listed
 
 
 def test_a_file_stats_with_its_size_and_inode(tmp_path: Path) -> None:
@@ -46,3 +48,12 @@ def test_listing_a_path_that_is_not_a_directory_is_none(tmp_path: Path, listed: 
     (tmp_path / "file.txt").write_text("a file, not a directory")
 
     assert LOCAL.scandir(tmp_path / listed) is None
+
+
+def test_a_child_removed_between_the_listing_and_its_stat_is_skipped(tmp_path: Path) -> None:
+    (tmp_path / "removed.txt").write_text("listed, then removed before its stat")
+    with os.scandir(tmp_path) as listing:
+        (found,) = list(listing)
+    (tmp_path / "removed.txt").unlink()
+
+    assert listed(found) is None
