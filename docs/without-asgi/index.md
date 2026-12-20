@@ -113,7 +113,7 @@ The pure half (`parse_http_scope`, `parse_inbound`, `encode_outbound`,
 socket: build a `scope`, a scripted `receive`, and a capturing `send`, then call
 `app` directly. See the `integration` package for a worked
 text-transform service that reads the request body and dynamic config from a
-`without-configmap` `Context`.
+`Context` reloaded from a mounted directory.
 
 ## `Content`: a body and what it is
 

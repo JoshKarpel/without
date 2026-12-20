@@ -21,7 +21,6 @@ from integration.kv import make_keyspace
 from integration.kv import make_session
 from integration.kv import serve
 from pytest_mock import MockerFixture
-from without_env import EnvContext
 from without_streams import Fold
 from without_streams import Stream
 from without_streams import from_fold
@@ -34,8 +33,8 @@ def _serve(
     drain_timeout: float = 5.0,
     idle_timeout: float | None = None,
 ) -> AbstractAsyncContextManager[asyncio.Server]:
-    config = EnvContext(settings=ServeConfig(drain_timeout=drain_timeout, idle_timeout=idle_timeout))
-    return serve(consumer or make_keyspace(), make_session, config=config)
+    settings = ServeConfig(drain_timeout=drain_timeout, idle_timeout=idle_timeout)
+    return serve(consumer or make_keyspace(), make_session, settings=settings)
 
 
 async def test_keyspace_sends_each_reply_on_the_events_own_channel() -> None:

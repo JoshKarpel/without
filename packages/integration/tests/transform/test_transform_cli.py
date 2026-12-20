@@ -11,7 +11,6 @@ from integration.transform.cli import stdin_lines
 from integration.transform.cli import transform_lines
 from integration.transform.core import Mode
 from integration.transform.core import TransformConfig
-from without_env import EnvContext
 from without_streams import collect
 from without_streams import stream_from_iterable
 
@@ -25,10 +24,10 @@ async def test_transform_lines_transforms_each_line_with_the_config_mode() -> No
 
 
 async def test_serve_emits_each_line_transformed_with_the_sampled_config() -> None:
-    config = EnvContext(settings=CliSettings(transform=TransformConfig(default_mode=Mode.UPPER)))
+    settings = CliSettings(transform=TransformConfig(default_mode=Mode.UPPER))
     emitted: list[str] = []
 
-    await serve(config, stream_from_iterable(["hello", "world"]), emitted.append)
+    await serve(settings, stream_from_iterable(["hello", "world"]), emitted.append)
 
     assert emitted == ["HELLO", "WORLD"]
 

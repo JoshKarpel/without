@@ -39,8 +39,9 @@ machine, or pytest run directly), so `-m "not compose"` opts out up front.
 `transform` is a text-transform service built on the `without-asgi` adapters.
 `POST /transform` reads the request body, uppercases/lowercases/title-cases it
 per a `?mode=` query override, and caps the size, with the default mode and the
-limit both from a `without-configmap` `Context`. Each HTTP request and WebSocket
-connection snapshots the config the moment it arrives, so a ConfigMap reload takes
+limit both from a `Context` that `mounted.reparsed` keeps current from a mounted
+directory. Each HTTP request and WebSocket
+connection snapshots the config the moment it arrives, so a reload takes
 effect on the next one rather than changing an open connection mid-flight (`GET
 /modes` reports the current values, and a WebSocket `/stream` transforms each text
 frame with its connect-time snapshot). It shows the
@@ -65,8 +66,8 @@ is correct) when it does not.
 
 `transform.cli` is a second shell over the *same* core, to make the portability
 claim concrete. It reads lines from stdin and prints each one transformed,
-drawing its config from a `without-env` `Context` rather than a ConfigMap and its
-default mode and prompt prefix from the environment. The core and its
+taking its default mode and prompt prefix from settings parsed once from the
+environment rather than from a reloading mount. The core and its
 `TransformConfig` are unchanged between the two shells: only the I/O at the edge
 and the config source differ, which is the narrow-waist payoff the project is
 chasing.

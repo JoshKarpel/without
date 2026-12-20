@@ -35,8 +35,8 @@ same survivors however good the tests are. `rm -rf packages/<pkg>/mutants` befor
 confirming run, having extracted the diffs first, since `mutmut show` reads the same
 directory.
 
-A package whose source is pure pass-through generates no mutants at all (`without-env`, whose
-`EnvContext` has no operators, literals, or branches to mutate). mutmut hardcodes `exit(1)` in
+A package whose source is pure pass-through generates no mutants at all (one with no operators,
+literals, or branches to mutate). mutmut hardcodes `exit(1)` in
 that case with no config knob to allow it, so the `mutate` recipe absorbs it: a run that mutates
 zero files reports success rather than `FAILED`. A run that *does* build mutants but leaves them
 uncovered still fails, since that is a genuine test hole.

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Removed
+
+- **`without-configmap`** and **`without-env`** are removed from the workspace and
+  receive no further releases; their published versions stay installable. Each wrapped
+  choices that belong to the caller (`watchfiles`, PyYAML, `pydantic-settings`, a file
+  layout). In place of `watch_config`, the `without-watch` guide carries the
+  mounted-config recipe: `parse(mount)` once per `watch(mount)` batch, sampled as a
+  `Context`, watching the mount directory so the kubelet's `..data` symlink swap is
+  seen. In place of `EnvContext`, pass the settings value itself (`Settings()`), or
+  write a three-line `Context` whose `current()` returns it.
+
 ## 0.0.11
 
 ### Added

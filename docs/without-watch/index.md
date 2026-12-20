@@ -47,6 +47,42 @@ and releases its watches.
 The backend is `native()` by default: inotify on Linux.
 Elsewhere, and on a filesystem that never notifies, pass `backend=polling(every)`.
 
+### Reloading config from a mounted directory
+
+A consumer that reparses everything on any change uses a batch only as a signal.
+Config mounted as a directory (a Kubernetes ConfigMap or Secret) is the usual case,
+and the whole source is a few lines,
+with `without_streams.sample` keeping the latest parse as a `Context`:
+
+```python
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+
+from without_streams import sample
+from without_watch import watch
+
+
+async def mounted[T](mount: Path, parse: Callable[[Path], T]) -> AsyncIterator[T]:
+    async for _ in watch(mount):  # the first batch is the mount as it stands
+        yield parse(mount)
+
+
+async with sample(mounted(Path("/etc/config"), parse_settings)) as settings:
+    settings.current()  # the latest parse, without blocking
+```
+
+`parse_settings` is yours: the file format, the parser, and the settings model.
+A parse that raises ends the stream, so a reload that fails validation is never served.
+
+Watch the mount directory, not a file in it.
+The kubelet writes each version of the files into a timestamped directory,
+points a `..data` symlink at it,
+and gives each key a symlink through `..data` (`config.yaml -> ..data/config.yaml`).
+An update renames a fresh `..data` over the old one,
+so the per-key symlink a file watch would hold never changes,
+while the watched directory reports `..data` as `MODIFIED`
+(its inode and modification time are new under `lstat`).
+
 ## Changes are differences, not events
 
 A consumer sees `Change(path, kind)` values,

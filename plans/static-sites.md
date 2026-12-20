@@ -381,7 +381,7 @@ every example that wants one knows its answer earlier.
   (`without_streams.sample`).
   The watcher is a `Stream` of change batches over a set of roots,
   a thin wrapper over [watchfiles](https://github.com/samuelcolvin/watchfiles)' `awatch`:
-  `without-configmap`'s `watch_config` watches one directory
+  a config source over a mounted directory watches that one directory
   and reparses all of it on any change,
   while `develop` watches several roots and rebuilds on any change under them.
   The watcher is an argument with that default,

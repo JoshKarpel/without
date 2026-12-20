@@ -139,7 +139,7 @@ mutate pkg *args='run':
         not no_mutation
     do_not_mutate_patterns=assert_never|as unreachable
     CFG
-    # A package whose source is pure pass-through (without-env) yields no mutants, and mutmut
+    # A package whose source is pure pass-through yields no mutants, and mutmut
     # hardcodes exit(1) in that case with no config knob to allow it. Only `run` hits this, so
     # only `run` is wrapped (browse's TUI must not be piped). A zero-mutant run is success; a run
     # that DID build mutants but left them uncovered still fails (files mutated > 0).

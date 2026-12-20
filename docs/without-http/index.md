@@ -93,8 +93,8 @@ What the server handles:
   *requests* (the right limit once one HTTP/2 connection multiplexes many requests),
   wrap the app in `limit_concurrent_requests`, which sheds with a `503`.
 - **Resource bounds.** `serving` takes per-connection bounds for a hostile network,
-  off or generous by default and tuned at the composition root (e.g. from an
-  `EnvContext` settings value). `idle_timeout` (a `timedelta`) closes a connection
+  off or generous by default and tuned at the composition root (e.g. from a
+  settings value parsed from the environment). `idle_timeout` (a `timedelta`) closes a connection
   whose peer stalls mid-exchange (slowloris) and bounds an idle WebSocket. Over
   HTTP/2, `max_concurrent_streams` is advertised and `max_stream_resets` caps how many
   resets one connection may issue before it is dropped, together defeating the Rapid

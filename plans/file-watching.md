@@ -823,32 +823,28 @@ def gitignored(*roots: Path, global_ignore: Path | None = GIT_DEFAULT_GLOBAL_IGN
 Config reloaded from a mounted directory reparses the whole mount on any change,
 so the batch is only a signal.
 This is all `without-configmap` did,
-so the package is deleted and the guide carries the recipe in its place:
-
-```python
-async def mounted_config[T](mount: Path, parse: Callable[[Path], T]) -> AsyncIterator[T]:
-    async for _ in watch(mount):  # the first batch is the mount as it stands
-        yield parse(mount)
-
-
-async with sample(mounted_config(mount, Settings.from_mount)) as settings:
-    ...  # settings.current() is the latest parse
-```
+so the package is deleted and the guide's
+[Reloading config from a mounted directory](../docs/without-watch/index.md#reloading-config-from-a-mounted-directory)
+carries the recipe in its place:
+`parse(mount)` once per batch, sampled as a `Context`.
 
 `parse` is the caller's: the file format, the YAML library,
 and the settings model were choices `without-configmap` made for them.
 The kubelet swaps a ConfigMap by renaming a new `..data` symlink over the old one,
-which changes the symlink's inode under `lstat`,
-so the snapshot reports it as modified with no ConfigMap-specific code.
+which gives the symlink a new inode and modification time under `lstat`,
+so the snapshot reports it as modified with no ConfigMap-specific code
+(`packages/without_watch/tests/test_mounted.py` pins it on both Linux backends).
 That is why the recipe watches the directory rather than the file,
 the one fact the package knew that the caller might not,
 and the guide states it beside the recipe.
+The integration toys' copy, `integration.mounted.reparsed`,
+takes its change signals as an argument
+so their tests drive reloads without touching the filesystem.
 
 `without-env` goes with it.
-Its `EnvContext` holds a settings value parsed once and returns it from `current()`,
-and since `Context` is a `Protocol`,
-a caller who needs a constant one writes the same few lines,
-or passes the settings value itself to code that never needed a `Context`.
+Its `EnvContext` held a settings value parsed once and returned it from `current()`.
+Both of its users read `current()` once at startup,
+so the kv server and the transform CLI take the settings value itself.
 
 ### A consumer that does
 
@@ -1225,7 +1221,7 @@ and this one waits for a second consumer that needs it.
 - [x] Probe FSEvents (including the paths it reports, their case, and `F_GETPATH` on a root spelled in another case), `ReadDirectoryChangesW` (including whether its handle stops a parent's rename, and whether a record names a file in another case or by its short name), and a Job Object (including console reads and Ctrl+C in a new process group) through `ctypes` on the macOS and Windows CI legs, as throwaway scripts.
 - [x] The core (`plan`, `observe`, `apply`, `unexplored`, `converge`), the model filesystem with its properties, the prunes, and the `polling` backend, tested on every platform.
 - [x] The Linux backend, its pure half table-tested and property-tested against a model `wd` table, the real-filesystem state machine, `watch` itself with its first batch, and the open question on where that batch comes from settled by measurement.
-- [ ] Delete `without-configmap` and `without-env`: the mounted-config recipe and the directory-not-file note in the `without-watch` guide, the integration toys (`pool_reload`, both transform shells) on their own config sources, every reference to either package removed, and a CHANGELOG entry.
+- [x] Delete `without-configmap` and `without-env`: the mounted-config recipe and the directory-not-file note in the `without-watch` guide, the integration toys (`pool_reload`, both transform shells) on their own config sources, every reference to either package removed, and a CHANGELOG entry.
 - [ ] The macOS and Windows backends under the same state machine, with per-platform coverage pragmas.
 - [ ] `without-site`'s dev server on `watch`, building on every batch from the first so an edit during the first build is seen, and watchfiles dropped from its dependencies.
 - [ ] `gitignored`, with `pathspec` as a dependency.

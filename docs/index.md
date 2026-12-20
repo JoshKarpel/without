@@ -43,10 +43,9 @@ packages. Each is its own top-level import.
   else is built from, speaking only the standard library.
 - [`without-streams`](without-streams/index.md): the substrate interfaces every
   plugin speaks, and the stream connectors.
-- [`without-env`](without-env/index.md): a static `Context` parsed from
-  environment variables with `pydantic-settings`.
-- [`without-configmap`](without-configmap/index.md): config from a Kubernetes
-  mount, the context-updated-by-a-stream half of the model.
+- [`without-watch`](without-watch/index.md): a file watcher, a stream of settled
+  batches of changes under a set of roots, over the operating systems' own
+  interfaces through `ctypes`.
 - [`without-asgi`](without-asgi/index.md): adapters that turn an ASGI app's
   `receive`/`send` into typed event streams and back, in both directions.
 - [`without-web`](without-web/index.md): an opinionated HTTP/WebSocket router

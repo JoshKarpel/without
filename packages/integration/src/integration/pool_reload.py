@@ -52,8 +52,8 @@ async def reloading_pool(
     """
     Sample a `ConnectionPool` that is rebuilt whenever config changes.
 
-    Feed it a `Stream[PoolConfig]` (from `without_configmap.watch_config` in a
-    real deployment, or any config source): each value builds a fresh pool with
+    Feed it a `Stream[PoolConfig]` (from `integration.mounted.reparsed` over a
+    mounted directory in a real deployment, or any config source): each value builds a fresh pool with
     `build`, and readers see the newest through `current()`. Wait for a reload to
     land with `updated()`, the behavior edge's "await next value" signal.
 
