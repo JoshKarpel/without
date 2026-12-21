@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Added
+
+- **`without-watch`**, a new package: a file watcher on the operating systems' own
+  interfaces through `ctypes` (inotify on Linux, FSEvents on macOS,
+  `ReadDirectoryChangesW` on Windows), with no compiled extension. `watch(*roots)` is an
+  async generator of `frozenset[Change]` batches: first the tree as it stands, every
+  path `ADDED`, then the net difference after each settled burst, at absolute paths
+  spelled under the roots as given. A platform's reports are only hints of where to
+  look; a snapshot of the tree, re-stated at each hinted path, decides what changed, so
+  renames, overflows, and case-insensitive spellings need no code per platform.
+  `polling(every)` is the backend for a filesystem that never notifies. By default
+  `watch` prunes `CONVENTIONAL` (version control, virtual environments, tool caches,
+  editor temporaries) and `gitignored` (every ignore file git would apply to each root,
+  matched with `pathspec`); `named`, `matching`, `any_of`, and `nothing` compose others.
+- **`without-streams`**: `debounce(source, quiet=..., max_wait=..., max_items=...)`
+  yields each burst of items once the source has been quiet for `quiet`, `max_wait` has
+  passed since the burst began, or it holds `max_items`, collected into whatever `into`
+  makes (a `list` by default). All three bounds are required.
+
+### Changed
+
+- **`without-site`**: the development server watches with `without-watch` in place of
+  `watchfiles`, which the `dev` extra no longer installs, and builds on the watch's first
+  batch rather than before watching, so a file saved during the first build is rebuilt.
+
 ### Removed
 
 - **`without-configmap`** and **`without-env`** are removed from the workspace and

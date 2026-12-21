@@ -81,10 +81,14 @@ class Versions:
 
 
 class Edits:
-    """The changes a test announces, in place of watching any files."""
+    """
+    The changes a test announces, in place of watching any files, after a first batch
+    already queued, standing for the tree as it stands.
+    """
 
     def __init__(self) -> None:
         self.queue: asyncio.Queue[frozenset[Path]] = asyncio.Queue()
+        self.queue.put_nowait(frozenset())
 
     async def changes(self, roots: Sequence[Path]) -> AsyncIterator[frozenset[Path]]:
         while True:
@@ -293,8 +297,39 @@ async def test_a_failed_build_does_not_make_room_by_deleting_the_one_being_serve
     assert build_directories(tmp_path) == ["0", "1"]
 
 
+async def test_an_edit_made_during_the_first_build_is_built(tmp_path: Path) -> None:
+    content = tmp_path / "content"
+    content.mkdir()
+    post = content / "post.md"
+    post.write_text("before the first build")
+
+    def site() -> Mapping[str, bytes]:
+        read = post.read_bytes()
+        if read == b"before the first build":
+            # The author saves while the first build runs, after it has read the file.
+            post.write_text("saved during the first build")
+        return {"/": read}
+
+    stream = builds(site, [content], tmp_path / "output", layout=DIRECTORY_INDEX, changes=watched)
+    async with asyncio.timeout(10):
+        first = await anext(stream)
+        second = await anext(stream)
+    await stream.aclose()  # type: ignore[attr-defined]
+
+    assert (first.files, second.files) == ({"/": b"before the first build"}, {"/": b"saved during the first build"})
+
+
+async def test_the_watcher_reports_the_tree_as_it_stands_first(tmp_path: Path) -> None:
+    (tmp_path / "post.md").write_text("before the watch")
+    changes = watched([tmp_path])
+
+    assert await anext(changes) == {tmp_path, tmp_path / "post.md"}
+    await changes.aclose()  # type: ignore[attr-defined]
+
+
 async def test_the_watcher_reports_the_files_that_changed(tmp_path: Path) -> None:
     changes = watched([tmp_path])
+    await anext(changes)
     pending = asyncio.ensure_future(anext(changes))
     async with asyncio.timeout(10):
         while not pending.done():
@@ -374,15 +409,13 @@ async def test_a_site_its_layout_cannot_write_fails_to_build_as_it_would_on_depl
 
 
 async def test_a_restarted_process_names_its_builds_apart_from_the_last_ones(tmp_path: Path) -> None:
-    edits = Edits()
-
     first = await anext(
         builds(
             Versions({"/": PAGE}),
             [],
             tmp_path / "a",
             layout=DIRECTORY_INDEX,
-            changes=edits.changes,
+            changes=Edits().changes,
         )
     )
     again = await anext(
@@ -391,7 +424,7 @@ async def test_a_restarted_process_names_its_builds_apart_from_the_last_ones(tmp
             [],
             tmp_path / "b",
             layout=DIRECTORY_INDEX,
-            changes=edits.changes,
+            changes=Edits().changes,
         )
     )
 

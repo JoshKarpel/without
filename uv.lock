@@ -2740,21 +2740,21 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
-    { name = "watchfiles" },
     { name = "without-async" },
     { name = "without-http" },
     { name = "without-streams" },
+    { name = "without-watch" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "brotli", specifier = ">=1.2.1" },
-    { name = "watchfiles", marker = "extra == 'dev'", specifier = ">=0.21" },
     { name = "without-asgi", editable = "packages/without_asgi" },
     { name = "without-async", marker = "extra == 'dev'", editable = "packages/without_async" },
     { name = "without-html", editable = "packages/without_html" },
     { name = "without-http", marker = "extra == 'dev'", editable = "packages/without_http" },
     { name = "without-streams", marker = "extra == 'dev'", editable = "packages/without_streams" },
+    { name = "without-watch", marker = "extra == 'dev'", editable = "packages/without_watch" },
 ]
 provides-extras = ["dev"]
 

@@ -32,12 +32,12 @@ dependencies = [
 [project.optional-dependencies]
 # The development server, `without_site.dev.develop`: it serves the site with
 # without-http, samples the current build with without-streams, and watches the
-# sources with watchfiles, none of which a build that only writes files needs.
+# sources with without-watch, none of which a build that only writes files needs.
 dev = [
     "without-async",
     "without-http",
     "without-streams",
-    "watchfiles>=0.21",
+    "without-watch",
 ]
 
 [tool.uv.sources]
@@ -46,3 +46,4 @@ without-async = { workspace = true }
 without-html = { workspace = true }
 without-http = { workspace = true }
 without-streams = { workspace = true }
+without-watch = { workspace = true }

@@ -179,8 +179,10 @@ which comes after the action returns.
 An edit during the action, to a file the action has already read,
 lands before the snapshot, so it is never a change
 and the output stays stale until something else is edited.
-`without-site`'s dev server has this race today:
-it builds (`dev.py:297`), and only then starts pulling from `awatch` (`dev.py:301`).
+`without-site`'s dev server had this race on watchfiles:
+it built, and only then started pulling from `awatch`,
+so a save during the first build was never built
+(`test_an_edit_made_during_the_first_build_is_built` in its tests fails against that order).
 With the snapshot as the first batch, the order holds by construction:
 snapshot, then the action, then every edit after the snapshot reported,
 which the backend's opening `Rescan` covers even before its watch is in place.
@@ -1232,7 +1234,7 @@ and this one waits for a second consumer that needs it.
 - [x] The Linux backend, its pure half table-tested and property-tested against a model `wd` table, the real-filesystem state machine, `watch` itself with its first batch, and the open question on where that batch comes from settled by measurement.
 - [x] Delete `without-configmap` and `without-env`: the mounted-config recipe and the directory-not-file note in the `without-watch` guide, the integration toys (`pool_reload`, both transform shells) on their own config sources, every reference to either package removed, and a CHANGELOG entry.
 - [x] The macOS and Windows backends under the same state machine, with per-platform coverage pragmas.
-- [ ] `without-site`'s dev server on `watch`, building on every batch from the first so an edit during the first build is seen, and watchfiles dropped from its dependencies.
+- [x] `without-site`'s dev server on `watch`, building on every batch from the first so an edit during the first build is seen, and watchfiles dropped from its dependencies.
 - [x] `gitignored`, with `pathspec` as a dependency.
 - [ ] `without-subprocess` (`Stop`, `spawned`, `restarting`), tested on every platform, with the benchmark harness's server fixture moved onto `spawned`.
 - [ ] The command, `just watch` and `just blog` moved onto it, and watchfiles dropped from the workspace.
