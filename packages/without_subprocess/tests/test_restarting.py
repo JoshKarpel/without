@@ -154,9 +154,8 @@ async def test_a_run_interrupted_while_it_holds_the_terminal_ends_restarting() -
     async with reporting() as reports:
         triggers.put_nowait("a change")
         exits = [exited async for exited in runs(reports.command("exits", "130"), queued(triggers), Stop(), terminal)]
-        pid = await reports.expect("ready")
     assert exits == [Exited(returncode=130, stopped=False)]
-    assert terminal.calls == [("hand", pid), ("take back", None)]
+    assert [call for call, _ in terminal.calls] == ["hand", "take back"]
 
 
 async def test_a_run_interrupted_without_the_terminal_waits_for_the_next_trigger() -> None:
@@ -177,11 +176,11 @@ async def test_the_terminal_is_taken_back_from_a_run_that_is_stopped() -> None:
         exits = runs(reports.command("handles"), queued(triggers), Stop(), terminal)
         triggers.put_nowait("a change")
         first = asyncio.ensure_future(anext(exits))
-        pid = await reports.expect("ready")
+        await reports.expect("ready")
         triggers.put_nowait(END)
         assert await first == Exited(returncode=0, stopped=True)
         assert [exited async for exited in exits] == []
-    assert terminal.calls == [("hand", pid), ("take back", None)]
+    assert [call for call, _ in terminal.calls] == ["hand", "take back"]
 
 
 async def test_cancelling_the_consumer_stops_the_run_in_hand() -> None:

@@ -5,6 +5,8 @@ Run as `child.py PORT BEHAVIOR [ARGUMENT]`.
 Each report is a line, `WORD PID`, to the test's server on `PORT`,
 and the server reads the connection closing as the process having gone,
 which is how a test sees a grandchild die on any platform.
+On Windows a virtual environment's `python.exe` is a launcher that runs the interpreter as its child,
+so the pid a child reports is not the pid that started it there.
 """
 
 from __future__ import annotations
@@ -44,10 +46,14 @@ def main() -> None:
             signal.signal(STOP, handled)
         case "ignores":
             signal.signal(STOP, signal.SIG_IGN)
+        case "left behind":
+            signal.signal(STOP, signal.SIG_IGN)
+            report("left")
+            sleep_forever()
         case "lingers":
             signal.signal(STOP, signalled)
         case "parent":
-            subprocess.Popen([sys.executable, __file__, port, "ignores"])
+            subprocess.Popen([sys.executable, __file__, port, "left behind"])
             signal.signal(STOP, handled)
         case "stops itself":
             signal.signal(STOP, handled)
@@ -59,6 +65,11 @@ def main() -> None:
         case _:
             raise ValueError(f"unknown behavior {behavior!r}")
     report("ready")
+    sleep_forever()
+
+
+def sleep_forever() -> None:
+    """Sleep until a signal ends the process."""
     # Short sleeps rather than one long one: on Windows a sleep wakes only for Ctrl+C,
     # and the Ctrl+Break handler runs between sleeps.
     while True:

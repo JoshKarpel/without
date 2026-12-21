@@ -635,9 +635,10 @@ was already in the job, and closing the job ended both.
 `CTRL_BREAK_EVENT` sent to the child's process group reached it there
 (its `SIGBREAK` handler ran).
 In the probe's first run, though, the pytest worker that sent it died at the same moment,
-and once the worker ignored `SIGBREAK` it survived,
-so the event may also reach a supervisor sharing the console.
-`spawned`'s Windows test checks whether the supervisor survives sending it.
+and once the worker ignored `SIGBREAK` it survived.
+`spawned`'s tests send it from a pytest worker with `SIGBREAK` at its default on the Windows CI leg,
+and the worker survives,
+so sending the event does not reach the sender, and the probe's first death is unexplained.
 
 A child in a process group of its own is not the terminal's foreground group,
 so on POSIX it cannot read from the terminal (it stops on `SIGTTIN`),

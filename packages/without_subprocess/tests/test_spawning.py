@@ -35,10 +35,10 @@ async def test_a_child_that_ignores_the_stop_signal_is_killed_after_the_grace() 
 async def test_a_grandchild_left_behind_by_its_parent_is_killed_with_the_group() -> None:
     async with reporting() as reports:
         async with spawned(reports.command("parent")) as process:
-            readies = {await reports.expect("ready"), await reports.expect("ready")}
-        (grandchild,) = readies - {process.pid}
+            first, second = await reports.next(), await reports.next()
+        assert {first.word, second.word} == {"ready", "left"}
         assert process.returncode == 0
-        await reports.gone(grandchild)
+        await reports.gone(first.pid if first.word == "left" else second.pid)
 
 
 async def test_a_child_that_already_exited_is_reaped_with_its_own_return_code() -> None:

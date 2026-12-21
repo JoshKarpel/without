@@ -7,6 +7,7 @@ import signal
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,7 +53,8 @@ class Reports:
 
     async def gone(self, pid: int) -> None:
         """Take reports until `pid`'s connection closes."""
-        while (await self.next()) != Report("gone", pid):
+        # How many reports arrive first depends on how the processes interleave.
+        while (await self.next()) != Report("gone", pid):  # pragma: no branch
             pass
 
 
@@ -66,8 +68,10 @@ async def reporting() -> AsyncIterator[Reports]:
         word, number = (await reader.readline()).decode().split()
         pid = int(number)
         queue.put_nowait(Report(word, pid))
-        async for line in reader:
-            queue.put_nowait(Report(line.decode().split()[0], pid))
+        # Windows resets the connection of a process that was killed rather than closing it.
+        with suppress(ConnectionResetError):
+            async for line in reader:
+                queue.put_nowait(Report(line.decode().split()[0], pid))
         queue.put_nowait(Report("gone", pid))
         writer.close()
 

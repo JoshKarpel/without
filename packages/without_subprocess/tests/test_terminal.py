@@ -15,6 +15,10 @@ from pathlib import Path
 SUPERVISOR = Path(__file__).with_name("interactive.py")
 
 # A run that reports once it holds the terminal, so a Ctrl+C typed after that reaches it.
+# A run that reads a line from the terminal: `sys.stdin` rather than `input()`,
+# which on macOS goes through libedit and its own terminal modes.
+READS_A_LINE = "import sys; print('echo', sys.stdin.readline().strip())"
+
 HOLDS_THE_TERMINAL = """
 import os, time
 while os.tcgetpgrp(0) != os.getpgrp():
@@ -67,12 +71,13 @@ if sys.platform != "win32":  # pragma: posix only  # pragma: no branch
             return returncode
 
     def test_a_run_holding_the_terminal_reads_it_and_gives_it_back_when_it_ends() -> None:
-        typist = Typist.start([sys.executable, "-c", "print('echo', input())"])
+        typist = Typist.start([sys.executable, "-c", READS_A_LINE])
         typist.type(b"hello\n")
         typist.read_until(b"echo hello")
         typist.read_until(b"exited 0 False")
         # Waiting for the next trigger, the supervisor holds the terminal again, so Ctrl+C reaches it.
         typist.type(b"\x03")
+        typist.read_until(b"KeyboardInterrupt")
         assert typist.close() == -signal.SIGINT
         assert b"ended" not in typist.seen
 
