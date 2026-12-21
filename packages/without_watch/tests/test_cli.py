@@ -208,3 +208,8 @@ time.sleep(60)
 def test_ctrl_c_stops_the_run_and_ends_the_command_with_130(tmp_path: Path) -> None:  # pragma: posix only
     argv = ["--path", str(tmp_path), "--no-gitignore", "--", sys.executable, "-c", INTERRUPTS_ITS_PARENT]
     assert main(argv) == INTERRUPTED
+
+
+def test_the_console_script_answers_help_with_0(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--help"]) == 0
+    assert capsys.readouterr().out.startswith("usage: without-watch")

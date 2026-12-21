@@ -207,5 +207,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     """The console script: run the command line, and end on Ctrl+C with 130 rather than a traceback."""
     try:
         return run(app, argv=argv)
-    except KeyboardInterrupt:
+    # Tested by a run that sends this process `SIGINT`, which on Windows would terminate it instead.
+    except KeyboardInterrupt:  # pragma: posix only
         return INTERRUPTED
