@@ -30,6 +30,7 @@ members = [
     "without-markdown",
     "without-site",
     "without-streams",
+    "without-subprocess",
     "without-watch",
     "without-web",
     "without-workspace",
@@ -263,6 +264,7 @@ dependencies = [
     { name = "without-http" },
     { name = "without-logging" },
     { name = "without-streams" },
+    { name = "without-subprocess" },
 ]
 
 [package.metadata]
@@ -291,6 +293,7 @@ requires-dist = [
     { name = "without-http", editable = "packages/without_http" },
     { name = "without-logging", editable = "packages/without_logging" },
     { name = "without-streams", editable = "packages/without_streams" },
+    { name = "without-subprocess", editable = "packages/without_subprocess" },
 ]
 
 [[package]]
@@ -2770,6 +2773,17 @@ dependencies = [
 requires-dist = [{ name = "without-async", editable = "packages/without_async" }]
 
 [[package]]
+name = "without-subprocess"
+version = "0.0.0"
+source = { editable = "packages/without_subprocess" }
+dependencies = [
+    { name = "without-async" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "without-async", editable = "packages/without_async" }]
+
+[[package]]
 name = "without-watch"
 version = "0.0.0"
 source = { editable = "packages/without_watch" }
@@ -2820,6 +2834,7 @@ dependencies = [
     { name = "without-markdown" },
     { name = "without-site" },
     { name = "without-streams" },
+    { name = "without-subprocess" },
     { name = "without-watch" },
     { name = "without-web" },
 ]
@@ -2870,6 +2885,7 @@ requires-dist = [
     { name = "without-markdown", editable = "packages/without_markdown" },
     { name = "without-site", editable = "packages/without_site" },
     { name = "without-streams", editable = "packages/without_streams" },
+    { name = "without-subprocess", editable = "packages/without_subprocess" },
     { name = "without-watch", editable = "packages/without_watch" },
     { name = "without-web", editable = "packages/without_web" },
 ]

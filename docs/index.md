@@ -46,6 +46,8 @@ packages. Each is its own top-level import.
 - [`without-watch`](without-watch/index.md): a file watcher, a stream of settled
   batches of changes under a set of roots, over the operating systems' own
   interfaces through `ctypes`.
+- [`without-subprocess`](without-subprocess/index.md): a command in a process
+  group of its own, stopped tree and all, and restarted on each trigger.
 - [`without-asgi`](without-asgi/index.md): adapters that turn an ASGI app's
   `receive`/`send` into typed event streams and back, in both directions.
 - [`without-web`](without-web/index.md): an opinionated HTTP/WebSocket router

@@ -25,6 +25,7 @@ dependencies = [
     "without-logging",
     "without-cli",
     "without-watch",
+    "without-subprocess",
 ]
 
 [tool.uv]
@@ -54,6 +55,7 @@ without-durability-sqlite = { workspace = true }
 without-logging = { workspace = true }
 without-cli = { workspace = true }
 without-watch = { workspace = true }
+without-subprocess = { workspace = true }
 integration = { workspace = true }
 benchmarks = { workspace = true }
 
@@ -221,13 +223,15 @@ exclude_also = [
 ]
 
 # Code that runs on one platform only, marked `# pragma: linux only` (or `darwin`, `win32`:
-# the value of `sys.platform`), is measured on that platform and excluded elsewhere. Each
-# key is a line pattern and each value the condition under which the plugin adds it to
-# the exclusions, so a value names where the code does *not* run.
+# the value of `sys.platform`, or `posix` for everywhere but Windows), is measured on that
+# platform and excluded elsewhere. Each key is a line pattern and each value the condition
+# under which the plugin adds it to the exclusions, so a value names where the code does
+# *not* run.
 [tool.coverage.coverage_conditional_plugin.rules]
 "#\\s*pragma: linux only" = "sys_platform != 'linux'"
 "#\\s*pragma: darwin only" = "sys_platform != 'darwin'"
 "#\\s*pragma: win32 only" = "sys_platform != 'win32'"
+"#\\s*pragma: posix only" = "sys_platform == 'win32'"
 
 [tool.mypy]
 pretty = true
@@ -272,6 +276,7 @@ mypy_path = [
     "packages/without_markdown/src",
     "packages/without_site/src",
     "packages/without_streams/src",
+    "packages/without_subprocess/src",
     "packages/without_watch/src",
     "packages/without_web/src",
     # [[[end]]]
@@ -353,6 +358,10 @@ ignore = [
 
 [tool.ruff.lint.isort]
 force-single-line = true
+
+# Each a frozen dataclass, so one instance shared as a default argument is a value, not a place.
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["without_subprocess.spawning.Stop"]
 
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = [

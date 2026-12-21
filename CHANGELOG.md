@@ -16,6 +16,14 @@
   `watch` prunes `CONVENTIONAL` (version control, virtual environments, tool caches,
   editor temporaries) and `gitignored` (every ignore file git would apply to each root,
   matched with `pathspec`); `named`, `matching`, `any_of`, and `nothing` compose others.
+- **`without-subprocess`**, a new package: `spawned(command, stop=Stop(...))` runs a
+  command in a process group of its own (plus a kill-on-close Job Object on Windows) and,
+  on leaving the block by any path, signals the whole group, waits out the grace for its
+  first process, and kills whatever is left, so a command's children never outlive it.
+  `restarting(command, triggers)` starts the command on each trigger, stopping the run in
+  hand first, and yields an `Exited(returncode, stopped)` as each run ends;
+  `interactive=True` hands each run the terminal on POSIX. It runs on the stdlib event
+  loop only, since uvloop rejects `process_group`.
 - **`without-streams`**: `debounce(source, quiet=..., max_wait=..., max_items=...)`
   yields each burst of items once the source has been quiet for `quiet`, `max_wait` has
   passed since the burst began, or it holds `max_items`, collected into whatever `into`

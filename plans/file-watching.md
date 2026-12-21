@@ -586,7 +586,8 @@ It holds:
   in a process group of its own,
   `process_group=0` on POSIX and `CREATE_NEW_PROCESS_GROUP`
   plus a Job Object with kill-on-close on Windows.
-  On exit, cancellation included, it signals the group,
+  On exit, cancellation included, it signals the group
+  (and on POSIX continues it with `SIGCONT`, since a stopped process holds a signal pending),
   waits for the leader's exit for at most the grace,
   kills the group whether or not the leader has exited,
   and reaps the child, so no exit path leaves a process behind.
@@ -602,12 +603,22 @@ It holds:
   a watch's first batch is one,
   and a caller whose triggers don't fire at start puts one in front
   (an async generator that yields once, then yields from the triggers).
+  The next run starts when the consumer asks for the next `Exited`,
+  so what the consumer does with one finishes before the next run begins.
 
 The triggers are any `AsyncIterable`, which every `Stream` is,
 so `without-subprocess` needs no stream vocabulary and depends on no other `without` package
 beyond `without-async`.
 A watch is one source of triggers;
 a config change, a deploy signal, or a timer is another.
+
+`process_group=0` is the stdlib's spelling of a new process group,
+and uvloop 0.23's subprocess support rejects it (`ValueError: unexpected kwargs: process_group`),
+though it accepts `preexec_fn=os.setpgrp` and `start_new_session`.
+`without-subprocess` takes `process_group` and runs on the stdlib event loop only, as its guide says,
+rather than forking through `preexec_fn`, which the stdlib documents as unsafe beside threads,
+or starting a new session, which would detach the child from the terminal `interactive` hands it.
+Its tests run on the stdlib loop alone.
 
 What a process group does not hold:
 a descendant that leaves it (`setsid`, a server that daemonizes) escapes the stop on POSIX,
@@ -1215,6 +1226,7 @@ and this one waits for a second consumer that needs it.
   and stops it as a process group, with a `Stop` value the caller can change.
   `interactive=True` (`--interactive` on the command) hands each run the terminal's foreground on POSIX,
   off by default.
+  It runs on the stdlib event loop only, since uvloop rejects `process_group`.
 - The command is one opinionated composition of `watch` and `restarting`,
   parsed with `without-cli` behind the watcher's `cli` extra,
   and its guide leads with writing your own from the same two functions.
@@ -1236,5 +1248,5 @@ and this one waits for a second consumer that needs it.
 - [x] The macOS and Windows backends under the same state machine, with per-platform coverage pragmas.
 - [x] `without-site`'s dev server on `watch`, building on every batch from the first so an edit during the first build is seen, and watchfiles dropped from its dependencies.
 - [x] `gitignored`, with `pathspec` as a dependency.
-- [ ] `without-subprocess` (`Stop`, `spawned`, `restarting`), tested on every platform, with the benchmark harness's server fixture moved onto `spawned`.
+- [x] `without-subprocess` (`Stop`, `spawned`, `restarting`), tested on every platform, with the benchmark harness's server fixture moved onto `spawned`.
 - [ ] The command, `just watch` and `just blog` moved onto it, and watchfiles dropped from the workspace.

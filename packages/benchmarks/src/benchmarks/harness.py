@@ -8,11 +8,14 @@ import sys
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 
 import psutil
 from without_http import ConnectionPool
 from without_http import request
+from without_subprocess import Stop
+from without_subprocess import spawned
 
 from benchmarks.todos.servers import DEFAULT_SERVER
 from benchmarks.todos.servers import FRAMEWORKS
@@ -115,18 +118,15 @@ async def _server(
         if profile is not None
         else [sys.executable, "-m", *server]
     )
-    proc = await asyncio.create_subprocess_exec(*command)
-    try:
+    # Tachyon writes its profile and stops the server on SIGINT; a SIGTERM kills it with
+    # an empty profile. Writing the profile takes a while, hence the long grace.
+    stop = Stop(signal=signal.SIGINT if profile is not None else signal.SIGTERM, grace=timedelta(seconds=30))
+    async with spawned(command, stop=stop) as proc:
         await _await_ready(f"http://{host}:{port}{_READINESS_PATH}")
         yield proc
-    finally:
-        # Tachyon writes its profile and stops the server on SIGINT; a SIGTERM kills
-        # it with an empty profile and leaves the server running as an orphan.
-        proc.send_signal(signal.SIGINT if profile is not None else signal.SIGTERM)
-        await proc.wait()
-        if profile is not None:
-            flamegraph = profile[0].with_suffix(".flamegraph.html")
-            await _run([*_TACHYON, "replay", "--flamegraph", "-o", str(flamegraph), str(profile[0])])
+    if profile is not None:
+        flamegraph = profile[0].with_suffix(".flamegraph.html")
+        await _run([*_TACHYON, "replay", "--flamegraph", "-o", str(flamegraph), str(profile[0])])
 
 
 async def _attack(base: str, endpoint: str, rate: int, duration: int, connections: int, out: Path, *, h2c: bool) -> str:
