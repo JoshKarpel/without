@@ -70,6 +70,23 @@ def scripted(*hints: Hint, desired: list[frozenset[Path]], closed: list[bool]) -
     return backend
 
 
+async def test_by_default_what_git_and_convention_ignore_is_pruned(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".gitignore").write_text("*.log\n")
+    (tmp_path / "kept.txt").write_text("tracked")
+    (tmp_path / "build.log").write_text("ignored by the .gitignore")
+    (tmp_path / "__pycache__").mkdir()
+
+    batches = watch(tmp_path, backend=scripted(desired=[], closed=[]))
+
+    assert await anext(batches) == {
+        Change(tmp_path, Kind.ADDED),
+        Change(tmp_path / ".gitignore", Kind.ADDED),
+        Change(tmp_path / "kept.txt", Kind.ADDED),
+    }
+    await batches.aclose()
+
+
 async def test_the_first_batch_is_the_tree_as_it_stands(tmp_path: Path) -> None:
     (tmp_path / "inner").mkdir()
     (tmp_path / "inner" / "file.txt").write_text("in the tree before the watch")

@@ -91,7 +91,9 @@ class Watching(RuleBasedStateMachine):
         assert task is not None
         self.task = task
         self.started.set()
-        batches = watch(self.root, backend=self.make_backend())
+        # The prune the walk applies, rather than the default, which also reads the global
+        # ignore file of whoever runs the suite.
+        batches = watch(self.root, prune=CONVENTIONAL, backend=self.make_backend())
         try:
             async for batch in batches:
                 self.received.put(batch)

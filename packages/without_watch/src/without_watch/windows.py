@@ -198,10 +198,8 @@ if sys.platform == "win32":  # pragma: win32 only  # pragma: no branch
                     kernel32.CancelIoEx(self.handle, None)
 
         def close(self) -> None:
-            """Close the handle, once: a second close could close whatever reused its value."""
+            """Close the handle; called once, by whichever of `open` and `reading` holds it last."""
             with self.lock:
-                if self.closed:
-                    return
                 self.closed = True
                 kernel32.CloseHandle(self.handle)
                 kernel32.CloseHandle(self.overlapped.hEvent)

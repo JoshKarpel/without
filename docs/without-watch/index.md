@@ -40,12 +40,14 @@ A root that does not exist raises `FileNotFoundError` before the first batch.
 Hints from the backend are collected until none has arrived for `quiet` (50 ms),
 `max_wait` (1.6 s) has passed since the first, or `max_hints` distinct hints are held,
 and a burst that changes nothing yields no batch.
-`prune` keeps paths out of the watch, `CONVENTIONAL` by default (see [Prunes](#prunes)).
+`prune` keeps paths out of the watch,
+by default `CONVENTIONAL` and whatever git ignores under the roots (see [Prunes](#prunes)).
 Closing the generator (`await batches.aclose()`, or leaving the `async for`) stops the backend
 and releases its watches.
 
-The backend is `native()` by default: inotify on Linux.
-Elsewhere, and on a filesystem that never notifies, pass `backend=polling(every)`.
+The backend is `native()` by default:
+inotify on Linux, FSEvents on macOS, and `ReadDirectoryChangesW` on Windows.
+On a filesystem that never notifies, pass `backend=polling(every)`.
 
 ### Reloading config from a mounted directory
 
@@ -153,6 +155,29 @@ tool caches, and editor temporary files.
 Pruning decides what is never looked at;
 which changes a consumer cares about (only `*.py`, say) is a filter on the batches.
 
+`gitignored(*roots)` prunes what git ignores,
+by every ignore file that applies to each root:
+the `.gitignore` in the root and in each directory below it that git reads,
+those in its ancestors up to the repository's top level
+(so watching `packages/` still follows the repository's own `.gitignore`),
+the repository's `info/exclude` (in the common git directory, for a worktree),
+and the user's global ignore file.
+Matching goes through [`pathspec`](https://pypi.org/project/pathspec/)'s `GitIgnoreSpec`,
+case-sensitively on every platform.
+The global file is `global_ignore`, git's default location unless given
+(`$XDG_CONFIG_HOME/git/ignore`, else `~/.config/git/ignore`), or `None` for none:
+one moved with `core.excludesFile` is not found on its own,
+since that means reading git's configuration and its includes.
+A root no repository holds (a ConfigMap mount) reads only the global file.
+
+The files are read once, when the prune is built,
+so the predicate does no I/O and an edit to a `.gitignore` takes effect when the watch restarts.
+A root the caller names is watched whole even when git ignores it:
+watching a build's output directory is a deliberate choice.
+
+`watch` prunes `CONVENTIONAL` and `gitignored` over its roots unless given `prune`,
+so a caller opts out by passing one (`prune=CONVENTIONAL`, say).
+
 ## Polling
 
 `polling(every)` is the backend for a filesystem that never notifies:
@@ -180,6 +205,33 @@ and a watch that cannot be added for any reason but its directory having gone
 (that limit, or a directory the process cannot read) ends the stream with the `OSError`,
 rather than leaving a directory silently unwatched.
 Pruning saves watches, which is one reason `watch` prunes by default.
+
+## The macOS and Windows backends
+
+FSEvents and `ReadDirectoryChangesW` both recurse on their own,
+so each watches every root that is a directory and every file root's directory once,
+and reads only the first set of directories `watch` hands it.
+Both report from threads the platform owns,
+and hand their hints to the event loop through a set,
+so a consumer that stops reading holds one hint per distinct path changed
+rather than one per event.
+
+FSEvents reports resolved paths (`/private/var/...` for a root under `/var`)
+in the case the filesystem stores,
+and the backend maps each back onto the directory as the caller spelled it,
+from that directory's own resolved spelling, found once with `fcntl`'s `F_GETPATH`.
+Its stream starts from the event id current when it is created,
+so a change made while it is being set up is replayed rather than lost.
+A record's flags accumulate across the stream's latency
+(created, modified, and removed can all be set on one record),
+so every record is a `Touched` of its path, whatever the flags say.
+
+`ReadDirectoryChangesW` collects changes in a handle's buffer only from its first read on,
+so the backend issues that read, as overlapped I/O, before its opening `Rescan`,
+and a thread per directory then waits on each read's completion and issues the next.
+A read that overflows the buffer completes with no records, which is a `Rescan`.
+Closing the backend cancels each pending read with `CancelIoEx`
+and waits for the threads to close their handles.
 
 ## Writing a backend
 
@@ -210,3 +262,5 @@ or a hint for a path that did not change costs a stat and reports nothing.
   Prune it.
 - On Linux, a root removed while watched reports its removal
   and is not watched again if it comes back, since nothing above it is watched.
+- On Windows, the open handle on each watched directory keeps the directories above it
+  from being renamed or removed while the watch runs.

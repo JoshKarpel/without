@@ -20,10 +20,8 @@ if sys.platform == "darwin":  # pragma: darwin only  # pragma: no branch
         """Every hint up to and including `wanted`, which has to arrive within a few seconds."""
         seen: set[Hint] = set()
         async with asyncio.timeout(5):
-            async for hint in hints:
-                seen.add(hint)
-                if hint == wanted:
-                    break
+            while wanted not in seen:
+                seen.add(await anext(hints))
         return seen
 
     def test_a_directory_resolves_to_its_stored_spelling(tmp_path: Path) -> None:

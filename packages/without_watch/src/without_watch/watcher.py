@@ -21,12 +21,14 @@ from without_watch.changes import Prune
 from without_watch.core import EMPTY
 from without_watch.core import converge
 from without_watch.core import directories
+from without_watch.gitignore import gitignored
 from without_watch.hints import Backend
 from without_watch.hints import Hint
 from without_watch.hints import Rescan
 from without_watch.linux import inotify
 from without_watch.local import LOCAL
 from without_watch.prunes import CONVENTIONAL
+from without_watch.prunes import any_of
 
 # Each defined only on its own platform, so imported only there.
 if sys.platform == "darwin":  # pragma: darwin only  # pragma: no branch
@@ -80,7 +82,7 @@ def native() -> Backend:
 
 async def watch(
     *roots: Path,
-    prune: Prune = CONVENTIONAL,
+    prune: Prune | None = None,
     quiet: timedelta = timedelta(milliseconds=50),
     max_wait: timedelta = timedelta(milliseconds=1600),
     max_hints: int = 10_000,
@@ -107,13 +109,17 @@ async def watch(
     until none has arrived for `quiet`, `max_wait` has passed since the first, or
     `max_hints` distinct hints are held, and each such burst is one batch, yielded only
     when something changed. `prune` keeps a path and everything under it out of the
-    watch; a root is watched even when `prune` would reject it.
+    watch; a root is watched even when `prune` would reject it. By default it is
+    `CONVENTIONAL` and whatever git ignores under the roots (`gitignored`), whose ignore
+    files are read once, here, so an edit to one takes effect when the watch restarts.
 
     A root that does not exist raises `FileNotFoundError` before the first batch. One
     removed while watched yields its removal and is not watched again if it comes back.
     """
     absolute = tuple(root.absolute() for root in roots)
     chosen = native() if backend is None else backend
+    if prune is None:
+        prune = any_of(CONVENTIONAL, await asyncio.to_thread(gitignored, *absolute))
     initial = await asyncio.to_thread(converge, LOCAL, EMPTY, [Rescan(root) for root in absolute], absolute, prune)
     if absent := [root for root in absolute if root not in initial.snapshot.entries]:
         raise FileNotFoundError(f"cannot watch a root that does not exist: {', '.join(map(str, absent))}")

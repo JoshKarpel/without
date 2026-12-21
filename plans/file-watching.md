@@ -806,27 +806,25 @@ The watcher is the snapshot's only owner and runs one burst at a time,
 so holding one pool thread for a burst's passes takes nothing from anyone else.
 After each burst it sets the latest directories,
 which `Latest` hands the backend as a stream, skipping any set superseded before it was read.
-Its `prune` defaults to `CONVENTIONAL` until `gitignored` is built.
+Unless given `prune`, it builds `any_of(CONVENTIONAL, gitignored(*roots))` off the loop,
+since `gitignored` reads files.
 
 ### Prunes
 
-`named`, `matching`, `any_of`, `nothing`, and `CONVENTIONAL` are built,
-in [`prunes.py`](../packages/without_watch/src/without_watch/prunes.py).
-`gitignored` is still to come:
-
-```python
-def gitignored(*roots: Path, global_ignore: Path | None = GIT_DEFAULT_GLOBAL_IGNORE) -> Prune:
-    """
-    True for a path some ignore file applying to its root ignores: a `.gitignore` in the
-    root, below it, or in an ancestor up to the repository's top level, the repository's
-    `info/exclude`, or `global_ignore`. Each file's patterns are scoped to its own
-    directory and matched by `pathspec.GitIgnoreSpec`, a directory matched with a
-    trailing `/` so that a directory-only pattern (`build/`) prunes the directory itself.
-
-    The files are read here, once, so the returned predicate does no I/O and an edit
-    takes effect on restart. A root git ignores is skipped rather than pruned whole.
-    """
-```
+Built: `named`, `matching`, `any_of`, `nothing`, and `CONVENTIONAL`
+in [`prunes.py`](../packages/without_watch/src/without_watch/prunes.py),
+and `gitignored` in [`gitignore.py`](../packages/without_watch/src/without_watch/gitignore.py).
+`gitignored` reads each root's ignore files into an `Ignores`
+(the global file and `info/exclude` relative to the top level,
+then each `.gitignore` by its directory),
+whose `ignores(path, is_dir)` applies them in git's order of precedence,
+the last verdict winning and a deeper `.gitignore` overriding a shallower one.
+`pathspec`'s `check_file` gives the three verdicts that takes:
+ignored, re-included by a `!` pattern, or nothing said.
+The walk for `.gitignore` files below a root skips `.git`
+and every directory the files found so far ignore, as git does.
+Its tests lay out repositories by hand (a `.git` directory is enough)
+and pass `global_ignore` themselves, so the user's own global file never reaches them.
 
 ### A consumer that doesn't care what changed
 
@@ -1233,8 +1231,8 @@ and this one waits for a second consumer that needs it.
 - [x] The core (`plan`, `observe`, `apply`, `unexplored`, `converge`), the model filesystem with its properties, the prunes, and the `polling` backend, tested on every platform.
 - [x] The Linux backend, its pure half table-tested and property-tested against a model `wd` table, the real-filesystem state machine, `watch` itself with its first batch, and the open question on where that batch comes from settled by measurement.
 - [x] Delete `without-configmap` and `without-env`: the mounted-config recipe and the directory-not-file note in the `without-watch` guide, the integration toys (`pool_reload`, both transform shells) on their own config sources, every reference to either package removed, and a CHANGELOG entry.
-- [ ] The macOS and Windows backends under the same state machine, with per-platform coverage pragmas.
+- [x] The macOS and Windows backends under the same state machine, with per-platform coverage pragmas.
 - [ ] `without-site`'s dev server on `watch`, building on every batch from the first so an edit during the first build is seen, and watchfiles dropped from its dependencies.
-- [ ] `gitignored`, with `pathspec` as a dependency.
+- [x] `gitignored`, with `pathspec` as a dependency.
 - [ ] `without-subprocess` (`Stop`, `spawned`, `restarting`), tested on every platform, with the benchmark harness's server fixture moved onto `spawned`.
 - [ ] The command, `just watch` and `just blog` moved onto it, and watchfiles dropped from the workspace.

@@ -16,6 +16,8 @@ from without_watch.core import merge
 from without_watch.core import observe
 from without_watch.core import plan
 from without_watch.core import unexplored
+from without_watch.gitignore import GIT_DEFAULT_GLOBAL_IGNORE
+from without_watch.gitignore import gitignored
 from without_watch.hints import Backend
 from without_watch.hints import Hint
 from without_watch.hints import Rescan
@@ -34,6 +36,7 @@ from without_watch.watcher import watch
 __all__ = [
     "CONVENTIONAL",
     "EMPTY",
+    "GIT_DEFAULT_GLOBAL_IGNORE",
     "LOCAL",
     "Applied",
     "Backend",
@@ -54,6 +57,7 @@ __all__ = [
     "apply",
     "converge",
     "directories",
+    "gitignored",
     "matching",
     "merge",
     "named",

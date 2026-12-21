@@ -34,10 +34,8 @@ if sys.platform == "win32":  # pragma: win32 only  # pragma: no branch
         """Every hint up to and including `wanted`, which has to arrive within a few seconds."""
         seen: set[Hint] = set()
         async with asyncio.timeout(5):
-            async for hint in hints:
-                seen.add(hint)
-                if hint == wanted:
-                    break
+            while wanted not in seen:
+                seen.add(await anext(hints))
         return seen
 
     async def test_the_stream_opens_with_a_rescan_of_every_root(tmp_path: Path) -> None:
