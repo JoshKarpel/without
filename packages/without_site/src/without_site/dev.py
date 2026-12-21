@@ -432,7 +432,7 @@ async def develop(
     the process on a code change instead, from outside it:
 
     ```console
-    $ watchfiles --filter python 'python build.py' .
+    $ without-watch --select '*.py' -- python build.py
     ```
 
     A build is written to a temporary directory and served the way a static host

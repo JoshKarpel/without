@@ -16,7 +16,7 @@ alias l := list
 
 [doc('Run a recipe whenever source files change')]
 watch *CMD:
-    uv run watchfiles --verbosity warning '{{ CMD }}' packages/
+    uv run without-watch --path packages/ -- {{ CMD }}
 
 alias w := watch
 
@@ -42,7 +42,7 @@ alias w := watch
 # runtime that can run a Linux image).
 [doc("Serve the example blog, rebuilding it as its content changes and restarting it when any package's code changes")]
 blog *args:
-    uv run watchfiles --filter python 'python -m integration.blog {{ args }}' packages/
+    uv run without-watch --path packages/ --select '*.py' -- python -m integration.blog {{ args }}
 
 [doc('Run type checking and tests')]
 test *args:

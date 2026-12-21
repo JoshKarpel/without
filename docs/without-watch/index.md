@@ -9,7 +9,9 @@ The design is in
 and the [`without_watch` API reference](reference.md) lists what the package exports.
 
 This page starts with `watch`, the loop most consumers want,
-then descends: the platform-independent core
+and the `without-watch` command, one opinionated composition of it that reruns a command on each change
+and whose body is a script you can write yourself.
+It then descends: the platform-independent core
 that turns a burst of reports from a platform into a set of `Change`s,
 the prunes, the backends, and what a backend has to report for the core to come out right.
 
@@ -84,6 +86,67 @@ An update renames a fresh `..data` over the old one,
 so the per-key symlink a file watch would hold never changes,
 while the watched directory reports `..data` as `MODIFIED`
 (its inode and modification time are new under `lstat`).
+
+## Rerunning a command: `without-watch`
+
+The `without-watch` command, from the `without-watch[cli]` extra,
+runs a command on the tree as it stands,
+and on each later batch stops the command's whole process tree and runs it again:
+
+```console
+$ without-watch --path packages/ --select '*.py' -- python -m integration.blog
+$ without-watch --path /mnt/shared --poll 300ms -- just test
+```
+
+It is one opinion about how `watch` and
+[`without-subprocess`](../without-subprocess/index.md)'s `restarting` fit together,
+and a project whose needs outgrow its flags writes its own script from the same two functions.
+This is the command's body without its flags:
+
+```python
+import asyncio
+import sys
+from pathlib import Path
+
+from without_subprocess import restarting
+from without_watch import watch
+
+
+async def main() -> None:
+    batches = watch(Path("packages"))
+    first = await anext(batches)
+
+    async def triggers():
+        yield first
+        async for batch in batches:
+            if any(change.path.suffix == ".py" for change in batch):
+                yield batch
+
+    async for exited in restarting([sys.executable, "-m", "integration.blog"], triggers()):
+        if not exited.stopped:
+            print(f"exited with {exited.returncode}; waiting for a change")
+
+
+asyncio.run(main())
+```
+
+The first batch always starts the first run, whatever it holds;
+`--select` filters only the batches after it.
+`--path` (repeatable, the working directory if none) names the roots,
+`--prune` adds `fnmatch` globs on a path's final component to the default prune,
+and `--no-gitignore` drops `gitignored` from it.
+`--poll` chooses the polling backend,
+`--grace` sets how long a stopped run gets before it is killed,
+and `--interactive` hands each run the terminal (see `restarting`).
+A flag is added for what most projects need;
+a predicate a glob cannot say belongs in a script.
+
+The command is not told what changed,
+where watchfiles sets `WATCHFILES_CHANGES` to a JSON list:
+an environment variable has a size limit (`MAX_ARG_STRLEN`, 128 KiB on Linux),
+so a large batch would fail the `exec`,
+and a program that needs the changes is better served by `watch` as a library.
+Ctrl+C ends it with 130, after stopping the run in hand.
 
 ## Changes are differences, not events
 

@@ -16,6 +16,9 @@
   `watch` prunes `CONVENTIONAL` (version control, virtual environments, tool caches,
   editor temporaries) and `gitignored` (every ignore file git would apply to each root,
   matched with `pathspec`); `named`, `matching`, `any_of`, and `nothing` compose others.
+  The `cli` extra installs the `without-watch` command, which runs a command and reruns
+  it, child processes and all, on each change (`without-watch --select '*.py' -- python
+  build.py`).
 - **`without-subprocess`**, a new package: `spawned(command, stop=Stop(...))` runs a
   command in a process group of its own (plus a kill-on-close Job Object on Windows) and,
   on leaving the block by any path, signals the whole group, waits out the grace for its

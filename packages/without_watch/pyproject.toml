@@ -32,6 +32,18 @@ dependencies = [
     "without-streams",
 ]
 
+[project.optional-dependencies]
+# The `without-watch` command, whose parser and process supervision a library user does not need.
+cli = [
+    "without-cli",
+    "without-subprocess",
+]
+
+[project.scripts]
+without-watch = "without_watch.cli:main"
+
 [tool.uv.sources]
 without-async = { workspace = true }
 without-streams = { workspace = true }
+without-cli = { workspace = true }
+without-subprocess = { workspace = true }

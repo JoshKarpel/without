@@ -2793,12 +2793,21 @@ dependencies = [
     { name = "without-streams" },
 ]
 
+[package.optional-dependencies]
+cli = [
+    { name = "without-cli" },
+    { name = "without-subprocess" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "pathspec", specifier = ">=1.1" },
     { name = "without-async", editable = "packages/without_async" },
+    { name = "without-cli", marker = "extra == 'cli'", editable = "packages/without_cli" },
     { name = "without-streams", editable = "packages/without_streams" },
+    { name = "without-subprocess", marker = "extra == 'cli'", editable = "packages/without_subprocess" },
 ]
+provides-extras = ["cli"]
 
 [[package]]
 name = "without-web"

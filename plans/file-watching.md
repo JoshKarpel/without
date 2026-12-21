@@ -953,14 +953,24 @@ The guide's build-your-own script, which is also the command's body without its 
 ```python
 async def main() -> None:
     batches = watch(Path("packages"))
-    python = (batch async for batch in batches if any(change.path.suffix == ".py" for change in batch))
-    async for exited in restarting([sys.executable, "-m", "integration.blog"], python):
+    first = await anext(batches)
+
+    async def triggers():
+        yield first
+        async for batch in batches:
+            if any(change.path.suffix == ".py" for change in batch):
+                yield batch
+
+    async for exited in restarting([sys.executable, "-m", "integration.blog"], triggers()):
         if not exited.stopped:
             print(f"exited with {exited.returncode}; waiting for a change")
 
 
 asyncio.run(main())
 ```
+
+The first batch starts the first run whatever it holds, so `--select` filters only the batches after it:
+a tree with no file matching the glob still runs the command once.
 
 ```text
 $ without-watch --path packages/ --select '*.py' -- python -m integration.blog
@@ -1250,4 +1260,4 @@ and this one waits for a second consumer that needs it.
 - [x] `without-site`'s dev server on `watch`, building on every batch from the first so an edit during the first build is seen, and watchfiles dropped from its dependencies.
 - [x] `gitignored`, with `pathspec` as a dependency.
 - [x] `without-subprocess` (`Stop`, `spawned`, `restarting`), tested on every platform, with the benchmark harness's server fixture moved onto `spawned`.
-- [ ] The command, `just watch` and `just blog` moved onto it, and watchfiles dropped from the workspace.
+- [x] The command, `just watch` and `just blog` moved onto it, and watchfiles dropped from the workspace's own dependencies (it stays in the lock under `uvicorn[standard]`, which the benchmarks run as deployed).
