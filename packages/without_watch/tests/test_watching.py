@@ -10,7 +10,6 @@ import asyncio
 import os
 import queue
 import shutil
-import sys
 import tempfile
 import threading
 import time
@@ -253,9 +252,10 @@ def machine(name: str, make_backend: Callable[[], Backend]) -> type[Watching]:
     return type(f"Watching{name.title()}", (Watching,), {"make_backend": staticmethod(make_backend)})
 
 
-backends = [pytest.param(lambda: polling(timedelta(milliseconds=50)), id="polling")] + (
-    [pytest.param(native, id="native")] if sys.platform == "linux" else []
-)
+backends = [
+    pytest.param(lambda: polling(timedelta(milliseconds=50)), id="polling"),
+    pytest.param(native, id="native"),
+]
 
 
 # Exempt from the per-test timeout like the core's state machine (see

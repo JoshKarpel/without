@@ -28,6 +28,12 @@ from without_watch.linux import inotify
 from without_watch.local import LOCAL
 from without_watch.prunes import CONVENTIONAL
 
+# Each defined only on its own platform, so imported only there.
+if sys.platform == "darwin":  # pragma: darwin only  # pragma: no branch
+    from without_watch.darwin import fsevents
+if sys.platform == "win32":  # pragma: win32 only  # pragma: no branch
+    from without_watch.windows import read_directory_changes
+
 
 @dataclass(slots=True)
 class Latest[T]:
@@ -54,14 +60,22 @@ class Latest[T]:
 
 def native() -> Backend:
     """
-    The backend for `sys.platform`: inotify on Linux.
+    The backend for `sys.platform`: inotify on Linux, FSEvents on macOS, and
+    `ReadDirectoryChangesW` on Windows.
 
     It is chosen per platform and never switched to another on failure: a filesystem
     the kernel does not notify about wants `polling`, chosen by the caller for that mount.
+    Any other platform raises `NotImplementedError`.
     """
+    # One chain rather than an `if` per platform: mypy reads the platform checks only as
+    # branches of one statement, and calls a separate `if` after a `return` unreachable.
     if sys.platform == "linux":  # pragma: linux only
         return inotify
-    raise NotImplementedError(f"no native backend for {sys.platform} yet; pass backend=polling(...)")
+    elif sys.platform == "darwin":  # noqa: RET505  # pragma: darwin only
+        return fsevents
+    elif sys.platform == "win32":  # pragma: win32 only
+        return read_directory_changes
+    raise NotImplementedError(f"no native backend for {sys.platform}; pass backend=polling(...)")
 
 
 async def watch(

@@ -38,6 +38,30 @@ class Rescan:
 
 type Hint = Touched | Rescan
 
+
+def covering(path: Path, roots: tuple[Path, ...]) -> tuple[Rescan, ...]:
+    """
+    The rescans that answer "anything under `path` may have changed": `path` itself when
+    it lies in a root, and every root that lies under it. The second matters for a file
+    root, whose directory a backend watches but which is no root itself, so a `Rescan` of
+    that directory alone would be dropped as outside every root.
+    """
+    inside = (Rescan(path),) if any(path == root or root in path.parents for root in roots) else ()
+    return inside + tuple(Rescan(root) for root in roots if path in root.parents)
+
+
+def recursive_watches(desired: frozenset[Path], roots: tuple[Path, ...]) -> tuple[Path, ...]:
+    """
+    The directories a recursive backend (FSEvents, `ReadDirectoryChangesW`) watches: each
+    root that is a directory and each file root's directory, as the first desired set says,
+    leaving out any that lies under another, since the watch above it already reports it.
+    """
+    wanted = {
+        directory for directory in desired if directory in roots or any(directory == root.parent for root in roots)
+    }
+    return tuple(sorted(directory for directory in wanted if not any(other in directory.parents for other in wanted)))
+
+
 # Absolute roots and a stream of the directories to watch in, hints under those roots out.
 #
 # The directories are the latest set the watcher wants watches on, which only a backend

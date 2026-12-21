@@ -755,33 +755,40 @@ and the kernel's own queue overflows into a `Rescan`.
 
 ### The other backends
 
-```python
-async def fsevents(roots: tuple[Path, ...], desired: Stream[frozenset[Path]]) -> AsyncIterator[Hint]:
-    """
-    One recursive FSEvents stream; the callback hands batches over with
-    `call_soon_threadsafe`, and each reported path is mapped back onto its root as given,
-    from the root's resolved spelling found once with `F_GETPATH`. A `Rescan` of every
-    root once the stream has started.
-    """
+Built: `polling(every)` in [`polling.py`](../packages/without_watch/src/without_watch/polling.py),
+a `Rescan` of every root on each tick of `without-streams`' `ticks`,
+which takes the ticks as an argument so its tests run with no clock.
 
+The two native ones split the way the Linux backend does,
+a pure half run on every platform and a shell defined only on its own:
 
-async def read_directory_changes(roots: tuple[Path, ...], desired: Stream[frozenset[Path]]) -> AsyncIterator[Hint]:
-    """
-    One blocking `ReadDirectoryChangesW` per root through `stream_from_blocking`, cancelled
-    with `CancelIoEx`, and a `Rescan` of every root once the first call is issued.
-    """
+- `fsevents` in [`darwin.py`](../packages/without_watch/src/without_watch/darwin.py),
+  over [`fsevents.py`](../packages/without_watch/src/without_watch/fsevents.py)'s `to_hints`.
+  One recursive stream over each directory root and each file root's directory,
+  on a dispatch queue of its own.
+  Each reported path maps back onto the directory as the caller spelled it,
+  from that directory's resolved spelling found once with `F_GETPATH`.
+  The stream starts from `FSEventsGetCurrentEventId()` rather than "now",
+  so a change made while it is being set up is replayed rather than lost,
+  and the `Rescan` of every root follows `FSEventStreamStart`.
+- `read_directory_changes` in [`windows.py`](../packages/without_watch/src/without_watch/windows.py),
+  over [`directory_changes.py`](../packages/without_watch/src/without_watch/directory_changes.py)'s
+  `parse` and `to_hints`.
+  A handle per watched directory, read with overlapped I/O:
+  the first read is issued before the `Rescan` of every root,
+  since changes collect in the handle's buffer only from the first read on,
+  and a thread per directory blocks on each read's completion, reissues it, and parses it.
+  `CancelIoEx` ends a blocked wait, under a lock that orders it against the reissue,
+  and the backend joins its threads on close,
+  so a caller that removes the tree next finds the handles gone.
 
-
-def polling(every: timedelta) -> Backend:
-    """A `Rescan` of every root on each tick: for mounts the kernel does not notify about."""
-
-    async def backend(roots: tuple[Path, ...], desired: Stream[frozenset[Path]]) -> AsyncIterator[Hint]:
-        async for _ in ticks(every):
-            for root in roots:
-                yield Rescan(root)
-
-    return backend
-```
+Both callbacks run on threads the platform owns,
+so they hand hints to the loop through `Coalescing` in
+[`handoff.py`](../packages/without_watch/src/without_watch/handoff.py),
+a set rather than a queue: a consumer that stops reading
+holds one hint per distinct path changed, however many events arrive.
+Both read only the first desired set, through `recursive_watches`,
+since they recurse on their own.
 
 `native()`, in `watcher.py`, is the backend for `sys.platform`:
 chosen per platform, never switched to on failure.

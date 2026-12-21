@@ -38,6 +38,22 @@ def test_the_native_backend_on_linux_is_inotify() -> None:  # pragma: linux only
     assert native() is inotify
 
 
+if sys.platform == "darwin":  # pragma: darwin only  # pragma: no branch
+    from without_watch.darwin import fsevents
+
+    def test_the_native_backend_on_macos_is_fsevents() -> None:
+
+        assert native() is fsevents
+
+
+if sys.platform == "win32":  # pragma: win32 only  # pragma: no branch
+    from without_watch.windows import read_directory_changes
+
+    def test_the_native_backend_on_windows_is_read_directory_changes() -> None:
+
+        assert native() is read_directory_changes
+
+
 def scripted(*hints: Hint, desired: list[frozenset[Path]], closed: list[bool]) -> Backend:
     """A backend that reads a desired set before each hint and once more before it ends."""
 
