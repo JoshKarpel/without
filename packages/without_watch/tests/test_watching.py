@@ -255,7 +255,7 @@ def machine(name: str, make_backend: Callable[[], Backend]) -> type[Watching]:
 
 
 backends = [
-    pytest.param(lambda: polling(timedelta(milliseconds=50)), id="polling"),
+    pytest.param(lambda: polling(timedelta(milliseconds=150)), id="polling"),
     pytest.param(native, id="native"),
 ]
 

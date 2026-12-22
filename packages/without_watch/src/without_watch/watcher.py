@@ -83,8 +83,8 @@ def native() -> Backend:
 async def watch(
     *roots: Path,
     prune: Prune | None = None,
-    quiet: timedelta = timedelta(milliseconds=50),
-    max_wait: timedelta = timedelta(milliseconds=1600),
+    quiet: timedelta = timedelta(milliseconds=100),
+    max_wait: timedelta = timedelta(seconds=2),
     max_hints: int = 10_000,
     backend: Backend | None = None,
 ) -> AsyncGenerator[frozenset[Change]]:
@@ -108,7 +108,8 @@ async def watch(
     After that, hints from `backend` (the platform's own, by default) are collected
     until none has arrived for `quiet`, `max_wait` has passed since the first, or
     `max_hints` distinct hints are held, and each such burst is one batch, yielded only
-    when something changed. `prune` keeps a path and everything under it out of the
+    when something changed. The guide gives the bursts the default `quiet` and
+    `max_wait` were measured against. `prune` keeps a path and everything under it out of the
     watch; a root is watched even when `prune` would reject it. By default it is
     `CONVENTIONAL` and whatever git ignores under the roots (`gitignored`), whose ignore
     files are read once, here, so an edit to one takes effect when the watch restarts.

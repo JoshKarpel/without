@@ -39,9 +39,10 @@ A consumer that wants only later changes skips one batch (`await anext(batches)`
 A root may be a directory or a file, and is made absolute with `Path.absolute()`,
 so one reached through a symlink keeps its spelling in every `Change`.
 A root that does not exist raises `FileNotFoundError` before the first batch.
-Hints from the backend are collected until none has arrived for `quiet` (50 ms),
-`max_wait` (1.6 s) has passed since the first, or `max_hints` distinct hints are held,
-and a burst that changes nothing yields no batch.
+Hints from the backend are collected until none has arrived for `quiet` (100 ms),
+`max_wait` (2 s) has passed since the first, or `max_hints` distinct hints are held,
+and a burst that changes nothing yields no batch
+(see [Choosing `quiet` and `max_wait`](#choosing-quiet-and-max_wait)).
 `prune` keeps paths out of the watch,
 by default `CONVENTIONAL` and whatever git ignores under the roots (see [Prunes](#prunes)).
 Closing the generator (`await batches.aclose()`, or leaving the `async for`) stops the backend
@@ -50,6 +51,36 @@ and releases its watches.
 The backend is `native()` by default:
 inotify on Linux, FSEvents on macOS, and `ReadDirectoryChangesW` on Windows.
 On a filesystem that never notifies, pass `backend=polling(every)`.
+
+### Choosing `quiet` and `max_wait`
+
+One change on disk (an editor's save, a `git checkout`) is a burst of hints,
+and splitting it costs a consumer a second pass over a half-written tree,
+which for the command is a restart in the middle of the checkout.
+So `quiet` has to outlast the longest gap inside one change,
+and `max_wait` the longest change worth keeping whole,
+while each one, the other way, is a delay every batch pays.
+
+The defaults come from timing the raw hints of real bursts on each backend,
+on the GitHub-hosted CI runners (whose disks are slower than a developer's machine)
+and on a Linux VM:
+
+| Burst | Largest gap inside it | Longest burst |
+|---|---|---|
+| A write-and-rename save | under 1 ms (12 ms once on macOS) | 12 ms |
+| `git checkout` of 16 files | 16 ms (macOS), 9 ms (Windows and Linux) | 42 ms |
+| `git checkout` of 400 files | 48 ms (macOS), 33 ms (Windows), 8 ms (Linux) | 0.7 s (macOS) |
+
+`quiet` is 100 ms, twice the largest gap seen,
+and a delay too short to notice before a rebuild or a restart.
+`max_wait` is 2 s, about three times the longest burst,
+which holds a checkout of roughly a thousand files whole even on the macOS runner,
+and still bounds how stale a batch gets under a stream of writes that never pauses.
+
+FSEvents gathers records for 10 ms before delivering them,
+and delivers a burst's first record at once,
+so its gathering is a gap inside every burst on macOS:
+it has to sit well under `quiet`, or it splits most bursts in two by itself.
 
 ### Reloading config from a mounted directory
 
@@ -247,7 +278,10 @@ so a caller opts out by passing one (`prune=CONVENTIONAL`, say).
 a Docker bind mount from a macOS or Windows host, NFS and SMB shares,
 WSL's view of Windows drives.
 Each tick is a `Rescan` of every root, the first at once,
-so `every` has to sit well above the time one walk of the tree takes.
+so `every` has to sit well above the time one walk of the tree takes,
+and above `watch`'s `quiet`:
+ticks closer together than `quiet` never leave the backend quiet,
+so every batch waits out `max_wait`.
 Nothing switches to it on its own, since a quiet filesystem and one that does not notify look the same:
 choose it per mount.
 

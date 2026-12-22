@@ -420,7 +420,21 @@ so it is a combinator in `without-streams`:
 once the source has been quiet for `quiet`,
 once `max_wait` has passed since the burst began,
 or once the burst holds `max_items`, whichever comes first.
-watchfiles' `step=50` and `debounce=1600` are the first two.
+
+The watcher's defaults for the first two (`quiet` 100 ms, `max_wait` 2 s)
+come from timing the raw hints of real bursts on each backend,
+on the CI runners and on a Linux VM, as the watcher guide tabulates.
+The largest gap inside one change was 48 ms (a 400-file checkout on the macOS runner),
+so `quiet` is twice that,
+and the longest burst was 0.7 s (the same checkout),
+so `max_wait` is about three times that.
+watchfiles' `step=50` and `debounce=1600` are a polling loop's numbers, carried over from watchgod
+([ea615d7](https://github.com/samuelcolvin/watchfiles/commit/ea615d76dee9e950cf7138e027c8b0ad86573fbb)),
+which rescanned every 50 ms once it saw a change and released a batch after four of its 400 ms scans,
+and a 50 ms `quiet` split most bursts on macOS in two.
+That split was FSEvents' doing:
+it delivers a burst's first record at once and the rest after its gathering latency,
+so the backend gathers for 10 ms, well under `quiet`.
 
 All three bounds are required, with no defaults.
 Without `max_wait`, a trickle faster than `quiet` never ends a burst,

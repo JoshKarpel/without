@@ -21,7 +21,9 @@ def polling(every: timedelta, *, ticking: Callable[[timedelta], Stream[object]] 
     """
     A backend that rescans every root on each tick of `ticking(every)`, the first at once.
 
-    Each tick re-walks every root, so `every` has to sit well above the walk's own time.
+    Each tick re-walks every root, so `every` has to sit well above the walk's own time,
+    and above `watch`'s `quiet`, or the ticks never leave a pause that long and every
+    batch waits out `max_wait`.
     Nothing switches to polling on its own, since a quiet filesystem and one that does not
     notify look the same: choose it per mount. The backend ends when the ticks do, which
     the default `ticks` never does.

@@ -128,7 +128,7 @@ SETTINGS = into(
         "--poll",
         optional(DURATION),
         metavar="DURATION",
-        summary="Rescan on this interval, for a filesystem that does not notify.",
+        summary="Rescan on this interval (above 100ms), for a filesystem that does not notify.",
     ),
     option(
         "--select",

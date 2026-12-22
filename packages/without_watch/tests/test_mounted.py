@@ -31,7 +31,7 @@ def project(mount: Path, version: str, settings: str) -> None:  # pragma: linux 
 
 @pytest.mark.parametrize(
     "make_backend",
-    [pytest.param(lambda: polling(timedelta(milliseconds=50)), id="polling"), pytest.param(native, id="native")],
+    [pytest.param(lambda: polling(timedelta(milliseconds=150)), id="polling"), pytest.param(native, id="native")],
 )
 async def test_an_update_to_a_projected_mount_reports_its_data_symlink_modified(
     tmp_path: Path, make_backend: Callable[[], Backend]
