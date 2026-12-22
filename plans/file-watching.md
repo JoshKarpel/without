@@ -696,7 +696,8 @@ it runs the command on the first batch,
 and on each later batch stops the whole tree and runs it again.
 `--path` (repeatable, default `.`) names the roots,
 `--prune` adds prunes to the default and `--no-gitignore` drops `gitignored` from it,
-`--poll 300ms` chooses the polling backend,
+`--poll 300ms` chooses the polling backend
+(refusing an interval at or below `quiet`, which would make every batch wait out `max_wait`),
 `--select` keeps only changes whose final component matches a pattern
 (so `--select '*.py'` is watchfiles' `--filter python`),
 `--grace` sets the stop's grace,

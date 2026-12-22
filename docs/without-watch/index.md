@@ -169,6 +169,8 @@ and `--no-gitignore` drops `gitignored` from it.
 `--poll` chooses the polling backend,
 `--grace` sets how long a stopped run gets before it is killed,
 and `--interactive` hands each run the terminal (see `restarting`).
+`--poll` refuses an interval at or below `quiet`,
+which would make every batch wait out `max_wait` (see [Polling](#polling)).
 A flag is added for what most projects need;
 a predicate a glob cannot say belongs in a script.
 

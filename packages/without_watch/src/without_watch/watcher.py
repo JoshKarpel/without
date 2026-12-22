@@ -36,6 +36,9 @@ if sys.platform == "darwin":  # pragma: darwin only  # pragma: no branch
 if sys.platform == "win32":  # pragma: win32 only  # pragma: no branch
     from without_watch.windows import read_directory_changes
 
+# The default `quiet`, which the command's `--poll` interval has to stay above.
+QUIET = timedelta(milliseconds=100)
+
 
 @dataclass(slots=True)
 class Latest[T]:
@@ -83,7 +86,7 @@ def native() -> Backend:
 async def watch(
     *roots: Path,
     prune: Prune | None = None,
-    quiet: timedelta = timedelta(milliseconds=100),
+    quiet: timedelta = QUIET,
     max_wait: timedelta = timedelta(seconds=2),
     max_hints: int = 10_000,
     backend: Backend | None = None,

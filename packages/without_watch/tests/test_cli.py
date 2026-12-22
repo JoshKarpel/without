@@ -181,6 +181,8 @@ def test_help_lists_the_flags() -> None:
     [
         (["--grace", "5", "--", "just", "test"], "--grace: expected DURATION"),
         (["--path", "."], "expected a command to run"),
+        (["--poll", "100ms", "--", "just", "test"], "expected an interval above 100ms"),
+        (["--poll", "5", "--", "just", "test"], "--poll: expected DURATION"),
     ],
 )
 def test_a_bad_command_line_is_refused_with_a_usage_error(argv: list[str], complaint: str) -> None:
@@ -189,7 +191,7 @@ def test_a_bad_command_line_is_refused_with_a_usage_error(argv: list[str], compl
     assert complaint in capture.stderr
 
 
-@pytest.mark.parametrize("backend", [[], ["--poll", "100ms"]], ids=["native", "polling"])
+@pytest.mark.parametrize("backend", [[], ["--poll", "200ms"]], ids=["native", "polling"])
 def test_a_path_that_does_not_exist_fails_before_anything_runs(tmp_path: Path, backend: list[str]) -> None:
     argv = ["--path", str(tmp_path / "missing"), *backend, "--", "a-command-that-does-not-exist"]
     with pytest.raises(FileNotFoundError, match="missing"):

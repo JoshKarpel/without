@@ -25,6 +25,7 @@ from without_cli import PATH
 from without_cli import STR
 from without_cli import Cardinality
 from without_cli import Converter
+from without_cli import ExtractionError
 from without_cli import Streams
 from without_cli import argument
 from without_cli import command
@@ -45,6 +46,7 @@ from without_watch.polling import polling
 from without_watch.prunes import CONVENTIONAL
 from without_watch.prunes import any_of
 from without_watch.prunes import matching
+from without_watch.watcher import QUIET
 from without_watch.watcher import watch
 
 # What a shell reports for a process `SIGINT` ended, which is what this command ended by.
@@ -62,6 +64,26 @@ def parse_duration(text: str) -> timedelta:
 
 
 DURATION = Converter(metavar="DURATION", parse=parse_duration)
+
+QUIET_TEXT = f"{QUIET // timedelta(milliseconds=1)}ms"
+
+
+def parse_poll(text: str) -> timedelta:
+    """
+    A `--poll` interval: a duration above `watch`'s default `quiet`.
+
+    Each tick is a hint, so ticks no further apart than `quiet` never leave the watch quiet,
+    and every batch would wait out `max_wait` instead of settling.
+    """
+    every = parse_duration(text)
+    if every <= QUIET:
+        raise ExtractionError(
+            f"expected an interval above {QUIET_TEXT}, the watch's quiet, got {text!r}", parameter="--poll"
+        )
+    return every
+
+
+POLL = Converter(metavar="DURATION", parse=parse_poll)
 
 
 def at_least_one(words: tuple[str, ...]) -> tuple[str, ...]:
@@ -126,9 +148,9 @@ SETTINGS = into(
     flag("--no-gitignore", summary="Watch what git ignores, too."),
     option(
         "--poll",
-        optional(DURATION),
+        optional(POLL),
         metavar="DURATION",
-        summary="Rescan on this interval (above 100ms), for a filesystem that does not notify.",
+        summary=f"Rescan on this interval (above {QUIET_TEXT}), for a filesystem that does not notify.",
     ),
     option(
         "--select",
