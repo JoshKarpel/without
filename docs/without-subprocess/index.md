@@ -68,7 +68,12 @@ The child is also assigned to a Job Object with kill-on-close,
 which is what the kill closes, ending every process in the job.
 
 What neither holds:
-a descendant that leaves the group (`setsid`, a server that daemonizes) escapes the stop on POSIX,
+a descendant that leaves the group (`setsid`, a server that daemonizes) escapes the stop on POSIX;
+the POSIX kill names the group by its first process's pid,
+which the kernel is free to hand out again once every process in the group has exited,
+so a block that outlives its whole group while pids wrap
+(at 99,999 on macOS, and at `kernel.pid_max` on Linux, 32,768 by default and commonly raised to 4,194,304)
+kills whatever group has taken that number since;
 and on Windows a process the child starts before it is assigned to the job is outside it,
 since closing that gap means creating the child suspended,
 which `asyncio.create_subprocess_exec` does not expose.

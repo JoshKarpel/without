@@ -84,8 +84,12 @@ if sys.platform != "win32":  # pragma: posix only  # pragma: no branch
             Kill every process left in the group.
 
             The group's number is its leader's pid, which the kernel does not reuse
-            while any process is still in the group,
-            and an empty group is a `ProcessLookupError` with nothing left to kill.
+            while any process is still in the group.
+            Once the group is empty the number is free:
+            usually the kill is a `ProcessLookupError` with nothing left to kill,
+            but after the pids wrap it is another group's, and that group is killed.
+            Closing that window needs the tree tracked by something other than its number
+            (a cgroup per run on Linux, with nothing equivalent on macOS).
             """
             with suppress(ProcessLookupError):
                 os.killpg(self.process.pid, signal.SIGKILL)

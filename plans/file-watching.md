@@ -624,6 +624,11 @@ What a process group does not hold:
 a descendant that leaves it (`setsid`, a server that daemonizes) escapes the stop on POSIX,
 where a cgroup or `PR_SET_CHILD_SUBREAPER` on Linux would hold it,
 and that is left for a user who meets it.
+The kill also names the group by its leader's pid, which the kernel can hand out again
+once the whole group has exited,
+so a block that outlives its group while pids wrap kills whichever group took the number.
+A cgroup per run would close that on Linux, with nothing equivalent on macOS (where pids wrap at 99,999),
+so the guide documents the window rather than closing it.
 On Windows, a child can start children of its own
 before it is assigned to the Job Object,
 unless it is created suspended and resumed after assignment,
@@ -1167,6 +1172,8 @@ and this one waits for a second consumer that needs it.
   For a dev server watching its own project that is acceptable.
 - A descendant that leaves its process group escapes a stop on POSIX,
   and without `interactive` a restarted process cannot read from the terminal.
+- A `spawned` block that outlives its whole process group while pids wrap
+  kills whichever group has since taken the leader's pid on POSIX.
 
 ## Decisions
 
