@@ -34,6 +34,9 @@
 
 ### Changed
 
+- **`without-markdown`** requires mdit-py-plugins 0.7 or later. Its `attrs_plugin` and
+  `attrs_block_plugin`, for a parser that enables them, now drop event-handler
+  attributes and URLs markdown-it refuses by default.
 - **`without-site`**: the development server watches with `without-watch` in place of
   `watchfiles`, which the `dev` extra no longer installs, and builds on the watch's first
   batch rather than before watching, so a file saved during the first build is rebuilt.
@@ -48,6 +51,14 @@
   `Context`, watching the mount directory so the kubelet's `..data` symlink swap is
   seen. In place of `EnvContext`, pass the settings value itself (`Settings()`), or
   write a three-line `Context` whose `current()` returns it.
+
+### Fixed
+
+- **`without-markdown`**: a link or image with a bare `www.` URL in its text (such as
+  `see [www.example.com](https://example.com)`) no longer hangs the converter. The
+  loop was in the autolink plugin
+  ([mdit-py-plugins#160](https://github.com/executablebooks/mdit-py-plugins/issues/160)),
+  and the raised floor takes its fix.
 
 ## 0.0.11
 
