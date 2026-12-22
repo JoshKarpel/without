@@ -24,6 +24,7 @@ if sys.platform == "win32":  # pragma: win32 only  # pragma: no branch
     from dataclasses import dataclass
     from pathlib import Path
 
+    from without_async import settled
     from without_streams import Stream
 
     from without_watch.directory_changes import parse
@@ -248,7 +249,17 @@ if sys.platform == "win32":  # pragma: win32 only  # pragma: no branch
         threads: list[threading.Thread] = []
         try:
             for directory in watched:
-                watch = await asyncio.to_thread(Watch.open, directory)
+                # The open runs on in its thread through a cancellation,
+                # so it is waited out and its handle closed, or nothing would close it.
+                opening = asyncio.ensure_future(asyncio.to_thread(Watch.open, directory))
+                try:
+                    watch = await settled(opening)
+                except (
+                    asyncio.CancelledError
+                ):  # pragma: no cover - a cancellation landing mid-open, which no test can time
+                    if opening.exception() is None:
+                        opening.result().close()
+                    raise
                 watches.append(watch)
                 thread = threading.Thread(
                     target=reading, args=(watch, roots, handoff), name=f"without-watch {directory}", daemon=True

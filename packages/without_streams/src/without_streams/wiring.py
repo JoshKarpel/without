@@ -354,6 +354,13 @@ async def drive[T](iterator: AsyncIterator[T], requests: asyncio.Queue[asyncio.F
         except Exception as error:  # noqa: BLE001 - handed to the consumer, who raises it; the end is an answer too
             future.set_exception(error)
             return
+        except BaseException as error:
+            # A source that raises `CancelledError` of its own accord ends this task too, and
+            # a request left unanswered would hold its consumer forever. A request already
+            # done is one its cancelled consumer cancelled, with nobody left to answer.
+            if not future.done():
+                future.set_exception(error)
+            raise
         future.set_result(item)
 
 

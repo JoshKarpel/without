@@ -133,8 +133,12 @@ if sys.platform == "win32":  # pragma: win32 only  # pragma: no branch
 
             A console control event (`CTRL_BREAK_EVENT`) goes to every process in the group;
             anything else is `TerminateProcess` on the leader alone, which `os.kill` does for it.
+            Sent to a leader that exited before asyncio set its `returncode`,
+            `TerminateProcess` fails, so an `OSError` is ignored as POSIX ignores `ProcessLookupError`:
+            the job's close that follows ends whatever is left.
             """
-            os.kill(self.process.pid, number)
+            with suppress(OSError):
+                os.kill(self.process.pid, number)
 
         def kill(self) -> None:
             """End every process in the job."""

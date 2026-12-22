@@ -29,6 +29,15 @@ def test_a_pattern_in_the_roots_gitignore_prunes_what_it_matches(tmp_path: Path)
     assert (prune(tmp_path / "build.log", False), prune(tmp_path / "build.txt", False)) == (True, False)
 
 
+def test_a_gitignore_that_is_not_utf8_still_prunes_what_it_matches(tmp_path: Path) -> None:
+    # Latin-1 `café.log`, whose `é` is no UTF-8 byte sequence.
+    (repository(tmp_path) / ".gitignore").write_bytes(b"caf\xe9.log\n*.tmp\n")
+
+    prune = gitignored(tmp_path, global_ignore=None)
+
+    assert (prune(tmp_path / "scratch.tmp", False), prune(tmp_path / "scratch.txt", False)) == (True, False)
+
+
 def test_a_directory_only_pattern_prunes_the_directory_itself(tmp_path: Path) -> None:
     ignoring(repository(tmp_path), "dist/")
 

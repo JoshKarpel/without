@@ -103,6 +103,24 @@ async def test_an_error_follows_the_burst_in_hand() -> None:
         await anext(bursts)
 
 
+async def test_a_cancellation_the_source_raises_reaches_the_consumer() -> None:
+    async def cancelled_after_one() -> AsyncIterator[int]:
+        yield 4
+        raise asyncio.CancelledError
+
+    bursts = debounce(cancelled_after_one(), quiet=LONG, max_wait=LONG, max_items=10)
+
+    assert await anext(bursts) == [4]
+    # Bounded, since the failure this guards against is the consumer waiting forever.
+    # Waited on rather than awaited, so the `CancelledError` is the source's and not this test's.
+    next_burst = asyncio.create_task(anext(bursts))
+    done, _ = await asyncio.wait({next_burst}, timeout=5)
+    next_burst.cancel()
+    assert done == {next_burst}
+    with pytest.raises(asyncio.CancelledError):
+        await next_burst
+
+
 async def test_an_empty_source_yields_no_burst() -> None:
     assert await collect(debounce(stream_from_iterable([]), quiet=LONG, max_wait=LONG, max_items=1)) == []
 

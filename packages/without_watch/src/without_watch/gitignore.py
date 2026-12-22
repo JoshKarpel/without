@@ -105,10 +105,16 @@ def common_git_directory(top: Path) -> Path:
 
 
 def read_lines(path: Path) -> list[str] | None:
-    """The lines of an ignore file, or `None` when there is no file there."""
+    """
+    The lines of an ignore file, or `None` when there is no file there.
+
+    Git reads the file as bytes, so one that is not UTF-8 is still an ignore file:
+    its other bytes decode as `os.fsdecode` decodes a path's, so a pattern still
+    matches the name it was written for.
+    """
     if not path.is_file():
         return None
-    return path.read_text(encoding="utf-8").splitlines()
+    return path.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
 
 
 def ignores_for(root: Path, global_ignore: Path | None) -> Ignores:
