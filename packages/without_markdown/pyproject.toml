@@ -26,9 +26,10 @@ classifiers = [
 dependencies = [
     "without-html",
     # Alerts and task lists are built into markdown-it-py from 4.1, and `gfm_plugin`
-    # requires that release; `gfm_plugin` itself first ships in mdit-py-plugins 0.6.
+    # requires that release. Before mdit-py-plugins 0.7, a bare `www.` URL in a link's
+    # text hangs the parser: https://github.com/executablebooks/mdit-py-plugins/issues/160
     "markdown-it-py>=4.1",
-    "mdit-py-plugins>=0.6",
+    "mdit-py-plugins>=0.7",
 ]
 
 [tool.uv.sources]

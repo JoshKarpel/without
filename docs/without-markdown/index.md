@@ -172,10 +172,11 @@ render(convert("{#intro .lead}\nHello").body)
 # '<p class="lead" id="intro">Hello</p>'
 ```
 
-Passing a plugin's attributes through means a plugin like `attrs_plugin` hands the
-markdown's author every attribute: an `onerror` on an image, or an `href` that replaces
-the link target markdown-it validated (`[l](/x){href="javascript:alert(1)"}`). Enable
-such a plugin only in a converter for trusted markdown, the same line `RAW_HTML` draws.
+Passing a plugin's attributes through means a plugin like `attrs_plugin` decides what the
+markdown's author can set. By default it drops event handlers (`onerror`) and URLs
+markdown-it refuses (`javascript:`), but keeps everything else, including a `style` that
+can cover the page. For markdown you do not trust, leave such a plugin out or pass it an
+explicit list, such as `allowed=("id", "class")`.
 
 ## Where the defaults depart from markdown-it
 

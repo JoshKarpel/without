@@ -103,6 +103,22 @@ def test_a_javascript_link_is_not_a_link() -> None:
     assert "href" not in html
 
 
+@pytest.mark.parametrize(
+    ("source", "html"),
+    [
+        ("see [www.a.example](/to)", '<p>see <a href="/to">www.a.example</a></p>'),
+        ("[see www.a.example ok](/to)", '<p><a href="/to">see www.a.example ok</a></p>'),
+        ("[*www.a.example*](/to)", '<p><a href="/to"><em>www.a.example</em></a></p>'),
+        ("[(www.a.example)](/to)", '<p><a href="/to">(www.a.example)</a></p>'),
+        ("![see www.a.example](/i.png)", '<p><img src="/i.png" alt="see www.a.example"></p>'),
+    ],
+    ids=["after text", "among words", "emphasized", "parenthesized", "image description"],
+)
+@pytest.mark.security("a bare URL in a visitor's link text cannot hang the parser")
+def test_a_bare_url_in_link_text_is_only_text(source: str, html: str) -> None:
+    assert rendered(source) == html
+
+
 def test_a_merged_renderer_replaces_the_default_for_its_node_type() -> None:
     striped: Renderer = lambda node, children: table(cls="striped", children=children)  # noqa: E731
 
