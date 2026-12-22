@@ -31,10 +31,10 @@ if sys.platform == "darwin":  # pragma: darwin only  # pragma: no branch
     from without_watch.hints import Rescan
     from without_watch.hints import recursive_watches
 
-    # How long FSEvents gathers records before calling back. The watcher's own debounce
-    # decides what a burst is, so this only bounds how late the first record of one
-    # arrives; `NO_DEFER` delivers that first record at once and gathers after it.
-    LATENCY_SECONDS = 0.05
+    # How long FSEvents gathers records before calling back. `NO_DEFER` delivers a burst's
+    # first record at once and the rest after this, so it is a gap inside every burst:
+    # at or above `watch`'s `quiet` it splits one change into two batches.
+    LATENCY_SECONDS = 0.01
 
     UTF8 = 0x08000100  # kCFStringEncodingUTF8
     NO_DEFER = 0x02  # kFSEventStreamCreateFlagNoDefer
