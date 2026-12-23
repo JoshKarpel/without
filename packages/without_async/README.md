@@ -1,26 +1,19 @@
 # without-async
 
 The asyncio primitives the rest of `without` is built from.
-It sits below the substrate and speaks only the standard library:
-every signature here mentions `asyncio`, `collections.abc`,
-and `datetime` types and nothing else,
-which is what lets a package take it without taking the stream vocabulary along.
+Every signature mentions standard library types and nothing else,
+so you can use this package without `without-streams`.
 
-- `background_task` starts a task on entry and cancels-then-awaits it on exit,
-  so nothing leaks past the `with` block.
-- `timeout` models "no limit" as `None` rather than as a sentinel float.
-- `limit_concurrency` drives work from a source only while below the limit,
-  so a lazy source is never advanced past it,
-  over `cancel_futures` and `as_async_iterator`.
-- `Seconds` and `Milliseconds` are counts, not durations:
-  a boundary that carries whole units declares one
-  instead of a `timedelta` it would silently truncate.
-  These are the two symbols the package name does not cover;
-  they sit here because every duration they carry is one something waits out.
-- `without_async.testing` holds `yield_once` and `resolved_next_turn`,
-  the two deterministic single-turn helpers a test reaches for
-  when the code it waits on offers no signal of its own.
+- `background_task` runs a coroutine for the length of a `with` block,
+  then cancels it and awaits it.
+- `timeout` bounds a block by a `timedelta`, or leaves it unbounded for `None`.
+- `limit_concurrency` runs awaitables with at most `limit` in flight,
+  and never pulls a lazy source ahead of that limit.
+- `Seconds` and `Milliseconds` are whole counts,
+  for a protocol field or setting that would silently truncate a finer `timedelta`.
+- `without_async.testing` has two helpers for a test
+  that waits on code with no signal of its own.
 
-See the [`without-async` guide](https://without.help/without-async/)
-(with the [API reference](https://without.help/without-async/reference/))
-for the full surface.
+The [guide](https://without.help/without-async/) covers these and the rest,
+and the [API reference](https://without.help/without-async/reference/)
+lists every symbol.

@@ -1,24 +1,27 @@
 # without-subprocess
 
-The lifetime of a child process this one starts, tree and all:
-start a command in a process group of its own, stop every process it started
-rather than only the first, and restart it each time a trigger arrives.
-See the [`without_subprocess` API reference](reference.md) for the full surface.
-It covers child processes only, not the current process's own concerns
-(its signal handlers, a pidfile, daemonizing),
-and it runs on the stdlib event loop only (see [uvloop](#uvloop) below).
+`without-subprocess` starts a command
+and controls every process that the command starts, not only the first.
+`spawned` runs a command for the duration of a block.
+`restarting` runs it again each time a trigger arrives.
+The [`without_subprocess` API reference](reference.md)
+lists every name the package exports.
+
+The package covers child processes only.
+It leaves the current process's own concerns
+(its signal handlers, a pidfile, daemonizing) to you.
+It runs on the stdlib event loop only (see [uvloop](#uvloop)).
 
 ## A command is a tree
 
-`just test` and `uv run python -m integration.blog` each start children
-of their own, and a signal sent
-to the first process's pid alone leaves those children running.
-A dev server orphaned that way keeps its port,
-so the next start fails with `EADDRINUSE`.
+`just test` and `uv run python -m integration.blog`
+each start child processes of their own.
+A signal sent to the first process's pid alone leaves those children running.
+If one of them is a server, it keeps its port,
+and the next start fails with `EADDRINUSE`.
 
-`spawned(command)` holds the command in a group of its own for the duration
-of a block, and on the way out, by any path, cancellation included,
-it stops the whole group:
+`spawned(command)` starts the command in a process group of its own,
+and stops the whole group when the block ends, however it ends:
 
 ```python
 from datetime import timedelta
@@ -33,23 +36,32 @@ async with spawned(
     ...
 ```
 
-The stop sends every process in the group `stop.signal`,
-waits up to `stop.grace` for the command's first process to exit,
-then kills whatever is left of the group and reaps the first process.
-The kill happens even when the first process exited within the grace,
-because its exit says nothing about the rest of its group:
-a non-interactive shell starts its background jobs with `SIGINT` ignored,
-so `sh -c 'server & wait'` exits on `SIGINT` and leaves `server` running.
-A command that starts such a job waits out the whole grace on every stop,
-and a caller with one passes `Stop(signal=SIGTERM)`.
+### How the stop works
 
-A stopped process cannot act on a signal until it continues,
-so the stop sends `SIGCONT` after the signal,
-which matters for a child that stopped reading a terminal it no longer holds.
+1. Every process in the group is sent `stop.signal`.
+   On POSIX, `SIGCONT` follows it,
+   because a stopped process can't act on a signal until it continues.
+   A child stops when it reads a terminal that it doesn't hold, for example.
+2. The command's first process gets up to `stop.grace` to exit
+   (5 seconds by default).
+3. Whatever is left of the group is killed.
+   This happens even when the first process exited in time,
+   because its exit says nothing about the rest of the group.
 
-The stop is shielded, so cancelling the block waits for it
-before the cancellation propagates, and a second cancellation during the stop
-(a second Ctrl+C) skips the rest of the grace and kills the group at once.
+If the first process has already exited when the block ends,
+the stop goes straight to the kill.
+
+A non-interactive shell starts its background jobs with `SIGINT` ignored.
+So `sh -c 'server & wait'` exits on `SIGINT` and leaves `server` running,
+and the kill then ends `server` without letting it clean up.
+If the first process instead waits for such a job before it exits,
+every stop takes the whole grace.
+Pass `Stop(signal=SIGTERM)` for a command that starts one.
+
+If the block is cancelled, the stop finishes
+before the cancellation propagates.
+A second cancellation during the stop, such as a second Ctrl+C,
+skips the rest of the grace and kills the group.
 
 The child inherits this process's standard streams,
 working directory, and environment.
@@ -57,37 +69,45 @@ working directory, and environment.
 ### Per platform
 
 On POSIX the group is a process group (`process_group=0`),
-and the default signal is `SIGINT`,
-so a Python child runs its `finally` blocks and a profiler writes its profile.
+and the default signal is `SIGINT`.
+A Python child then runs its `finally` blocks,
+and a profiler writes its profile.
 
-Windows has no signals to send to a group, only a console's control events,
-and of those only Ctrl+Break reaches a process group other than the sender's,
-so the child starts in a console process group of its own
-(`CREATE_NEW_PROCESS_GROUP`) and the default signal is `CTRL_BREAK_EVENT`,
-which Python sees as `SIGBREAK`.
-Any other signal is `TerminateProcess` on the first process alone.
-The child is also assigned to a Job Object with kill-on-close,
-which is what the kill closes, ending every process in the job.
+Windows can't send a signal to a group.
+It has console control events, and Ctrl+Break is the only one that reaches
+a process group other than the sender's.
+So the child starts in a console process group of its own
+(`CREATE_NEW_PROCESS_GROUP`), and the default signal is `CTRL_BREAK_EVENT`,
+which a Python child receives as `SIGBREAK`.
+Any other signal calls `TerminateProcess` on the first process alone.
+The child is also assigned to a
+[Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+that kills its processes when it is closed.
+Closing it is how the kill works on Windows.
 
-What neither holds: a descendant that leaves the group (`setsid`,
-a server that daemonizes) escapes the stop on POSIX;
-the POSIX kill names the group by its first process's pid, which the kernel
-is free to hand out again once every process in the group has exited,
-so a block that outlives its whole group while pids wrap (at 99,999 on macOS,
-and at `kernel.pid_max` on Linux,
-32,768 by default and commonly raised to 4,194,304)
-kills whatever group has taken that number since;
-and on Windows a process the child starts
-before it is assigned to the job is outside it,
-since closing that gap means creating the child suspended,
-which `asyncio.create_subprocess_exec` does not expose.
+### What the stop can miss
+
+- **On POSIX, a process that leaves the group escapes.**
+  A server that daemonizes does this, as does anything that calls `setsid`.
+- **On POSIX, a reused pid can name the wrong group.**
+  The kill names the group by its first process's pid.
+  The kernel may reuse that number
+  once every process in the group has exited.
+  If a block outlives its whole group and the pids wrap around,
+  the kill hits whichever group has the number by then.
+  Pids wrap at 99,999 on macOS, and at `kernel.pid_max` on Linux
+  (32,768 by default, and commonly raised to 4,194,304).
+- **On Windows, a process started very early is outside the job.**
+  That covers anything the child starts before it is assigned to the job.
+  Closing the gap means creating the child suspended,
+  which `asyncio.create_subprocess_exec` doesn't support.
 
 ## Restarting on a trigger
 
 `restarting(command, triggers)` starts the command on each trigger,
-stopping the run in hand first,
-and yields an `Exited(returncode, stopped)` each time a run ends,
-so the caller decides what an exit means and whether to report it:
+stopping the current run first.
+It yields an `Exited(returncode, stopped)` each time a run ends,
+and you decide what an exit means and whether to report it:
 
 ```python
 from pathlib import Path
@@ -100,53 +120,61 @@ async for exited in restarting(["just", "test"], watch(Path("packages"))):
         print(f"exited with {exited.returncode}; waiting for a change")
 ```
 
-The triggers are any `AsyncIterable`, so a watch is one source of them
-and a config change, a deploy signal, or a timer is another,
-and the package needs no stream vocabulary to accept them.
+The triggers can be any `AsyncIterable`:
+a watch, a config change, a deploy signal, or a timer.
 
 - Nothing runs before the first trigger.
-  A watch's first batch is one;
-  a caller whose triggers don't fire at the start puts one in front
-  (an async generator that yields once, then yields from the triggers).
-- Triggers that arrive while a run is stopping
-  or starting collapse into one restart.
-- A run that ends on its own waits for the next trigger.
-- The end of the triggers stops the run in hand and ends the stream,
-  and a failure of the triggers stops it and propagates.
-- The next run starts when the consumer asks for the next `Exited`,
-  so what the consumer does with one finishes before the next run begins.
+  A watch's first batch arrives at the start, so it starts the first run.
+  If your triggers don't fire at the start,
+  wrap them in an async generator that yields once before yielding from them.
+- Triggers that arrive while a run is stopping or starting
+  cause one restart between them.
+- After a run ends on its own, the command waits for the next trigger.
+- When the triggers end, the current run is stopped and the stream ends.
+  If the triggers fail, the run is stopped and the failure propagates.
+- The next run starts when you ask for the next `Exited`,
+  so whatever you do with one finishes before the next run begins.
 
 ### Handing a run the terminal
 
-A child in a process group of its own is not the terminal's foreground group,
-so on POSIX it stops (`SIGTTIN`) the moment it reads the terminal,
-which breaks a `breakpoint()` in a restarted server.
-`restarting(..., interactive=True)` moves the terminal's foreground the way a
-shell's job control does,
-when standard input is a terminal and this process is in its foreground group:
-each run gets the foreground once it starts,
-and the supervisor takes it back before each stop and as soon as a run ends,
-so a Ctrl+C between runs reaches the supervisor rather
-than a group with no members.
+On POSIX, only a terminal's foreground process group can read from it.
+A child in a group of its own isn't in the foreground,
+so it stops with `SIGTTIN` as soon as it reads the terminal.
+That breaks a `breakpoint()` in a restarted server.
+
+`restarting(..., interactive=True)` moves the foreground,
+the way a shell's job control does.
+It applies when standard input is a terminal
+and this process is in its foreground group.
+Each run gets the foreground once it starts.
+The supervisor (the process calling `restarting`) takes it back
+before each stop and as soon as a run ends,
+so a Ctrl+C between runs reaches the supervisor.
 
 While a run holds the terminal,
-Ctrl+C reaches the run rather than the supervisor, so a run
-that ends from an interrupt while it holds the terminal (killed by `SIGINT`,
-or exiting 130, a shell's report of one: `Exited.interrupted`)
-ends `restarting` too, which is what the person pressing Ctrl+C meant.
-A run that catches the interrupt
-and exits cleanly looks like any run that ended on its own,
-so `restarting` waits for the next trigger, and a second Ctrl+C,
-reaching the supervisor now that it holds the terminal again, ends it.
+Ctrl+C reaches the run rather than the supervisor.
+What happens next depends on how the run ends:
 
-It is off by default,
-since it makes a run's behavior depend on whether standard input is a terminal.
-It does nothing on Windows,
-where a child in its own console process group already reads the console.
+- **The interrupt ends the run.**
+  `restarting` ends too,
+  because that is what the person pressing Ctrl+C meant.
+  `Exited.interrupted` is true for a run killed by `SIGINT`
+  or one that exits with 130, a shell's code for the same thing.
+- **The run catches the interrupt and exits cleanly.**
+  It looks like any run that ended on its own,
+  so `restarting` waits for the next trigger.
+  The supervisor holds the terminal again,
+  so a second Ctrl+C reaches it and ends it.
+
+`interactive` is off by default, because it makes a run's behavior depend on
+whether standard input is a terminal.
+On Windows it does nothing:
+a child in its own console process group can already read the console.
 
 ## uvloop
 
-On POSIX, `spawned` asks `asyncio.create_subprocess_exec` for `process_group=0`,
-and uvloop's subprocess support rejects the argument
+On POSIX, `spawned` passes `process_group=0`
+to `asyncio.create_subprocess_exec`.
+uvloop rejects that argument
 (`ValueError: unexpected kwargs: process_group`),
-so this package runs on the stdlib event loop only.
+so the package runs on the stdlib event loop only.

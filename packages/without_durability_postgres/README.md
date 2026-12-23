@@ -1,8 +1,9 @@
 # without-durability-postgres
 
-[`without-durability`](https://pypi.org/project/without-durability/)'s two
-interfaces over one Postgres:
-three tables and a sequence, and no mechanism of its own.
+This package implements the two interfaces of
+[`without-durability`](https://pypi.org/project/without-durability/)
+on one Postgres database.
+It uses three tables and a sequence.
 
 ```python
 from psycopg_pool import AsyncConnectionPool
@@ -14,39 +15,30 @@ await migrate(pool)
 durable = PostgresDurable(PostgresCheckpointer(pool=pool), PostgresScheduler(pool=pool))
 ```
 
-What is worth reading this package for is how little of it is mechanism.
-Every write the Redis store needs a Lua script for is one statement here,
-or one transaction, and neither is something this package supplies.
-Redis needs scripts because it has no way to say "check this, then write that,
-and let nobody in between"; SQL says it by default.
-The claim is an upsert
-whose `DO UPDATE` carries a `WHERE` on the liveness deadline;
-the fenced record is one statement
-whose updating CTE serializes it against a claim in flight and notes the write
-as a sign of life in the same breath;
-the queue takes with `FOR UPDATE SKIP LOCKED`,
-so several workers polling one table fan out instead of queueing on its head.
+Every guarantee comes from one statement or one transaction.
+The queue takes work with `FOR UPDATE SKIP LOCKED`,
+so several workers can poll one table without waiting for each other.
 
-Three things that are live questions over Redis do not arise.
-A workflow id is a query parameter rather than key structure,
-so it carries no constraints at all.
-Nothing expires, so the TTL that can lose a suspended workflow is gone,
-and the fencing token can be an ordinary counter.
-And a default Postgres commits synchronously,
-so `record` returning means what the durable runner assumes it means.
+If a step's effect writes to the same database, write it as a `SqlEffect`:
+a callback that receives a cursor inside the open transaction.
+The effect and the step's record then commit together, so the step happens once.
 
-`SqlEffect` is a callback handed a cursor inside the open transaction,
-so a step's own business write and its checkpoint commit together:
-exactly-once for that step, over the application's own tables.
-`PostgresDurable` extends that to the interface above,
-committing a value's arrival and the workflow's wakeup at once,
-which is what makes "you need no second system" a claim this can actually make.
-It is also where "one datastore" stops meaning "Postgres",
-since a transaction is local only on a single node.
+`PostgresDurable` also records a value and queues its workflow in one commit,
+so you need no second system.
+If you shard Postgres, these transactions stay local
+only when the tables are co-located by workflow id.
+
+Three concerns of the Redis store don't arise here:
+
+- A workflow id is a query parameter, so it can contain anything.
+- Nothing expires, so a workflow can stay suspended for any length of time.
+- A default Postgres commits to disk before `record` returns.
+
+In exchange, you have to schedule a job that deletes finished workflows,
+and use a migration tool if the tables ever change.
 
 See the
 [`without-durability-postgres` guide](https://without.help/without-durability-postgres/)
-(with the
-[API reference](https://without.help/without-durability-postgres/reference/))
-for the statements, the schema, what co-location a sharded deployment owes,
-and what a deployment still owes anyway (a sweep, and a real migration tool).
+for the schema, the statements, and the known gaps.
+The [API reference](https://without.help/without-durability-postgres/reference/)
+has every signature.

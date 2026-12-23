@@ -7,16 +7,15 @@ paths:
 
 `without` is a narrow waist: every request, every socket read,
 and every response crosses the same handful of functions.
-Cost paid *per crossing* multiplies by traffic,
+Cost paid _per crossing_ multiplies by traffic,
 so these are design-time habits for code on those paths,
 not micro-optimizations to sprinkle on afterward.
-When a change is meant to be faster, measure it
-(the `python-profiling` skill has the tools);
-don't assert a speedup you haven't observed.
+When a change is meant to be faster, measure it with one of the `just bench` recipes.
+Don't assert a speedup you haven't observed.
 
 ## Fast-path the disabled default
 
-When a wrapper exists only to support an *optional* feature, skip it entirely
+When a wrapper exists only to support an _optional_ feature, skip it entirely
 when the feature is off, rather than paying its setup on every call.
 An `@asynccontextmanager` timeout, a running byte tally, a size check:
 each is dead weight when its bound is `None`.
@@ -29,8 +28,7 @@ async with timeout(idle_timeout):
     return await reader.read(_BUFFER)
 ```
 
-The default configuration is what most deployments run,
-so the cheap path should be the default path.
+Whoever leaves the feature at its default should pay nothing for it.
 
 ## Hand immutable values through, don't rebuild them
 
@@ -87,14 +85,14 @@ falling back to the threadsafe call only for genuinely off-thread callers.
 Re-registering interest in every in-flight item on each step is O(N²)
 over the lifetime of an N-wide fan-out.
 `asyncio.wait(pending, return_when=FIRST_COMPLETED)` in a loop adds
-and removes a done-callback on *all* pending futures every time one finishes.
+and removes a done-callback on _all_ pending futures every time one finishes.
 Attach the callback once at spawn
 and drain completions off an `asyncio.Queue` instead,
 so each completion is handled in amortized O(1).
 
 ## Keep blocking syscalls off the event loop
 
-A blocking call on the loop thread stalls *every* coroutine,
+A blocking call on the loop thread stalls _every_ coroutine,
 because the loop is single-threaded.
 Releasing the GIL does not save you: it lets other OS threads run,
 but the loop's own thread is still parked in the syscall,

@@ -1,11 +1,11 @@
 # without-cli
 
 Command-line parsing as values.
-A token is one declaration that is the parse, the help entry,
-and the typed read at once;
-a command is a value you can pass around rather than a decorator's side effect;
-and parsing is a pure function from argv to an outcome,
-so nothing is registered anywhere and nothing exits out from under you.
+A token is one declaration that parses an argument,
+describes it in the help, and gives the handler a typed value.
+A command is a value you can pass around, so declaring one registers nothing.
+Parsing is a pure function from argv to an outcome,
+so it never prints or exits the process.
 
 ```python
 @dataclass(frozen=True, slots=True)
@@ -26,28 +26,28 @@ if __name__ == "__main__":
     raise SystemExit(run(app))
 ```
 
-`state` is an async context manager,
-entered only when something beneath it is selected,
-so every command receives a live client it did not open and does not close,
-typed and checked, with no ambient context object.
-There is no separate root concept: the top of a tree is an ordinary group
-whose parent is the shell, which supplies the `Streams` it derives from,
-so a CLI with no shared resource declares no `state` and its commands take
-that `Streams` directly.
-An option can name where else its value may come from
-(`sources=(FromFile(...), FromEnv(...))`),
-which covers environment variables and Kubernetes or Docker secret mounts
-through the same validation the command line goes through.
+- **Commands share a typed resource through their group.**
+  `state` is an async context manager,
+  entered only when a command beneath the group is selected.
+  The command receives a client that it did not open and does not close,
+  and the type checker verifies that the two match.
+- **The top of the tree is an ordinary group.**
+  Its parent is `run`, which supplies the standard streams as a `Streams` value.
+  A CLI with no shared resource declares no `state`,
+  and its commands receive the `Streams` directly.
+- **An option can also read the environment or a mounted secret.**
+  `sources=(FromFile(...), FromEnv(...))` lists where to look
+  when the command line omits the option.
+  Those values get the same validation as typed ones.
+- **Help is a `Usage` value.**
+  Plain text is the one rendering that ships,
+  so the package has no styling library and no runtime dependencies.
+- **Tests need no subprocess.**
+  Pass the streams from `Streams.captured()` and read the output back.
 
-Help is a `Usage` *value* that plain text is one rendering of,
-so no styling library sits on the path every program crosses
-and this package depends on nothing.
-The streams are injected,
-so a test asserts on output by passing `Streams.captured()`,
-with no subprocess and no runner.
-
-See the [`without-cli` guide](https://without.help/without-cli/)
-(with the [API reference](https://without.help/reference/without_cli/))
-for the full surface, including what is deliberately absent,
-and [alternatives](https://without.help/without-cli/alternatives/)
-for the same program written against argparse, click, and typer.
+The [`without-cli` guide](https://without.help/without-cli/)
+covers all of this, and what is deliberately absent.
+[Alternatives](https://without.help/without-cli/alternatives/)
+has the same program written against argparse, click, and typer.
+The [API reference](https://without.help/without-cli/reference/)
+lists everything the package exports.

@@ -1,22 +1,19 @@
 # Cookies
 
-`without-http`'s client carries cookies with two collaborating pieces:
-a `CookieJar` value you own,
-and the `cookies(jar)` middleware that reads and writes it.
-This page covers how the jar scopes, matches, admits, and *expires* cookies.
-For where the middleware sits among the others
-and *why* the jar is a value you pass rather than state hidden in the pool,
-see the [client middleware](index.md#client-middleware) section of the guide.
+The client keeps cookies in a `CookieJar` that you create.
+The `cookies(jar)` middleware sends the jar's cookies with each request
+and stores the ones that responses set.
+This page covers which cookies a jar stores, when it sends them,
+and when they expire.
+For how middleware fits together,
+see [Client middleware](index.md#client-middleware).
 
 ## The jar is a value you own
 
-A `CookieJar` is the canonical "mutable identity you pass explicitly" rather
-than hide in the pool: cookie scope (application identity)
-stays independent of connection reuse (transport).
-You construct a jar, hand it to `cookies(jar)`,
-and *which requests share it* decides what shares cookies,
-one jar per logical session regardless of how connections are pooled.
 Two requests share cookies exactly when they share a jar.
+How connections are pooled makes no difference.
+The usual arrangement is one jar per user session,
+however many sessions share one `ConnectionPool`.
 
 ```python
 from without_http import ConnectionPool, CookieJar, cookies, follow_redirects, request, stack
@@ -28,102 +25,92 @@ async with ConnectionPool() as pool:
         ...
 ```
 
-Place `cookies` *inside* `follow_redirects` in the `stack`
-so each redirect hop both sends the jar's cookies and collects any the hop sets.
+Put `cookies` _after_ `follow_redirects` in the `stack`, as above.
+Each redirect then sends the jar's cookies and stores any new ones.
 
 ## Two ways in: `store` and `add`
 
-The middleware fills the jar from responses via `store`,
-which parses `Set-Cookie` off an *untrusted* response and
-so enforces the origin guards below.
-To seed a cookie you already hold (a session token, a test fixture),
-`jar.add(name, value, domain=...)` places it directly:
-because the caller vouches for it, `add` skips those guards.
-An entry with the same `(domain, path, name)` identity replaces any earlier one.
+- `store` reads `Set-Cookie` headers from a response.
+  The middleware calls it for you.
+  A response is untrusted, so `store` applies the [checks](#origin-guards-store-only) below.
+- `add(name, value, domain=...)` adds a cookie you already have,
+  such as a session token or a test fixture.
+  You vouch for that cookie, so `add` skips the checks.
+
+A new cookie replaces an earlier one with the same domain, path, and name.
 
 ## Matching
 
-A stored cookie is sent on a request only when host, path,
-and transport all match:
+The jar sends a cookie only when the host, path, and transport all match:
 
 - **Host.**
-  A cookie set without a `Domain` is *host-only*:
-  it matches only the exact host that set it.
-  A cookie with `Domain=example.com` matches that host and every subdomain
-  (`api.example.com`).
-  For a hand-seeded cookie,
-  `add(..., subdomains=True)` selects the subdomain-matching form;
-  the default is host-only.
+  A cookie set without a `Domain` is _host-only_:
+  it goes only to the exact host that set it.
+  A cookie with `Domain=example.com` goes to that host
+  and to every subdomain, such as `api.example.com`.
+  A cookie you `add` is host-only unless you pass `subdomains=True`.
 - **Path.**
-  A cookie's `Path` matches a request path equal to it or below it,
-  with a `/` boundary
-  (so `Path=/app` matches `/app` and `/app/x` but not `/application`).
-  A cookie set without a `Path` defaults to the directory of the request
-  that set it (the request path up to its last `/`).
+  A cookie goes to its own `Path` and to paths below it.
+  `Path=/app` matches `/app` and `/app/x`, but not `/application`.
+  A cookie set without a `Path` gets the directory of the request that set it:
+  the request path up to its last `/`.
 - **Transport.**
-  A `Secure` cookie is sent only over an `https` request.
+  A `Secure` cookie goes only to `https` URLs.
 
-When several cookies match,
-they are ordered longest-`Path`-first in the `Cookie` header,
-following RFC 6265.
+When several cookies match, the longest `Path` comes first,
+as [RFC 6265](https://datatracker.ietf.org/doc/html/rfc6265#section-5.4) specifies.
 
 ## Origin guards (`store` only)
 
-`store` treats the response as untrusted
-and rejects a `Set-Cookie` that oversteps.
-`add` applies neither guard: it is the trusted path.
+`store` refuses a cookie that the response had no right to set:
 
 - **Domain scope.**
-  A response may set only a `Domain` equal to or a parent of its own host
-  (RFC 6265 §5.3), so `evil.example` cannot set a cookie for `victim.com`.
-  A `Domain` with no internal dot (a bare TLD like `com`, or `localhost`)
-  is rejected outright as a stand-in for a public-suffix check,
-  blocking a domain-wide supercookie.
-  Full public-suffix-list coverage
-  (rejecting e.g. `co.uk`) is not yet implemented.
+  A response may set a cookie only for its own host or a parent domain
+  ([RFC 6265 §5.3](https://datatracker.ietf.org/doc/html/rfc6265#section-5.3)).
+  `evil.example` can't set a cookie for `victim.com`.
+- **Bare domains.**
+  A `Domain` without a dot, such as `com` or `localhost`, is refused.
+  Otherwise one site could set a cookie for every site under `com`.
 - **`Secure` over cleartext.**
-  A `Secure` cookie offered over a plaintext (`http`)
-  response is dropped, so a network attacker
-  on the cleartext hop cannot plant a cookie the client will later send
-  over TLS.
+  A `Secure` cookie from an `http` response is dropped.
+  Otherwise an attacker on the cleartext connection could plant a cookie
+  that the client would later send over TLS.
+
+The jar doesn't check
+the [public suffix list](https://publicsuffix.org/).
+A `Domain` such as `co.uk` is shared by unrelated sites,
+and the jar accepts it from any host under it.
 
 ## Expiration
 
-Every stored cookie carries an optional expiry, always an *aware UTC* instant
-so comparisons against the jar's clock are offset-safe.
-The jar sets expiry when it stores a cookie, honors it on every lookup,
-and prunes dead entries so a long-lived jar stays bounded.
+The jar never sends an expired cookie.
+It checks each cookie's expiry on every request,
+and it removes expired cookies each time it stores a response,
+so a long-lived jar doesn't fill up with dead ones.
 
 ### From a `Set-Cookie` response
 
 | Attribute | Effect |
 | --- | --- |
-| `Max-Age` ≤ 0 | Marks the cookie for deletion: `store` removes any matching entry immediately. |
-| `Expires` in the past | Handled the same way: the cookie is removed rather than stored. |
-| `Expires` in the future | Parsed into an aware UTC datetime and stored on the cookie; a non-UTC offset is normalized to UTC. |
-| `Max-Age` present | Takes precedence over `Expires`, which is parsed only in its absence. |
+| `Max-Age` of zero or less | Removes the matching cookie. |
+| `Expires` in the past | Removes the matching cookie. |
+| `Expires` in the future | The cookie expires at that time. |
+| A positive `Max-Age` | The cookie has no expiry. |
 
-A *positive* `Max-Age` does not yet set a forward expiry:
-such a cookie is currently stored without an expiry (it lives for the session)
-rather than scheduled to expire after the given number of seconds.
-Today only a future `Expires` drives forward expiry.
+`Max-Age` takes precedence, so `Expires` is ignored when both are present.
+
+!!! warning "A positive `Max-Age` doesn't expire"
+    The jar keeps such a cookie for as long as the jar exists.
+    Only a future `Expires` sets an expiry.
 
 ### On a hand-seeded cookie
 
 `add(..., expires=...)` accepts any `datetime`.
-A naive value is assumed to be UTC;
-an aware value in another offset is converted to UTC.
-Normalizing at the boundary keeps every stored expiry directly comparable
-to the jar's clock,
-so a naive input cannot raise a `TypeError` at comparison time.
+A naive one is treated as UTC, and an aware one is converted to UTC.
+Every stored expiry can then be compared with the jar's clock,
+where a naive value would raise a `TypeError`.
 
-### Staying bounded
+### Test expiry without waiting
 
-- On lookup, `header_for` filters out any cookie whose expiry has passed,
-  so an expired cookie is never sent even
-  if the clock advanced since it was stored.
-- On every `store`, the jar first prunes all expired entries,
-  so a jar that keeps receiving responses does not accumulate dead cookies.
-
-The jar reads "now" from an injectable clock,
-so tests can drive expiry deterministically without sleeping.
+The jar reads the time from a clock you can replace,
+so a test can move time forward without sleeping.

@@ -1,17 +1,16 @@
 # without-dag
 
-Concurrent execution of DAG-shaped async workflows,
-liftable into a `without` `Processor`.
-A `Processor[In, Out]` is otherwise an opaque stream-to-stream closure;
-this package lets the *inside* of a per-event step be a graph of async sub-steps
-that run with bounded concurrency and recombine into one output.
-It is the value-level fan-out/fan-in the substrate leaves room for:
-one input value drives many concurrent computations.
+This package runs a directed acyclic graph (DAG) of async functions.
+It runs each function as soon as its dependencies finish,
+limits how many run at once, and combines the results into one output.
+A graph with one input can be used as a `without-streams` `Processor`,
+so each event on a stream drives one run of the graph.
 
-`Graph` is the typed frontend:
-a builder that threads value types through the wiring
-so a mismatched dependency is a mypy error and a cycle is unrepresentable.
-It compiles once into a `CompiledGraph`, an async callable reused per event:
+`Graph` is a typed builder.
+A step connected to the wrong type is a mypy error,
+and the API can't express a cycle.
+It compiles once into a `CompiledGraph`,
+an async callable that you can reuse for every event:
 
 ```python
 from without_dag import Graph
@@ -31,23 +30,20 @@ run = graph.build(output=report, limit=4)
 result: Report = await run(some_request)
 ```
 
-Each node runs once (memoized,
-so a diamond's shared ancestor executes a single time with no glitch),
-acyclicity is proven at the boundary via stdlib `graphlib`,
-and a single-input graph is an async `(In) -> Out` callable,
-exactly what `from_map` lifts into a `Processor`.
+Each node runs once, and every node that depends on it receives the same result.
 
-A node's key is a name you choose, so it means the same thing after a crash:
-`run.stream(...)` yields each `(key, result)` as it lands, and handing
-that mapping back as `run(..., checkpoint=...)` skips every step it names.
-Sink the pairs to a Redis hash or a table row under a workflow's idempotency key
-and the graph is a resumable durable workflow, with no engine underneath it.
-Resumable is a claim about one runner over time:
-running the same workflow from two processes at once needs the store to say
-who may write, which is a guarantee the store owns rather than the graph.
+You choose each node's key, so it means the same thing after a crash.
+`run.stream(...)` yields each `(key, result)` as it lands.
+If you store those pairs and pass them back as `run(..., checkpoint=...)`,
+the graph skips every step they name.
+That lets one runner resume after an interruption.
+Stopping two processes from running the same workflow at once
+is the store's job, and
+[`without-durability`](https://pypi.org/project/without-durability/)
+provides stores that do it.
 
 See the [`without-dag` guide](https://without.help/without-dag/)
-(with the [API reference](https://without.help/reference/without_dag/))
-for the full surface:
-the object-interface execution core (`Plan`, `drive`, `evaluate`),
-the typed frontend, resuming from a checkpoint, and lifting into a processor.
+for resuming, limiting how long a run holds the event loop,
+and the untyped execution core.
+The [API reference](https://without.help/without-dag/reference/)
+has every signature.

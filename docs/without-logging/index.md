@@ -1,23 +1,27 @@
 # without-logging
 
-A `without` pipeline for logs: logger calls produce a stream of records,
-which you process (filter, enrich, sample) and drain into a sink.
-See the [`without_logging` API reference](../without-logging/reference.md)
-for the full surface.
-
-This guide doubles as the design narrative for the package,
-because the interesting part is not the code (it is small)
-but *why the shape fits*, and where it deliberately stops.
+`without-logging` turns logger calls into a stream of records,
+which you filter, enrich, and render with ordinary processors
+and drain into a sink you own.
+This guide explains how the pipeline fits together,
+why each piece is shaped the way it is, and what the package leaves to you.
+The [`without_logging` API reference](../without-logging/reference.md)
+lists every name it exports.
 
 ## The pipeline at a glance
 
-Every setup is the same run of slots from a logger call to a sink,
-split in two by a queue: an **emit phase**
-that runs synchronously on the caller's task (parse the `LogRecord` to a value,
-fold in call-site context), and a **sink phase** that drains the queue
-as a `Stream` and runs the composed processors (filter, enrich, render)
-before the terminal sink.
-The queue is where the timeline splits and where overflow is decided.
+Every setup runs the same steps from a logger call to a sink,
+and a queue splits those steps into two phases:
+
+- The **emit phase** runs synchronously, on the task that made the logger call.
+  It parses the stdlib `LogRecord` into a `Record`
+  and adds the context bound at the call site.
+- The **sink phase** runs in a task of its own.
+  It drains the queue as a `Stream`, runs the composed processors
+  (filter, enrich, render), and feeds the terminal sink.
+
+When the sink falls behind, the queue is where records wait,
+and where they are dropped once it is full.
 
 ```mermaid
 flowchart TD
@@ -33,144 +37,130 @@ flowchart TD
     logger --> parse --> queue --> proc --> term
 ```
 
-The sections below fill each slot in turn,
-and [fan-out](#fan-out-to-several-sinks)
-splits the sink phase across several sinks at once.
+[Fan-out](#fan-out-to-several-sinks) splits the sink phase across several sinks.
 
 ## The bet: a log record is a value
 
-`structlog`
-and stdlib `logging` are hard to reason about for a few related reasons:
-the configuration is bespoke, noun-heavy, and mutable;
-a `LogRecord` is a mutable bag that filters and formatters rewrite in place;
-and the handlers are monolithic, bundling unrelated decisions (when to flush,
-how to rotate, how to encode) into one object you configure rather than compose.
+Stdlib `logging` and `structlog` are both configured through mutable,
+global state with a vocabulary of its own.
+Stdlib `logging` adds two more problems.
+A `LogRecord` is a mutable object that filters and formatters rewrite in place,
+so what a handler sees depends on which handlers ran before it.
+And a handler bundles unrelated decisions (when to flush, how to rotate,
+how to encode) into one object that you configure rather than compose.
 
-`without` already has the substrate to take these apart.
-A logger call ultimately produces a stream of records.
-So:
+`without-logging` separates those decisions with three choices:
 
-- A **record is a value** (`Record`), immutable, always meaning the same thing.
-  It can be filtered, enriched, fanned out,
-  and sunk without any stage disturbing another's copy.
-  Enrichment returns a *new* record (`with_fields`),
-  never mutating one in place.
+- **A record is an immutable value.**
+  A `Record` always means the same thing,
+  so one stage can filter, enrich, or write it without affecting another stage.
+  Enrichment returns a new record (`with_fields`).
 - **Middleware is composed processors.**
   Level filtering, field enrichment,
   and sampling are each a `Processor[Record, Record]`, chained with `compose`.
-  There is no `Filter` / `Formatter` / `Handler` class hierarchy,
-  just stream-to-stream functions.
-- A **sink is `from_sink`.**
-  The monolithic-handler complaint dissolves structurally:
-  rotation is one processor, batching is another, encoding is another,
-  the write is the terminal sink.
-  You compose the combination you want
-  instead of picking from a fixed menu of bundled handlers.
+  They take the place of stdlib's `Filter`, `Formatter`, and `Handler` classes.
+- **A sink is a function that consumes the stream.**
+  `from_sink` builds one from a step that handles a single item.
+  Batching and encoding are separate processors in front of it,
+  so you compose the combination you want
+  instead of choosing from a menu of handlers.
 
 ## The ingestion edge cannot be pure, so name it and contain it
 
-The whole `without` bet is a pure interior with effects at the edge.
-But a `log.info(...)` call happens *anywhere*,
-often deep inside code that is otherwise pure, and it has to reach the stream
-without threading a logger argument through every call.
-That is exactly the ambient-global-place the philosophy rejects.
+A `log.info(...)` call can happen anywhere,
+often deep inside code that is otherwise pure.
+It has to reach the pipeline without a logger argument threaded
+through every call in between, so it goes through global state,
+which the rest of `without` avoids.
 
-The resolution is not to fight it but to name it as the edge and contain it.
-The blessed tool already exists:
-`stream_from_queue` adapts a push source into a pull stream,
-and a logger *is* a push source.
-So a logger becomes a source stream at the rim of the shell,
-and everything downstream of the queue is pure composed processors.
-
-`capture` is that edge, and the only impure piece in the package.
-Inside its block it attaches a `CaptureHandler` to a logger,
-and each pushed `LogRecord` is parsed to a `Record`
-and offered to an `asyncio.Queue`:
+`capture` confines that global state to one place.
+A logger is a push source, and `stream_from_queue` (from `without-streams`)
+adapts a push source into a stream that a consumer pulls from.
+Inside its block, `capture` attaches a `CaptureHandler` to a logger.
+The handler parses each `LogRecord` into a `Record`
+and offers it to an `asyncio.Queue`,
+and everything after the queue is composed processors:
 
 ```python
 async with capture(pipeline, level=Level.INFO):
     ...  # any code in here that logs is captured
 ```
 
-Because a log call MAY happen off the event loop thread,
-the handler hands the parsed value to the loop with `call_soon_threadsafe`.
-On exit, `capture` detaches the handler, flushes pending records,
-shuts the queue so the stream ends gracefully, and joins the sink task.
+A log call MAY come from a thread other than the event loop's.
+The handler then hands the parsed record to the loop
+with `call_soon_threadsafe`.
+
+When the block exits, `capture` detaches the handler,
+lets records already handed to the loop reach the queue,
+shuts the queue down so that the stream ends, and waits for the sink to finish.
 
 ## Third-party capture: stdlib as a one-way source
 
-You cannot escape stdlib `logging` at the edge,
-because it *is* Python's de-facto narrow waist for library logs:
-every package calls `logging.getLogger(__name__)`.
-The usual `structlog` confusion is
-that control ping-pongs across the stdlib boundary.
-Here it does not.
-`capture` installs exactly one handler at the root logger,
-and from then on stdlib is strictly *upstream*:
-a leaf source that feeds the queue and is never called back into.
-Control flows one way, out of stdlib into `without`.
+Libraries log through `logging.getLogger(__name__)`,
+so an application that wants their records has to read them
+from stdlib `logging`.
+Configurations that combine stdlib `logging` with `structlog` are often
+confusing because control passes back and forth between the two.
 
-That is also why `capture` temporarily lowers the target logger's level
-(and restores it on exit):
-stdlib gates records at the *logger* as well as the handler,
-so "capture at INFO and above" only works if the logger passes INFO.
-The change is scoped to the block,
-so it reads as a value the block owns rather than a mutation left behind.
+`capture` keeps the flow one-way.
+It installs one handler, on the root logger unless you pass `logger=`,
+and nothing in the pipeline calls back into stdlib `logging`.
+
+Stdlib applies a level check at the logger as well as at the handler.
+The root logger's default level is `WARNING`,
+so a handler set to `INFO` would never see an `INFO` record.
+`capture` therefore sets the target logger's level to `level`
+for the duration of the block, and restores the previous level on exit.
 
 ## Parse, don't validate: `LogRecord` to `Record`
 
-`parse_record` is the boundary.
-It is a pure function, `LogRecord -> Record`,
-so the whole translation is testable without any logging machinery:
+`parse_record` is a pure function from a `LogRecord` to a `Record`,
+so you can test the whole translation without any logging machinery.
+It sets each field as follows:
 
-- The message is rendered with its `%`-args (`getMessage()`),
-  so the record carries the final text.
-- The exception, if any, is captured here too (`exception`,
-  a `TracebackException`, `None` when there is none).
-  A live traceback is a *place*, not a value: it pins its frames
-  and their locals in memory and cannot ride the queue to another thread
-  (stdlib's own `QueueHandler` flattens it to a string for exactly this reason).
-  So it is turned into a value at the edge, while it is still live.
-  But unlike the message, which has one sensible rendering, a traceback has many
-  (locals, chaining, style), so this keeps the *structure* rather
-  than pre-rendering a string: the app formats it however it likes downstream
-  (`"".join(record.exception.format())` for the stdlib text,
-  or walk `record.exception.stack` for JSON frames),
-  the same encoding boundary it owns for the record as a whole.
-  A record logged with `logger.exception(...)`
-  or `exc_info=True` therefore stays a self-contained value
-  with nothing live attached, and the traceback format is still yours to choose.
-- `fields` is every attribute outside stdlib's standard envelope (`RESERVED`),
-  which is exactly what `logging`'s `extra=` merges in, exposed read-only.
-- `level` stays a plain `int`.
-  A `Level` `IntEnum` exists for writing readable predicates
-  (`at_least(Level.WARNING)`), but the record carries the number,
-  so a third-party library logging at a non-standard numeric level
-  is carried through, not rejected.
-  This is the "fail loud for the author, recover for the remote" rule:
-  a library's odd level is not ours to reject.
+- `message` is the final text, with the `%`-style arguments filled in.
+- `exception` is a `TracebackException`,
+  or `None` when the call carried no exception.
+- `fields` is every attribute outside the set stdlib defines (`RESERVED`).
+  Those are the attributes `extra=` added, and they are exposed read-only.
+- `level` is a plain `int`.
+  The `Level` enum is for writing readable predicates
+  (`at_least(Level.WARNING)`).
+  A library that logs at a non-standard level keeps its number,
+  because rejecting it would drop a record over a choice
+  the application doesn't control.
+- `timestamp` is the record's creation time, in UTC.
+
+### Why the exception is kept as structure
+
+A live traceback pins its frames and their locals in memory,
+and it isn't safe to hand to another thread.
+Stdlib's own `QueueHandler` formats it to a string for that reason.
+`parse_record` converts it during the emit phase, while it is still live,
+into a value that references no live frames.
+
+A message has one sensible rendering, but a traceback has many:
+with or without locals, with or without the exceptions it was raised from,
+as text or as JSON.
+So the record holds the traceback's structure, and you choose the format later.
+`"".join(record.exception.format())` gives the stdlib text,
+and `record.exception.stack` holds the frames.
 
 ### What `parse_record` deliberately drops, and how to keep it
 
-A `LogRecord` carries more than the above: source location
-(`pathname`/`lineno`/`funcName`), and `thread`/`process`/`taskName` identity.
-It is tempting to read the default parser as *losing* these,
-but the line is deliberate.
-Those attributes are not caller-supplied content the way `msg`, `exc_info`,
-and `extra=` are: they are synthesized by stdlib's (swappable)
-`LogRecord` factory, gated by module flags (`logThreads`, `logProcesses`,
-`logAsyncioTasks`), so any of them may be `None` or absent, and they exist
-to feed the *formatter's* `%(pathname)s` / `%(thread)d` placeholders rather than
-as a guaranteed per-event property.
-Promoting them to typed `Record` fields would couple the value
-to stdlib factory internals and force every field to model "maybe missing".
-`created` is the one factory value kept as `timestamp`,
-because it is always present and unconditional.
+A `LogRecord` also carries its source location
+(`pathname`, `lineno`, and `funcName`)
+and where it ran (`thread`, `process`, and `taskName`).
+`parse_record` leaves these out.
+Stdlib fills them in for a formatter's `%(pathname)s`-style placeholders,
+rather than taking them from the caller.
+The module flags `logThreads`, `logProcesses`, and `logAsyncioTasks` can turn
+some of them off, and an application can replace the record factory,
+so any of them may be `None` or absent.
+As typed `Record` fields, each would have to model "maybe missing".
 
-So `parse_record` promises only the stable, caller-supplied core,
-and the ambient metadata is opt-in through `capture`'s injectable `parse=`,
-lifted into `fields` where a caller who wants it
-(and whose factory provides it) can put it:
+If you want them, pass `capture` a `parse=` function that copies them
+into `fields`:
 
 ```python
 import logging
@@ -193,32 +183,17 @@ async with capture(pipeline, parse=parse_with_source):
     ...  # every record now carries file/line/func/task in its fields
 ```
 
-`capture`'s default parser already composes `merge_context` on top
-of `parse_record` (see call-site context below).
-`merge_context` is a plain `Record -> Record`,
-so a custom parser composes it the same way to keep bound context;
-drop it to opt out.
+`merge_context` adds
+the [bound context](#call-site-context-bind-at-the-edge-not-downstream).
+`capture`'s default parser applies it after `parse_record`,
+so a custom parser that should keep bound context applies it too.
+Leave it out to ignore bound context.
 
 ### Call-site context: bind at the edge, not downstream
 
-structlog's most-used feature is binding per-request context:
-`log.bind(request_id=...)`,
-or `bind_contextvars(...)` merged by a first processor.
-The reason it works is timing: that merge runs *synchronously,
-in the caller's execution context*, at the moment of the log call.
-
-`without-logging` splits the timeline.
-The pipeline processors run in the *sink task*,
-after the record has crossed the queue, so they have left the caller's context:
-a task-local `ContextVar` set around a request reads its default there,
-and `current()` samples a single *shared* behavior
-(fine for config or a sampling rate,
-but there is no one "current request" in a concurrent server).
-So call-site context cannot be recovered by a processor.
-It is not gone, though: the `CaptureHandler`'s `emit` (and thus the parser)
-runs synchronously on the *caller's* task, exactly where structlog's merge runs,
-so that is where it is read.
-`bind` writes the context and `capture` reads it by default:
+In a server handling many requests at once,
+you usually want each record to carry the id of the request that logged it.
+`bind` adds fields to every record logged inside its block:
 
 ```python
 from without_logging import bind, capture
@@ -234,77 +209,55 @@ async with capture(pipeline):  # default parser merges the bind, so it just work
     ...
 ```
 
-`bind(**fields)` is a context manager, so the scope is explicit and lexical:
-the fields apply inside the block and are gone after, with nothing left mutated.
-Nested binds accumulate and unwind in step.
-It writes a task-local `ContextVar` that `merge_context`,
-a plain `Record -> Record`, folds onto each record.
-`capture`'s default parser composes it on top of `parse_record`, at the edge
-where the bind is still live, so `bind` needs no wiring to take effect.
-A field the call sets via `extra=` wins over a bound one of the same name,
-so `bind` supplies defaults rather than overriding.
-To add other edge enrichment and still pick up binds,
-compose `merge_context` on top of your own parser
-(see the source-location example above).
+The fields apply inside the block, on that task, and are gone after it.
+Nested binds accumulate, and each is undone as its block exits.
+A field passed through `extra=` wins over a bound field of the same name,
+so `bind` supplies defaults.
 
-This is where the shape of the whole package comes into focus:
-there are **two enrichment phases, split by the queue**,
-and `capture(sink=..., parse=...)` is one handle on each.
-The **emit phase** runs *synchronously* in the handler's `emit`,
-on the logging call's own task, because that is the shape stdlib hands us.
-It composes `Record -> Record` steps by ordinary function composition
-(`merge_context(parse_record(log_record))`), and it is the only phase
-that can read call-site context, because it still holds the caller's task.
-The **sink phase** runs *asynchronously*, draining the queue as a `Stream`:
-it composes `Processor`s with `compose` (`add_fields`, filters, renders),
-may `await` I/O, and samples shared behaviors via `current()`.
+`bind` writes a [`ContextVar`](https://docs.python.org/3/library/contextvars.html),
+which is local to the current task.
+`merge_context`, a function from `Record` to `Record`,
+copies its value onto each record.
+That has to happen in the emit phase, on the task that made the call.
+A processor runs in the sink task, where the same `ContextVar` reads
+as its empty default.
+It can't recover the value with `current()` either:
+a `Context` holds one value shared by the whole pipeline,
+and a concurrent server has no single current request.
+
+Once the fields are on the record they travel with it through the queue,
+so two requests interleaving on different tasks each keep their own.
+
+`structlog` also offers a logger object that carries context
+(`log.bind(...)` returns a new logger).
+`without-logging` has no equivalent: a bind lasts as long as its `with` block,
+not as long as a logger.
+
+### Where to put a piece of enrichment
+
+`capture` takes one argument for each phase,
+and what the enrichment needs to read decides which one it belongs in:
 
 |  | Emit phase | Sink phase |
 | --- | --- | --- |
 | when | before the queue | after the queue |
-| runs | synchronously, in `emit`, on the caller's task | async, draining the queue as a `Stream` |
-| enrichment | `Record -> Record` by function composition | `Processor` by `compose` |
-| can | read call-site context (contextvars) | `await` I/O, sample shared behaviors via `current()` |
-| `capture` handle | `parse=` | `sink=` |
+| runs | synchronously, in the handler's `emit`, on the caller's task | asynchronously, in the sink task |
+| enrichment | a `Record -> Record` function, called on the parser's result | a `Processor`, chained with `compose` |
+| can | read call-site context (`ContextVar`s) | `await` I/O, and read shared state with `current()` |
+| `capture` argument | `parse=` | `sink` |
 
-The sync-vs-async difference is not an asymmetry to paper over;
-it is each phase wearing the color of where it runs,
-on either side of the queue.
-So the rule for *where* a piece of enrichment goes falls out of what it needs:
-call-site context (a bind) before the queue, in the sync emit phase;
-async I/O and shared behaviors after it, in the streaming sink phase.
-`merge_context` is a sync `Record -> Record` precisely because its whole job,
-reading the bound `ContextVar`, only means anything in the emit phase.
+The emit phase is synchronous because stdlib calls `emit` synchronously.
 
-Because the value is stamped into the `Record` (an immutable value) at the edge,
-it then rides the queue correctly per-record:
-two requests interleaving on different tasks each get their own `request_id`,
-with no shared place to race on,
-cleaner than the mutable-`ContextVar` read structlog does downstream.
-What `without-logging` does *not* wrap is a logger object that carries context
-(`log.bind(...)` returning a new logger);
-binding is scoped by the `with` block instead of by a logger's lifetime.
+## Filter and enrich with ordinary processors
 
-## Filtering is an ordinary processor, so it lives in core
-
-A `Processor` is any `Stream -> Stream` function,
-so a step is free to yield *any* number of outputs per input:
-twice to split one event into two, once to map, or zero to drop it.
-Nothing in the protocol privileges the one-in-one-out case;
-the count-preserving 2x2 builders
-(`from_map` / `from_scan` / `from_sink` / `from_fold`)
-just happen to cover the common shapes.
-A filter is the same protocol with a zero-or-one body, the async generator
-that yields on a match and otherwise skips to the next input.
-
-That is ordinary enough that it belongs in `without-streams`, not here:
-needing to filter a log stream is exactly what motivated adding
-[`from_selector` and `from_filter`](../without-streams/reference.md)
-to the substrate builders.
-`from_selector(keep)` re-emits the matching records;
-`from_filter` drops them (the polarity-dual).
-So without-logging ships only the *predicates* that are specific to logs,
-and composes them with the core selector:
+A `Processor` is any function from a `Stream` to a `Stream`,
+so it may yield any number of outputs for each input.
+A filter yields one or none, and needs nothing specific to logs.
+`without-streams` therefore provides the
+[filters](../without-streams/reference.md):
+`from_selector(keep)` keeps the items that match a predicate,
+and `from_filter(reject)` drops them.
+`without-logging` adds the predicate that is about logs:
 
 ```python
 from without_streams import compose, from_selector, from_sink
@@ -313,28 +266,23 @@ from without_logging import Level, at_least
 pipeline = compose(from_selector(at_least(Level.WARNING)), from_sink(write))
 ```
 
-`at_least(level)` is an `async` predicate over a `Record`
-(predicates are one color of function throughout `without`,
-so it matches what `from_selector` expects even
-though the decision just compares integers).
-Splitting one record across *several* sinks is the other direction,
-and it stays a wiring concern: `tee` from `without-streams`; see below.
+`at_least(level)` is `async` because `from_selector` awaits its predicate,
+although this one only compares two integers.
 
-Enrichment, by contrast, *is* count-preserving,
-so `add_fields` is a plain `from_map`.
-Enriching from a *shared behavior*
-(a value the whole pipeline sees the latest of: the current config revision,
-a sampling rate) is the same shape, reading it via `current()` inside the step.
-Per-call-site context (a request id) is a different matter,
-and has its own section below.
+Enrichment yields one output per input, so `add_fields` is a `from_map`.
+To enrich from state the whole pipeline shares
+(the current config revision, a sampling rate),
+write a `from_map` step that reads a `Context` with `current()`.
+Fields that belong to one call site
+[need `bind`](#call-site-context-bind-at-the-edge-not-downstream) instead.
 
 ## Overflow is a boundary decision the app owns
 
-Logging must not stall the app when a sink is slow,
-and it must not silently lose everything either.
-The queue `capture` feeds is bounded, so a burst
-that outruns the sink is dropped rather than growing memory without limit,
-and `handler.dropped` counts how many so an operator can see it:
+If a sink is slow, logging shouldn't stall the application,
+and it shouldn't lose records without saying so.
+The queue holds up to `capacity` records (1024 unless you set it).
+When a burst fills it, `capture` drops the records that don't fit
+and counts them in `handler.dropped`:
 
 ```python
 async with capture(pipeline) as handler:
@@ -343,47 +291,40 @@ if handler.dropped:
     ...  # surface it; a silent drop reads as "we logged everything"
 ```
 
-Raise `capacity` for more slack, or pass `capacity=None` for an unbounded queue
-that never drops (trading away the bound).
-The policy is the app's to choose,
-the same way `without-web` leaves response encoding to the app.
+Raise `capacity` to absorb larger bursts.
+With `capacity=None` the queue is unbounded and a burst never overflows it,
+but its memory grows for as long as the sink is behind.
 
 ## Writing to a file, off the event loop
 
-File writes are blocking, and under heavy logging that matters.
-The async file libraries (`aiofiles`, `anyio`)
-hop to a worker thread *per operation*,
-so a busy log stream pays a thread-pool round-trip on every write.
-The cheaper shape is a *single* long-lived thread that owns the file
-and does all the I/O, fed by a queue:
-the async side just enqueues, with no per-write hop.
+Writing to a file blocks the event loop.
+Async file libraries such as `aiofiles` avoid that by sending each operation
+to a worker thread, so a busy log pays for a round trip on every write.
+`offload` uses one thread for the whole block instead,
+and the event loop only appends to its queue.
 
-`offload` is that bridge: a context manager that yields a `Sink`,
-running a blocking `work` function on a dedicated thread.
-It lives in [`without-streams`](../without-streams/index.md) rather than here,
-because it is the substrate's async-to-sync crossing
-and says nothing about logs; this is just its first caller.
-`work` is ordinary synchronous Python that consumes the items;
-the yielded sink drops each onto a thread-safe queue the worker drains.
-Items arrive in *bursts* (everything queued at that instant),
-so the worker batches writes and flushes at each burst boundary,
-which is exactly the moment it has caught up: under load bursts are large
-and flushes few, and when idle each burst is a single line flushed at once.
-So durability needs no flush-frequency knob;
-it falls out of the queue's own backlog.
+`offload(work)` is a context manager that yields a `Sink`.
+`work` is ordinary synchronous Python that consumes the items on that thread.
+It comes from [`without-streams`](../without-streams/index.md),
+since nothing in it is specific to logs.
 
-The writers are named by *destination*: `to_rotating_file` writes to a file,
-`to_stream` writes to a text stream the caller owns (`sys.stderr`, a socket).
-There is deliberately no plain single-file writer,
-because an unbounded log file is a footgun; you write to a rotating file
-and choose how it rotates (at least one of `max_bytes`, `max_age`,
-or `schedule` is required, else `to_rotating_file` raises).
-Both write *strings*, not records
-(rendering a `Record` to text is the app's encoding boundary,
-so it is a `from_map(Record -> str)` composed in front), own the `\n` framing,
-and flush per burst; the difference is lifecycle:
-`to_rotating_file` opens, rotates, and closes files it owns,
-while `to_stream` never closes the caller's stream:
+Each time `work` asks for more, it gets a burst: everything queued at that moment.
+The writers here flush after each burst, which is when they have caught up.
+Under load the bursts are large and the flushes few,
+and when the application is idle each line is flushed at once,
+so there is no flush frequency to configure.
+
+`without-logging` ships two writers, named for where they write:
+
+- `to_rotating_file` opens, rotates, and closes files it owns.
+  You MUST choose how it rotates, with at least one of `max_bytes`, `max_age`,
+  or `schedule`, and it raises `ValueError` without one.
+  There is no writer for a single file that grows forever.
+- `to_stream` writes to a text stream you own, such as `sys.stderr`,
+  and never closes it.
+
+Both take strings and add the newline after each,
+so put a processor that renders a `Record` to `str` in front of them:
 
 ```python
 from datetime import timedelta
@@ -412,61 +353,56 @@ async with (
     ...  # WARNING+ records are rendered and written on the worker thread
 ```
 
-The `compose(processor, sink)` there is the core builder's terminal form:
-a processor chain (the filter, the `Record -> str` render)
-prefixed onto a sink yields a sink.
-Points to hold onto:
+Composing a processor with a sink gives a sink,
+so the filter, the renderer, and `sink` become the one sink that `capture` runs.
 
-- **Nesting order.**
-  `offload` goes *outside* `capture`,
-  so the worker thread outlives the draining.
-  On exit the queue is shut down so the worker drains what remains, flushes,
-  and closes the file, then the thread is joined before the block returns.
-- **Sink-only, first cut.**
-  Bridging a full `Processor` onto a thread (an output queue as well)
-  is much more stateful and writing does not need it, so it is out of scope.
-  The queue is unbounded (the async side never blocks or drops,
-  at the cost of memory if a stalled disk lets a burst accumulate);
-  a bounded, drop-counting variant is a follow-up.
+Two things follow from using a thread:
+
+- **`offload` goes outside `capture`.**
+  The thread then outlives the records still draining when `capture` exits.
+  As `offload` exits, the thread writes what remains, flushes,
+  and closes the file before the block returns.
+- **The queue to the thread is unbounded.**
+  It never blocks the event loop or drops a line,
+  so its memory grows if the disk stalls.
+  `capture`'s `capacity` does not limit it.
 
 ### Rotation lives in the worker
 
-It is tempting to make rotation decoupled:
-rotate the writer on a stream of external triggers.
-That works for *time* (a clock is independent of the writes)
-but breaks for *size*,
-and the reason is the same one the stdlib's rotating handlers bundle this.
-A size threshold is a function of the bytes written,
-so an accurate size limit has to live in the write path;
-and once size is there, joint size-and-time has to be too
-(a time rotation changes which file is current,
-so a separate size trigger would be measuring a file no longer being written).
-That one coupling is essential, not incidental.
+Rotation could be a separate component that tells the writer when to start
+a new file.
+That works for time, because a clock doesn't depend on the writes.
+It doesn't work for size, which is a function of the bytes written.
+Once size is decided in the writer, time has to be decided there too:
+rotating on time changes which file is current,
+and a separate size trigger would be measuring the old one.
 
-So rotation lives in the worker, the one place with all the information:
-`to_rotating_file` keeps an exact byte count
-(writing UTF-8 bytes directly rather than polling a lagging on-disk size)
-and reads an injected clock, rotating on any combination of `max_bytes` (size),
-`max_age` (a *relative* interval since the file opened), and `schedule`
-(the next *absolute* wall-clock boundary), whichever trips first.
-Everything *else* the stdlib handler fuses (formatting, filtering, flush timing,
-transport) still composes out;
-only the genuinely-coupled size-and-time decision is bundled,
-and unlike the stdlib's separate size and time handlers,
-one writer does the joint case.
-The decision is made *before* each write, so a size limit is not overshot
-(bar a single line larger than `max_bytes`), and it is inlined
-and short-circuiting: the clock is read only when a size check has
-not already forced the rotation and a time condition is set.
-`now` is injectable, so time-based rotation is deterministic under test.
+So `to_rotating_file` makes both decisions,
+and rotates on whichever of these conditions comes first:
 
-`schedule(t)` returns the next rotation boundary strictly after `t`,
-and the writer rotates once `now()` reaches it.
-It is the pure, thread-synchronous form of "a stream of rotation datetimes":
-the worker already owns the clock, so it generates the stream itself rather
-than sampling an async one, which also means a boundary missed
-while idle collapses to a single rotation and nothing goes stale.
-`at_times` builds one from wall-clock times, so daily-at-midnight is a value:
+| Argument | Rotates when |
+| --- | --- |
+| `max_bytes` | the next line would take the file past this size |
+| `max_age` | this long has passed since the file was opened |
+| `schedule` | the clock reaches the next boundary the function returns |
+
+Formatting, filtering, and flushing stay outside it.
+Stdlib has one handler for size and another for time,
+and neither rotates on both.
+
+The writer counts the bytes it writes rather than asking the filesystem,
+whose reported size can lag behind.
+It decides before each write, so a file exceeds `max_bytes`
+only when a single line is longer than the limit.
+It never rotates an empty file.
+It reads the clock through the `now` argument,
+so a test can control time-based rotation.
+
+`schedule(t)` returns the first boundary strictly after `t`.
+The writer calls it when it opens a file.
+If several boundaries pass while nothing is logged,
+the next line causes one rotation.
+`at_times` builds a schedule from times of day, in UTC unless you pass `tz`:
 
 ```python
 from datetime import time
@@ -482,14 +418,13 @@ writer = to_rotating_file(
 
 ## Rendering: `render_json` and `render_console`
 
-Rendering a `Record` to text is the app's encoding boundary,
-so the core ships no *mandatory* formatter.
-But the two everyone reaches for come as *optional*,
-opt-in `Processor[Record, str]` helpers you compose in front of a string sink:
-`render_json()` for structured logging
-and `render_console()` for a human-readable line.
-Both surface the record's `fields` (the structured `extra=` data,
-plus anything `add_fields`/`bind` enriched) as first-class output:
+How a record becomes text is the application's decision,
+so nothing in `capture` formats one.
+Two renderers ship for the common cases, `render_json()` for machines
+and `render_console()` for people.
+Each is a `Processor[Record, str]` that you compose in front of a string sink,
+and each includes the record's `fields`,
+whether they came from `extra=`, `add_fields`, or `bind`:
 
 ```python
 import sys
@@ -505,29 +440,26 @@ async with (
     ...
 ```
 
-A renderer is a `Processor[Record, str]`, so it runs *on the event loop*,
-as part of the sink-phase pipeline,
-while `offload`'s worker thread does the blocking *write*.
-Under CPython's GIL that is the right split:
-a file or socket write releases the GIL,
-so offloading it lets the loop run during the I/O,
-whereas rendering is CPU-bound Python that holds the GIL and
-so gains nothing from a thread.
-(Moving rendering onto the worker thread becomes a real parallelism win only
-under a free-threaded build; it is a noted follow-up, not needed today.)
-An async sink is the same on the loop without a thread at all:
-`compose(render_json(),
-network_sink)`, since its `await`ed I/O yields the loop on its own.
+A renderer runs on the event loop, and `offload`'s thread does the writing.
+Under the [GIL](https://docs.python.org/3/glossary.html#term-global-interpreter-lock),
+a write releases the lock, so the loop can run during it.
+Rendering is Python code that holds the lock,
+so moving it to the thread would gain nothing.
+A sink that awaits its I/O, such as one that sends to a network service,
+needs no thread: `compose(render_json(), network_sink)`.
 
-`render_json()` puts the envelope (`timestamp`, `level`, `logger`, `message`)
-and every field flat at the top level, where a log aggregator can index them,
-and the envelope wins a name clash so a field cannot shadow `level`.
-It leans on the structured exception:
-because `Record.exception` is a `TracebackException` rather
-than a pre-rendered string,
-the traceback is encoded as *data*, not an opaque blob.
-So `log.exception("charge failed", extra={"order_id": "ord-7788"})` inside a
-`raise ValueError(...) from KeyError(...)` renders to:
+### JSON output
+
+`render_json()` puts `timestamp`, `level`, `logger`, `message`,
+and every field at the top level of one object,
+where a log aggregator can index them.
+If a field has the same name as one of those four keys,
+the key keeps the record's own value.
+
+It encodes an exception as data.
+This call, inside a `raise ValueError(...) from KeyError(...)`,
+produces one line holding the object below:
+`log.exception("charge failed", extra={"order_id": "ord-7788"})`.
 
 ```json
 {
@@ -549,43 +481,43 @@ So `log.exception("charge failed", extra={"order_id": "ord-7788"})` inside a
 }
 ```
 
-The `cause` follows Python's own chaining rule (an explicit `raise ... from`,
-else the implicit context unless suppressed).
-How the exception is encoded is *the caller's* choice, injected:
-`render_json(exception=exception_to_text)` emits the flat traceback string
-instead of structured frames,
-and any `TracebackException -> <json value>` works.
-The timestamp is injectable the same way
-(`render_json(timestamp=lambda when: when.timestamp())` for an epoch number;
-default `iso_timestamp`),
-and `exception_to_dict`/`exception_to_text` are exported
-so a custom schema can reuse them.
-(Non-serializable *field* values coerce with `str`, not `repr`:
-JSON is machine-consumed, so a clean indexable value wins,
-and `str` still degrades to the `repr` form for an object with no `__str__`.)
-`render_console()` takes the *same* record and
-instead emits `TIMESTAMP LEVEL logger "message" {key=value, ...}`,
-quoting the message and grouping the fields in braces so the free-text message
-and the structured fields never blur into each other,
-with the traceback indented on following lines when present.
-One value, two encodings, both the app's choice:
-this is exactly why the exception is captured as structure and
-not flattened to a string at the edge.
+`cause` follows Python's own rule: the exception named by `raise ... from`,
+or else the one being handled at the time, unless it was suppressed.
+
+Two arguments change the encoding:
+
+- `exception=` takes a function from a `TracebackException`
+  to anything JSON can hold.
+  The default is `exception_to_dict`,
+  and `exception_to_text` gives the traceback as one string.
+- `timestamp=` takes a function from a `datetime`.
+  The default is `iso_timestamp`,
+  and `lambda when: when.timestamp()` gives a number of seconds since the epoch.
+
+A renderer of your own can reuse `exception_to_dict` and `exception_to_text`.
+
+A field value that JSON can't represent is converted with `str`,
+which reads more cleanly in an index than `repr` does.
+
+### Console output
+
+`render_console()` renders the same record
+as `TIMESTAMP LEVEL logger "message" {key=value, ...}`.
+The quotes and braces keep the message and the fields apart.
+They also escape control characters,
+so a newline in logged text can't forge a second log line.
+A traceback follows on indented lines.
 
 ## Fan-out to several sinks
 
-A real logging setup wants more than one sink:
-console *and* a file, or a file *and* the network.
-That is fan-out, one record stream split into several independent sinks,
-and it is [`tee`](../without-streams/reference.md) from `without-streams`.
-`tee(*sinks, buffer=...)` returns a single `Sink`
-that feeds every event to every branch, consuming the input exactly once,
-so there is one `capture` and one pass through the shared middleware.
+Most applications want more than one destination:
+the console and a file, or a file and the network.
+[`tee`](../without-streams/reference.md), from `without-streams`,
+takes several sinks and returns one that feeds every record to each of them.
+There is still one `capture`, and each record is parsed once.
 
-The split point is yours to place.
-Whatever you `compose` *before* the `tee` is the shared prefix
-(parsed and enriched once); each branch is its own `Sink`,
-carrying its own filtering, rendering, and terminal:
+What you compose before the `tee` runs once for all the branches.
+Each branch is a sink with its own filtering, rendering, and destination:
 
 ```python
 import logging
@@ -627,10 +559,7 @@ async with (
     ...
 ```
 
-The same slots as the abstract diagram, instantiated:
-the shared prefix runs once,
-then `tee` splits the sink phase into a console branch and a file branch,
-each with its own filtering, rendering, and offloaded terminal:
+`add_fields` runs once per record, and then the stream splits:
 
 ```mermaid
 flowchart TD
@@ -653,74 +582,52 @@ flowchart TD
     tee --> sel --> rj --> file
 ```
 
-`parse_record` runs once and `add_fields` runs once; then the stream splits.
-The console branch renders every record with the shipped `render_console`,
-the file branch keeps `WARNING`+ and renders `render_json`
-(each branch owns its encoding;
-a custom `from_map(Record -> str)` slots in the same place).
-Each branch owns its own worker thread through its `offload`,
-so a slow disk never blocks the console.
-A branch MAY itself be another `tee`, so "one input, several sink groups" nests.
-With one `capture` at `DEBUG`,
-the per-branch `from_selector` does the level filtering,
-so each sink keeps exactly what it wants without a second pass over the records.
+`capture` lets everything from `DEBUG` up through,
+and the file branch's own `from_selector` keeps `WARNING` and above.
+Each branch writes on its own `offload` thread,
+so a slow disk doesn't hold up the console.
+A branch MAY be another `tee`.
 
-`buffer` is how many records each branch may queue ahead of its sink,
-and it has no default because the right depth depends on how the program logs.
-The `tee`'s pump suspends whenever a branch's queue is full,
-and resuming it costs event loop iterations, so a buffer shallower
-than a burst lets only part of each burst through per iteration.
-A program that logs a dozen records and then yields once (a UI frame loop, say)
-then falls behind on every frame, the backlog piles up in `capture`'s queue,
-and once that queue is full `capture` drops records,
-counting them in `handler.dropped`.
-Matching `buffer` to `capture`'s `capacity`, as above,
-means the `tee` can absorb anything the queue in front of it holds;
-a smaller value
-that still covers the largest burst between yields also keeps up, at less memory
-(`buffer` records per branch at most).
+### Choosing `buffer`
 
-The *fan-in* half is still ahead.
-`tee` covers splitting one stream; merging several back (app records,
-stdlib-captured records, and per-request sub-streams that appear and vanish,
-folded into one pipeline) wants a `merge` over a *changing* set of sources,
-the primitive [issue #13](https://github.com/JoshKarpel/without/issues/13)
-flags as the one the old static `merge` never covered.
-`broadcast` (fan-out-*fan-in*, a `tee` whose branches emit
-and are merged back into one stream) is reserved there for the same day.
-Neither is needed to drive several sinks today.
+`buffer` is how many records each branch may queue ahead of its sink.
+It has no default, because the right depth depends on how the program logs.
+
+The `tee` pauses whenever one branch's queue is full,
+and resuming takes iterations of the event loop.
+If the buffer is smaller than a burst,
+only part of each burst gets through per iteration.
+Consider a UI that logs a dozen records per frame and yields once.
+With a small buffer it falls behind on every frame,
+the backlog fills `capture`'s queue,
+and `capture` then drops records and counts them in `handler.dropped`.
+
+Setting `buffer` to `capture`'s `capacity`, as above,
+lets the `tee` absorb anything the queue in front of it can hold.
+A smaller buffer also keeps up if it covers the largest burst between yields,
+and it uses less memory: each branch holds at most `buffer` records.
 
 ## What is deliberately not here
 
-- **No *mandatory* formatter.**
-  Rendering a `Record` to text is a boundary the app owns,
-  composed as a `from_map(Record -> str)` ahead of the sink,
-  never forced by the core path
-  (mirroring `without-web` shipping no `json_response`).
-  The two common choices, `render_json` and `render_console`,
-  ship as *optional* opt-in renderers you compose yourself;
-  logfmt, msgpack, or a bespoke schema stay a `from_map` you write.
-- **No batching or network sinks yet.**
-  Each is an ordinary processor or sink you compose;
-  the package ships the substrate (the value, the edge, the filter,
-  rotating and stream writers), not a batteries-included handler zoo.
-  Batching beyond `offload`'s per-burst flush (grouping by count or time
-  before a network send) and a dedicated network sink are still yours to write.
-- **No `stack_info` capture yet.**
-  `parse_record` captures the `exc_info` traceback
-  as a structured `TracebackException` on `Record.exception`,
-  which `render_json`/`render_console` format (or your own `from_map`,
-  reusing the exported `exception_to_dict`/`exception_to_text`).
-  The separate call-stack capture from `stack_info=True` is still dropped;
-  folding it in is the same move on a rarer field.
-- **No thread-side rendering.**
-  A renderer runs on the loop (see above),
-  which is the right split under the GIL:
-  only the blocking write benefits from a thread,
-  and rendering is GIL-bound CPU.
-  Under a free-threaded build,
-  rendering *inside* the `offload` worker would parallelize;
-  that wants a sync `Record -> str` core plus a "compose
-  for the worker world" combinator
-  (the offload analog of `compose(from_map(render), sink)`),
-  an additive follow-up when free-threading makes it pay.
+- **A required formatter.**
+  `render_json` and `render_console` are optional.
+  For logfmt, msgpack, or a schema of your own, write a `from_map`.
+- **Network sinks.**
+  You write the step that sends, and `from_sink` makes it a sink.
+  [`debounce`](../without-streams/index.md#batching-in-time),
+  from `without-streams`, groups records by count and time in front of it.
+- **`stack_info`.**
+  `parse_record` keeps the exception's traceback,
+  and drops the call stack that `stack_info=True` captures.
+  A custom `parse=` can copy it into `fields`.
+- **Rendering on the writer's thread.**
+  Under the GIL it would gain nothing.
+  On a free-threaded build it could run in parallel with the event loop,
+  but it needs renderers that are synchronous functions
+  and a way to compose them onto `offload`'s thread.
+  Neither exists.
+- **Merging several record streams into one.**
+  `tee` splits a stream, and nothing here joins streams that come and go,
+  such as one per request.
+  [Issue #13](https://github.com/JoshKarpel/without/issues/13)
+  tracks that connector.

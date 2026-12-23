@@ -1,79 +1,127 @@
 # without-durability
 
-Durable workflows built on `without-dag` and `without`,
-with a queue worker that makes them a running service.
+A **durable workflow** is a function that survives the process running it.
+If the process crashes halfway through charging a card, waiting three days,
+and paying a supplier, another process can pick the workflow up
+without charging the card again.
+`without-durability` runs such workflows over a store you supply,
+and includes a queue worker that turns them into a running service.
 
-It exists to answer one question about the substrate:
-once workflow state is a checkpoint any process can read,
-how much of a workflow engine is left?
-The answer this arrives at is a dict lookup, a queue,
-and whatever atomicity the store already has - a handful of small Lua scripts
-on Redis, ordinary transactions on Postgres or SQLite.
-That is a claim about *mechanism*, and it holds.
-It is not a claim that this is a substitute for Temporal, DBOS, or LangGraph,
-and [Gaps](#gaps) is the specific list of why not.
+The package tests one idea.
+Suppose a workflow's state is a **checkpoint**:
+a mapping from step names to results that any process can read.
+How much of a workflow engine is still needed?
+What remains is a dict lookup, a queue, and the atomicity the store already has:
+small Lua scripts on Redis, and ordinary transactions on Postgres or SQLite.
 
-Where that atomicity comes from is the interesting part,
-and it has its own page: [Where the guarantee lives](guarantees.md).
+That is a claim about mechanism.
+It doesn't make this package a substitute for Temporal, DBOS, or LangGraph,
+and [Gaps](#gaps) lists what is missing.
+[Where the guarantee lives](guarantees.md) explains
+what the package requires of a store and why.
 
-```text
-interfaces.py  the three interfaces: Checkpointer, Scheduler, Durable
-graph.py     run_durably over a without-dag CompiledGraph
-stepwise.py  the same durability for an ordinary async function
-codec.py     what a step's result becomes in a store, and how it comes back
-worker.py    the queue worker and its timer
-memory.py      both interfaces over dicts, so a test injects a store rather than a container
-```
+Each store is a separate package, so this one installs no database driver:
 
-Stores live in their own packages,
-so this one depends on nothing but `without` and `without-dag`:
+- [`without-durability-redis`](../without-durability-redis/index.md)
+  implements each guarantee as a small Lua script.
+- [`without-durability-postgres`](../without-durability-postgres/index.md)
+  implements each as an ordinary transaction.
+- [`without-durability-sqlite`](../without-durability-sqlite/index.md)
+  does the same over one file, with no server and no driver to install.
 
-- [`without-durability-redis`](../without-durability-redis/index.md),
-  where each guarantee is a small Lua script
-- [`without-durability-postgres`](../without-durability-postgres/index.md),
-  where each is an ordinary transaction
-- [`without-durability-sqlite`](../without-durability-sqlite/index.md),
-  the same over one file, with no server and no driver
-
-The worked example that drives all of them (an order-fulfilment graph,
-a payout workflow, and an HTTP API in front of the worker)
-lives in the repository's `integration` package rather than shipping here,
-because what a pass actually *does* is the application's.
+What a workflow _does_ belongs to the application,
+so the worked example is in the repository's `integration` package.
+It has an order-fulfilment graph, a payout workflow,
+and an HTTP API in front of the worker,
+and its tests run the workflows against every store.
 
 ## Two mechanisms, one checkpoint
 
-`Checkpointer` (in `interfaces.py`)
-is the only interface either mechanism talks through:
-`claim` takes the right to run a pass,
-`load` returns what a workflow has recorded in the order it was first recorded,
-`history` returns the same records with the moment the store wrote each one,
-`record` adds to it under that claim,
-`supply` adds to it from outside one under a key the caller names,
-`append` does the same under a key the store names, `discard` forgets the lot,
-and `release` hands it back.
-A Redis hash or a Postgres table in production, a plain dict in a test.
-`Scheduler` beside it holds the other half of a workflow's state,
-its right to run,
-and `Durable` is the pair plus the moves that have to cross both at once.
+You can write a workflow as a `without-dag` graph
+or as an ordinary async function.
+Both keep their results in the same checkpoint,
+which they reach through a `Checkpointer`.
 
-`run_durably` is the graph mechanism, and the whole of it.
-It loads the checkpoint, streams a `CompiledGraph`,
-records each `(key, result)` before pulling the next, and returns the output,
-so re-running a finished workflow performs no effects.
-`integration.durable.core` is the worked example:
-fulfilling an order charges the card and reserves the stock concurrently,
-ships, and renders a receipt,
-with every effect injected and every node named in the source,
-so a result is stored under a key that means the same thing after a crash.
+A few terms recur on this page:
+
+- A **pass** is one attempt at a workflow, starting from the top.
+  A workflow that crashes or waits takes several passes to finish.
+- A **claim** is the right to run a pass.
+  A store grants at most one live claim per workflow.
+- A **fencing token** is the number that comes with a claim,
+  [so that the store can refuse a write](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html)
+  from a pass whose claim somebody else has since taken over.
+  The store raises `Fenced` when it refuses one.
+
+A pass claims a workflow, loads its checkpoint, records each result,
+and releases the claim.
+Processes that aren't running a pass can also write to a checkpoint:
+`supply` records a value under a key the caller names,
+and `append` records one under a key the store names.
+A `Scheduler` holds the other half of a workflow's state,
+which is whether it may run now.
+A `Durable` is the two stores together,
+plus the operations that have to change both.
+
+### Run a graph with `run_durably`
+
+`run_durably` loads the checkpoint and streams a `CompiledGraph`.
+It records each `(key, result)` before it pulls the next one,
+and returns the graph's output.
+Running a finished workflow again performs no effects.
+
+The worked example is `integration.durable.core`.
+It charges a card and reserves stock concurrently, ships the order,
+and renders a receipt.
+Every effect is injected, and every node is named in the source,
+so a key still means the same thing after a crash.
+
+### Run an ordinary function with `resume`
+
+If a graph doesn't suit the workflow, write an async function
+that takes a `Run` and names its effects:
+
+```python
+charge = await run.step("charged", lambda: gateway.charge(order), as_text)
+```
+
+To resume the workflow, `resume` calls the function again from the top.
+Each step it reaches returns what the checkpoint already holds,
+and the first unrecorded step runs its effect.
+
+The code _between_ the steps runs again on every pass,
+so it has to be pure, and every effect has to be in a step.
+Temporal and DBOS state the same rule as workflow determinism.
+Nothing here enforces it (see [Gaps](#gaps)).
+
+An ordinary function can do two things that a fixed graph cannot.
+`integration.durable.payout` uses both.
+
+- **The fan-out can depend on data.**
+  The payout captures one payment per line item, and a step returned the items.
+  Each capture is keyed by its sku, so a crash resumes item by item.
+- **A step that can't finish yet can stop the pass.**
+  `run.sleep` records a _deadline_, so a crash on day two of a wait
+  doesn't restart the clock, and the pass ends as `Sleeping`.
+  `run.awaiting` waits for a value that another process writes,
+  such as a human approval, and the pass ends as `Blocked`.
+  The wait outlives the process that was waiting.
+
+In exchange, the graph checks its structure before it runs anything,
+because it knows every key in advance, and you can draw it as a diagram.
 
 ### Sagas are not a feature here
 
-A compensating transaction needs no mechanism,
-because a rollback is another workflow:
+When a later step fails, you might need to undo the earlier ones,
+such as by refunding a charge.
+A workflow that compensates this way is called
+a [saga](https://microservices.io/patterns/data/saga.html).
+
+A rollback is another workflow:
 a second graph, run through `run_durably` under a second id.
-That makes it checkpointed on exactly the same terms as the forward run,
-so a crash partway through a rollback resumes it rather than refunding twice.
-Written out, it is this:
+Its progress is checkpointed like any other workflow's,
+so a crash partway through a rollback resumes it
+rather than refunding twice:
 
 ```python
 try:
@@ -88,73 +136,46 @@ except Exception:
     raise
 ```
 
-Two of its properties fall out of shapes that are already there
-rather than being arranged.
-`except Exception` is the right net without a list of types to keep correct,
-because cancellation and every `Interruption` descend from `BaseException`,
-and each of those stops for a reason that makes unwinding actively wrong:
-a `Fenced` loser
-that compensated would refund a charge the winner is still building on.
-And deciding what to give back is a pure function of a value,
-since the checkpoint _is_ a mapping of results,
-so `Reached.of` parses it into the question the rollback asks rather
-than interrogating a replay log or a running engine.
+`except Exception` catches the right failures without a list of types.
+Cancellation and every `Interruption` descend from `BaseException`,
+and unwinding would be wrong for each of them.
+If a `Fenced` pass compensated,
+it would refund a charge that the winning pass is still building on.
 
-What is left is which step compensates which,
-which is domain knowledge written by hand,
-as it is in every engine that formalizes sagas.
-So there is nothing for a library function to hold except the rollback's id,
-and that is a name in the _application's_ namespace:
-reserving a suffix for it would oblige every place
-that mints an id to know the reservation and refuse it,
-on pain of one workflow addressing another's compensation.
+Deciding what to give back is a pure function of the checkpoint,
+because the checkpoint _is_ a mapping of results.
+`Reached.of` parses that mapping into the value the rollback takes.
 
-So the suffix above is `:rollback` for no reason at all,
-and `integration`'s suite (which runs this same shape against every store)
-uses `:unwind` for no reason either.
-Neither is a convention, and nothing below this line knows which one you picked.
+The application owns two things in this pattern:
 
-`stepwise` is the same durability without the graph,
-and the two sit together deliberately: one checkpoint, two ways to spend it.
-A workflow is an ordinary async function whose effects are named
-(`await run.step("charged", charge, as_text)`), resuming means calling it again,
-and each step it reaches hands back what is already recorded instead of running.
-What it asks in return is the rule the rest of this repo already keeps,
-since the code *between* the steps re-runs:
-effects live in steps, the code around them is pure.
-Temporal and DBOS state that same rule as workflow determinism.
-Nothing here enforces it (see [Gaps](#gaps)).
+- **Which step compensates which.**
+  You write this by hand, as in every engine that formalizes sagas.
+- **The rollback's id.**
+  The `:rollback` suffix is arbitrary,
+  and the `integration` suite uses `:unwind`.
+  If the library reserved a suffix,
+  every place that creates a workflow id would have to know it and refuse it.
+  Otherwise one workflow could address another's compensation.
 
-Two things fall out that a fixed graph cannot express,
-both in `integration.durable.payout`.
-The fan-out is data-dependent at run time
-(one capture step per line item a *step* returned, keyed by sku,
-so a crash resumes item by item),
-and a step that cannot finish now stops the pass instead of blocking.
-That last one is what buys a settlement window waited out across crashes
-(`run.sleep` comes back as a `Sleeping` carrying the *deadline* it recorded,
-so a crash on day two does not restart the clock) and a human approval
-(`run.awaiting` comes back as a `Blocked`
-until another process writes one field into the workflow's checkpoint,
-which is a signal without a mailbox:
-the wait outlives the process that was waiting).
-What the graph keeps in exchange is the eager check, since it knows every key
-before it runs anything, and a structure you can diagram.
+Nothing in the forward checkpoint says that its steps were given back.
+A retry under the same id would therefore resume it
+and ship against a refunded charge.
+The saga in the `integration` suite prevents that
+by recording a marker under the forward id after the rollback,
+and refusing to run a workflow that carries it.
 
 ### An inbox, for input the workflow cannot name in advance
 
-`run.awaiting` waits on one key, written once,
-that the workflow named before anyone supplied it.
-That is the shape of an approval or a webhook
-and the wrong shape for a _stream_:
-a workflow reading a sequence of messages would have to invent a key per message
-and allocate out of that space by trying,
-which is a queue hand-rolled over a key-value store.
+`run.awaiting` waits on one key that the workflow named in advance,
+which suits an approval or a webhook.
+It doesn't suit a _stream_ of messages.
+The workflow would need a new key per message,
+and senders would have to find a free one by trying.
 
-The inbox is that key space, owned by the store instead.
-`deliver` appends a message and makes the workflow ready in one call,
-`receive` reads past a cursor and suspends when there is nothing new,
-and a workflow that waits on one comes back `Blocked` on it:
+The inbox is a set of keys that the store assigns instead.
+`deliver` appends a message and makes the workflow ready in one call.
+`receive` returns the entries past a cursor.
+If there are none, the pass ends as `Blocked`:
 
 ```python
 async def console(run: Run) -> Never:
@@ -165,101 +186,95 @@ async def console(run: Run) -> Never:
         await run.step(f"answer:{turn}", lambda: reply(heard), as_text)
 ```
 
-`receive` never returns empty, since with nothing new it suspends instead,
-so `heard[-1]` is total and threading the cursor needs no branch.
-The cursor is the caller's to carry rather than hidden state on the `Run`,
-which is what lets two independent readers work inside one workflow
-without a rule about it.
-`limit` bounds the take, for a consumer that treats the first new message
-as opening a unit of work and everything behind it as belonging to that unit.
-`pending` is the same read for a caller that would
-rather fold in whatever is there and carry on.
+`receive` never returns an empty tuple, so `heard[-1]` is always safe.
+The caller holds the cursor, rather than the `Run`,
+so two independent readers can work inside one workflow.
 
-Reading is a **step**, for the reason everything else here is one: a live read
-of a log somebody is still writing to gives two passes different answers.
-What is recorded is the key of the last entry taken, which is a _reference_
-rather than a copy, and that is sound because entries are immutable.
-It costs no store round trip either, since an entry is an ordinary record and
-so is already in the checkpoint the pass loaded at the top.
-An entry appended mid-pass is therefore invisible to that pass,
-which is right rather than a limitation:
-the append made the workflow ready, so the next pass sees it.
+- **`limit`** caps how many entries a call takes.
+  Use it when the first new message starts a unit of work
+  and the messages behind it belong to that unit.
+- **`pending`** is the same read without the wait.
+  It returns whatever is there, possibly nothing, and the pass carries on.
 
-What this costs is that a workflow's inbox is part of its checkpoint forever,
-so a long-lived one loads its whole history on every pass.
-That is the same bill a never-completing stepwise workflow already runs up,
-and it is the price of this execution model rather
-than something the inbox introduces.
-It is a real bound on what a workflow should be used for,
-and it has its own [gap](#gaps).
+Each read is itself a step, because two passes that read a growing log
+would otherwise get different answers.
+The step records the key of the last entry taken rather than a copy.
+That reference stays valid because entries are immutable.
+
+A read makes no store round trip.
+An entry is an ordinary record,
+so it is already in the checkpoint that the pass loaded at the top.
+It follows that a pass doesn't see entries appended while it runs.
+The append made the workflow ready, so the next pass sees them.
+
+The cost is that a workflow's inbox stays in its checkpoint forever,
+and every pass loads all of it.
+A stepwise workflow that never completes has the same cost without an inbox.
+This limits what a workflow should be used for,
+and [Gaps](#gaps) says more about it.
 
 ### Deleting a workflow, and the pass that was running when you did
 
-`durable.delete(workflow)` cancels the workflow's wakeups
-and forgets its records, returning how many went.
-`Checkpointer.discard` and `Scheduler.cancel` are the two halves,
-for a deployment holding the stores separately;
-`PostgresDurable` and `SqliteDurable` do the whole thing in one commit,
-and `SplitDurable` cancels before it discards.
+`durable.delete(workflow)` cancels the workflow's wakeups,
+removes its records, and returns how many it removed.
+`PostgresDurable` and `SqliteDurable` do that in one commit.
+`SplitDurable` cancels first and then discards.
+If you hold the stores separately,
+the two halves are `Scheduler.cancel` and `Checkpointer.discard`.
 
-The order is the reverse of `arrive`'s, for `arrive`'s reason:
-the survivable failure goes in the crash window.
-Records left with nothing to wake them are finished by asking again,
-where a wakeup left for a workflow with nothing recorded runs it from the top
-and performs every effect a second time.
+`SplitDurable` uses that order because of what a crash between the two leaves:
 
-The hard part is not removing the records.
-It is that a pass may be running, holding a `Pass` and about to write,
-and there are two doors it comes back through:
+- Records with no wakeup are harmless, and calling `delete` again removes them.
+- A wakeup with no records would run the workflow from the top,
+  and perform every effect a second time.
 
-- `discard` takes the fencing token _up_ and keeps the claim row rather
-  than deleting it, so that pass is refused at its next write.
-  Deleting the row hands the next claim token 1 on the stores
-  whose tokens are a counter, and a pass holding 7 outranks it:
-  the deleted workflow fills back up one step at a time,
-  with nothing to show that it happened.
-- `Scheduler.wake_at` declines to reschedule a workflow
-  whose delivery has been cancelled underneath it.
-  A worker answers for its delivery _after_ the pass,
-  so the deadline that pass chose arrives a moment behind the delete;
-  written unconditionally it queues the workflow whose records have just gone,
-  and the next worker runs it from nothing.
+A pass might be running when you delete its workflow.
+The stores close the two ways it could bring the workflow back:
 
-What that leaves behind is one claim row per deleted workflow,
-carrying a number.
-Redis expires it on the checkpoint's own `ttl`; the SQL stores keep it
-until something sweeps them, which is the homework they already have.
+- **The pass writes its next record.**
+  `discard` raises the workflow's fencing token and keeps the claim,
+  so the store refuses that write.
+  If `discard` removed the claim, a store that counts its tokens
+  would give the next claim token 1.
+  A running pass that holds token 7 would outrank it,
+  and would refill the deleted workflow one step at a time, with no error.
+- **The worker schedules the workflow's next pass.**
+  A worker acknowledges its delivery _after_ the pass,
+  so the deadline the pass chose arrives just behind the delete.
+  `Scheduler.wake_at` ignores a deadline whose delivery has been cancelled.
+  Otherwise the next worker would run the workflow from nothing.
 
-There is no compensation in any of this.
-Deleting a half-run workflow abandons whatever it had already done
-in the outside world,
-so a workflow whose steps need undoing wants the rollback run first
-(see [Sagas](#sagas-are-not-a-feature-here)) and the delete afterwards.
+One claim, holding a number, remains for each deleted workflow.
+Redis expires it after the checkpointer's `ttl`.
+The SQL stores keep it until you sweep it.
+
+Deleting doesn't compensate.
+Whatever a half-run workflow already did in the outside world stays done.
+If its steps need undoing, run the rollback first
+(see [Sagas](#sagas-are-not-a-feature-here)), and then delete.
 
 ## The service
 
-`integration.durable.api` and `without_durability.worker` are the piece
-that notices a suspension and comes back.
-They are an API server and a queue worker, deployed separately,
-sharing only one `Durable`.
-Neither mentions Redis or Postgres,
-which is what lets the same two processes run over either.
+Something has to notice that a suspended workflow can continue.
+The API in `integration.durable.api` and the worker in
+`without_durability.worker` do that as two processes, deployed separately,
+which share only a `Durable`.
+Neither names Redis or Postgres, so the same two processes run over either.
 
 The API never runs a workflow.
-Submitting an order and confirming a payout are the same one-line move,
-`arrive`, because both are values the workflow is waiting on
-and `Run.awaiting` cannot tell which is which.
-That is what stands in for a client library talking to a workflow server,
-and it is why the API holds nothing and can be restarted or scaled at will.
-The workflow id is the request's `Idempotency-Key`,
-so a resubmitted order addresses the same workflow rather
-than starting a second one, and `GET /orders/{id}` renders the checkpoint
-as the progress view, since the durable state *is* the state.
-That view answers questions about one workflow by id and nothing else;
-there is no index to list or search across them.
+Submitting an order and confirming a payout are the same call, `arrive`,
+because the workflow is waiting on both values with `Run.awaiting`.
+The API therefore holds no state,
+and you can restart it or scale it at any time.
 
-The worker is a `Sink` over a `Stream` plus a timer,
-which is `without`'s own vocabulary doing the work:
+The workflow id is the request's `Idempotency-Key`,
+so a resubmitted order addresses the same workflow
+rather than starting a second one.
+`GET /orders/{id}` renders the checkpoint as a progress view.
+It covers one workflow by id,
+and there is no index to list or search across workflows.
+
+The worker is a `Sink` over a `Stream` of deliveries, plus a timer:
 
 ```text
 deliveries ──▶ pool of N passes ──▶ Sleeping  ──▶ wake_at (a clock)
@@ -270,107 +285,112 @@ reclaim one, else read one
 timer ──▶ wake_due (one move, in the store)
 ```
 
-`resume` returns what the pass came to rather than raising the suspensions,
-so the worker is a `match` over a sealed union closed with `assert_never`:
-a further outcome would be a type error there rather than a workflow
-that quietly stops being woken.
-A `Sleeping` carries the deadline the workflow chose,
-so the worker schedules it; a `Blocked` carries nothing to schedule,
-because only a write from outside can queue it.
+`resume` returns what the pass came to, and the worker matches on it:
+
+| Outcome | What it means | What the worker does |
+|---|---|---|
+| `Completed` | the workflow returned | acknowledges the delivery |
+| `Sleeping` | the workflow chose a deadline | schedules a wakeup for that deadline |
+| `Blocked` | the workflow waits for something outside it | acknowledges the delivery, since only a write from outside can continue it |
+
+The union is sealed and the `match` ends in `assert_never`.
+Adding an outcome is a type error in the worker
+until the worker handles it.
 Nothing polls a workflow to ask whether it can proceed.
+
+If the workflow's code or the store raises, the worker logs the error
+and leaves the delivery unacknowledged.
+The queue hands the workflow out again once the delivery's `lease` runs out.
 
 ### What a blocked pass reports
 
 A pass can stop on several things at once,
-since a fan-out suspends in every branch that cannot finish.
+because a fan-out suspends in every branch that can't finish.
 `Blocked` reports all of them, in two sets:
 
 ```python
 Blocked(waiting=frozenset({"approved-by"}), listening=frozenset({"heard"}))
 ```
 
-`waiting` holds _addresses_, from `run.awaiting`,
-which a client answers with `arrive(workflow, key, value)`.
-`listening` names the read steps that stopped, from `run.receive`,
-which nobody writes to and which are answered by `deliver(workflow,
-value)` addressed to the workflow.
-Two fields rather than two types,
-because a driver's response to both is identical
-and a pass can be stopped on both at once:
-a type per kind forced a pass blocked on an approval _and_ an inbox
-to report one and discard the other, and a single set would have left a key
-that is sometimes somewhere to write and sometimes a diagnostic.
+- **`waiting`** holds the keys from `run.awaiting`.
+  Each is an address: a client responds with `arrive(workflow, key, value)`.
+- **`listening`** holds the names of the read steps from `run.receive`.
+  Nobody writes to those keys.
+  A client responds with `deliver(workflow, value)`, addressed to the workflow.
 
-Reporting all of them is what makes the outcome usable by the second consumer.
-The driver only ever asks "is there a deadline";
-a status view asks "what would advance this workflow",
-and a representative answered that both incompletely and _unstably_,
-since the branch that reached its raise first decided which key was named.
+One type with two fields fits better than two other designs.
+With a type per kind, a pass blocked on both an approval and an inbox
+could report only one of them.
+With a single set, a key would sometimes be an address
+and sometimes only a diagnostic.
 
-`Sleeping` is still separate, and still wins when a pass has both,
-because it alone carries something this driver must act on: reporting the writes
-instead would leave a branch that asked for a clock with nothing scheduled.
-That is the one place the outcome still drops information.
-It is bounded, since the pass the wakeup produces reaches those branches again
-and reports them then.
+The worker only needs to know whether there is a deadline.
+A status view needs the full set, because it shows what would advance the workflow.
+Reporting one representative key would also be unstable:
+the branch that raised first would decide which key it was.
 
-Waiting on _either_ of two things is deliberately not expressible.
-Both branches suspend, so the pass stops;
-and a race would let a replay take the branch that lost the first time,
-which is exactly the nondeterminism the model forbids.
+If a pass has both a deadline and other waits, `resume` returns `Sleeping`,
+with the earliest deadline.
+The worker has to act on a deadline,
+and reporting only the other waits would leave it unscheduled.
+The other waits go unreported until the wakeup's pass reaches them again.
+
+A workflow can't wait on _either_ of two things.
+Both branches suspend, so the pass stops.
+If one could win a race, a replay might take the branch
+that lost the first time, which is the nondeterminism the model forbids.
 
 ### A suspension may be named, but not handled
 
-What a pass reports is what it _reached_, not what propagated out of it,
-and the difference is not academic.
-Three ordinary things lose a suspension on the way out:
+Inside a pass, a suspension is an exception
+(`ScheduledWakeup`, `InputNeeded`, or `MessageNeeded`),
+because only an exception can stop straight-line code in the middle.
+`resume` turns it into a value.
 
-- a task group cancels its other branches the instant one raises,
-  so a `sleep` can be cancelled between writing its deadline and raising it;
+Three ordinary situations lose that exception on the way out:
+
+- A task group cancels its other branches as soon as one raises,
+  so a `sleep` can be cancelled after it writes its deadline
+  and before it raises.
 - `asyncio.gather` propagates only the _first_ exception,
-  so a fan-out's other suspensions never reach `resume`;
-- `asyncio.wait` and `gather(return_exceptions=True)` capture exceptions
-  as values and propagate none at all.
+  so the fan-out's other suspensions never reach `resume`.
+- `asyncio.wait` and `gather(return_exceptions=True)` return exceptions
+  as values and propagate none.
 
-So each wait writes itself onto the `Run` before raising,
-and the outcome is built from that.
+Each wait therefore notes itself on the `Run` before it raises,
+and `resume` builds the outcome from those notes.
 A `gather` of two `awaiting` calls reports both keys,
-exactly as a `TaskGroup` does: which combinator the workflow used is
-not something a client should be able to detect.
+exactly as a `TaskGroup` does.
 
-The third case gets a check rather than a repair,
-because there is nothing to repair.
-A body that returns normally having reached a suspension has had one caught
-by the workflow's own code,
-and reporting `Completed` would mark a workflow finished
-while it is still waiting on the world,
-which is unrecoverable in the quietest possible way:
-nothing wakes a finished workflow, and no record says a wait went unanswered.
-`resume` raises `Swallowed` instead, naming the keys.
+In the third situation, the workflow's own code has caught a suspension,
+and the function can return normally.
+Reporting `Completed` would mark the workflow finished
+while it still waits on something.
+Nothing wakes a finished workflow,
+and no record would show that a wait was never satisfied.
+`resume` raises `Swallowed` instead, and names the keys.
 
-That makes `Suspended` un-catchable,
-which is narrower than "don't catch it by accident".
-`BaseException` already stopped an `except Exception` from absorbing one;
-it cannot stop a combinator that captures exceptions by design.
-The cost is that there is no way to write "carry on if it is
-not there yet" around a wait, and no `awaiting` that returns a default.
-For the inbox that shape is `run.pending`.
-Inside a pass a suspension is still an exception (`ScheduledWakeup`,
-`InputNeeded`), because unwinding straight-line code needs one;
-`resume` is the boundary where it becomes a value.
+A workflow therefore can't catch a suspension and carry on.
+Descending from `BaseException` protects a suspension from `except Exception`,
+but not from a combinator that captures exceptions by design.
+The cost is that you can't write "carry on if it isn't there yet"
+around a wait, and `awaiting` has no variant that returns a default.
+For the inbox, use `run.pending`.
 
-Concurrency falls out of the same pull-driven shape.
-A worker runs up to `POOL` passes at once
-through `without`'s `limit_concurrency`, which advances a lazy source only
-when a slot frees, and every pull takes exactly one delivery:
-a reclaimed one if some workflow was abandoned, otherwise a fresh read.
-So "pull one at a time" and "run twenty at a time" are the same sentence,
-and a worker holds precisely as many deliveries as it is working on.
-At capacity it simply stops reading,
-and the work stays in the queue where another worker can take it,
-which is backpressure without a mechanism for it.
+### How many passes run at once
 
-Deploying the pair is two entrypoints over the same two stores:
+A worker runs up to `limit` passes at once (`POOL`, 20, by default)
+through `limit_concurrency`,
+which advances its source only when a slot is free.
+Each pull takes one delivery:
+an abandoned one if there is one, and otherwise a new one.
+A worker therefore holds only the deliveries it is working on.
+At capacity it stops reading,
+and the rest of the work stays in the queue for other workers.
+
+### Deploy the API and the worker
+
+The two processes are two entrypoints over the same stores:
 
 ```python
 redis = Redis(host=..., decode_responses=True)
@@ -384,8 +404,7 @@ async with serving(payments_app(Payments(durable=durable))):
 await work(durable, submitted)
 ```
 
-Or over one Postgres, where both stores are tables in the same database
-and the first three lines are the only difference:
+To use Postgres for both stores, change only how `durable` is built:
 
 ```python
 pool = AsyncConnectionPool(dsn, open=False)
@@ -397,266 +416,226 @@ durable = PostgresDurable(PostgresCheckpointer(pool=pool), PostgresScheduler(poo
 ### How the timings relate
 
 A claim carries two deadlines,
-and separating them is what makes either one answerable.
+because "is the holder still alive?" and "has it run for too long?"
+are different questions.
 
-`lease` is how long one sign of life is good for.
-A pass renews inside it for as long as it runs, so what it measures
-is how quickly a *dead* worker's workflow is picked up by somebody else,
-and it has nothing to do with how long the work takes.
-It lives on the scheduler
-(`PostgresScheduler(pool=pool, lease=timedelta(seconds=30))`)
-because the queue is where half of it is already written:
-a visibility-scored store puts it in the row it takes, `work` reads it back,
-and the worker renews claim and delivery together on one tick.
-The two halves disagreeing is a quiet failure rather than a loud one,
-which is why they come from one place.
+**`lease`** says how long one sign of life is good for.
+A pass renews its claim for as long as it runs,
+so the lease sets how soon another worker takes over from a _dead_ one.
+It has nothing to do with how long the work takes.
+You set it on the scheduler,
+as in `PostgresScheduler(pool=pool, lease=timedelta(seconds=30))`,
+because the queue needs the same number for its deliveries.
+`work` reads it from there and renews the claim and the delivery together.
+If the two could differ, they would fail quietly:
+a worker could receive a workflow that it can't write to yet.
 
-`budget` is how long a single pass may hold a workflow however alive it looks,
-and it is a `work` argument rather than the scheduler's
-because the queue has no opinion about it.
-It is the deadline renewal cannot lift,
-which is what stops a pass wedged on a step
-that will never return from holding its workflow for ever:
-a hung pass goes on asking for the renewal perfectly well,
-since its loop is free and it is simply not going to finish,
-and once the budget is spent the store refuses it,
-which is what ends the pass and hands its workflow back to the queue.
-The default has to cover the steps nobody annotated,
-and a step that knows better says so:
+**`budget`** says how long a pass may hold a workflow however alive it looks.
+Renewal can't extend it, so it ends a pass that is stuck.
+A step that never returns doesn't stop the worker from renewing,
+so without a budget it would hold its workflow forever.
+Once the budget is spent, the store refuses the renewal,
+and the worker cancels the pass and requeues the workflow.
+It is an argument to `work`, because the queue doesn't use it.
+
+The default budget has to cover the steps that don't say how long they take.
+A step that knows better can say so with `within`:
 
 ```python
 await run.step("transcode", lambda: transcode(source), as_path, within=timedelta(hours=2))
 ```
 
-That claim is stretched before the effect runs,
-so a two-hour step is never fenced,
-and a worker that dies inside one still loses the workflow within a `lease`.
-Annotating cheap steps costs nothing:
-the extension is skipped whenever the outstanding budget already covers what the
-step asked for, so the store is only asked when the answer changes,
-and a window shorter than what is left never shortens the budget,
-so the steps behind it keep what the pass was claimed for.
+`Run` extends the claim before the effect runs, so the budget covers the step.
+If the worker dies during the step,
+another worker still takes over within a `lease`.
+You can annotate cheap steps too.
+`Run` skips the store call when the budget already covers the step
+with a `lease` to spare,
+and a short window never shortens the budget that later steps rely on.
 
-A caller driving `resume` itself, with no worker and so no tick,
-is covered the same way by a different route:
-the window it buys counts as its sign of life for the whole of the step,
-since nothing will speak for that pass again before the write that ends it.
-What that caller does not get is a renewal for the steps it did *not* annotate,
-which lapse one `lease` after the last write as they would under a dead worker.
+The budget covers the whole pass, not each step.
+If several unannotated steps add up to more than the budget,
+the worker cancels the pass during one of them.
+The next pass resumes from the records and repeats whatever was in flight.
 
-There are eight durations across the stores, the worker, and a step,
-and the natural worry is that they form a hierarchy nobody has written down.
-They mostly do not,
-and where one relation would have had teeth it was designed out
-rather than documented:
+If you call `resume` yourself, there is no worker to renew the claim.
+A `within` window then counts as a sign of life for the whole step.
+The steps you _don't_ annotate get no renewal,
+and the claim lapses one `lease` after the last write.
 
-| Duration | Where it is set | What it depends on |
+#### What each duration depends on
+
+| Duration | Where you set it | What it depends on |
 |---|---|---|
 | `lease` | the scheduler | how fast a dead worker should be noticed; nothing about the workflow |
-| `budget` | `work` | how long a step can honestly take, for the steps that name no window of their own |
-| `within` | `Run.step` and `Run.transact` | how long *that* step can honestly take, which only its own code knows |
-| `poll` | the scheduler | nothing; above `work`'s `within` it merely stops having an effect |
-| `within` | `work` | nothing; it is a shutdown bound, not a rate |
-| `tick` | `work` | nothing; it is the granularity a slept-out workflow wakes at |
-| `contended` | `work` | nothing; a preference about how eagerly to re-look |
-| `ttl` | `RedisCheckpointer` | the longest a workflow may *wait*, which is again the workflow's property |
+| `budget` | `work` | how long the steps that name no window can take in one pass |
+| `within` | `Run.step` and `Run.transact` | how long _that_ step can take, which only its own code knows |
+| `poll` | a scheduler that polls | nothing; above `work`'s `within` it stops having an effect |
+| `within` | `work` | nothing; it caps how long one pull blocks, which bounds shutdown |
+| `tick` | `work` | nothing; it is how precisely a sleeping workflow wakes |
+| `contended` | `work` | nothing; it is how soon to look again at a workflow somebody else holds |
+| `ttl` | `RedisCheckpointer` | the longest a workflow may _wait_, which is a property of the workflow |
 
-One word does duty for two of those: a step's `within` is how long
-that step may take, and `work`'s is how long a pull may block.
-They sit on different calls and never meet, but the table lists both,
-so what follows says which it means.
+`within` appears twice.
+A step's `within` is how long the step may take,
+and `work`'s is how long a pull may block.
+They belong to different calls and never interact.
 
-Two pairs are worth spelling out.
-`poll` and `work`'s `within` interact but cannot conflict,
-because `next_ready` sleeps for `min(poll, remaining)`:
-a poll interval longer than the read budget costs one extra attempt
-and nothing else, so the pair needs no rule.
-And `ttl` looks like it must exceed `lease`, since a checkpoint
-that expires under a live claim would take the fencing token with it,
-but it does not:
-the Redis `CLAIM` script stamps each token `max(now_ms, previous + 1)`,
-a hybrid logical clock, precisely so that a claim key recreated
-after an expiry still outranks a pass stalled since before it.
-The dependency was removed rather than left for an operator to respect,
-which is the shape to prefer whenever it is available.
+Two pairs look as if they need a rule, and don't:
 
-What that leaves is one relation with real teeth,
-and it is the one no check can reach:
-a `budget` has to exceed the longest a step takes,
-and a Redis `ttl` has to exceed the longest sleep
-or approval a workflow can sit in.
-Both right-hand sides are facts about the workflow body rather
-than about any configured value,
-so they are stated as requirements and guessed at by whoever deploys.
-What shrank it is `within`, which moves the guess
-from one number covering every workflow a worker runs to a statement by the code
-that knows; what is left is a default for the steps nobody annotated.
-What *is* enforced is the floor: every one of these is refused
-unless it is a positive duration, since none of them has a meaningful zero
-and a duration read from an unset setting is how one arrives.
-For the seven that are configured that check happens at construction;
-a step's `within` arrives per call, so it is checked there,
-which is also the only place it could be.
+- **`poll` and `work`'s `within`.**
+  `next_ready` sleeps for `min(poll, remaining)`,
+  so a poll interval longer than the read costs one extra attempt.
+- **`ttl` and `lease`.**
+  A checkpoint that expired under a live claim
+  would take its fencing token with it.
+  Redis stamps each token `max(now_ms, previous + 1)`,
+  a [hybrid logical clock](https://cse.buffalo.edu/tech-reports/2014-04.pdf),
+  so a claim created after an expiry still outranks
+  a pass that stalled before it.
+
+Two relations do matter, and no check can enforce them:
+
+- `budget` has to exceed the longest unannotated step,
+  or the worker cancels that step on every pass.
+- A Redis `ttl` has to exceed the longest sleep or approval
+  that any workflow waits through.
+
+Both depend on the workflow's code, so whoever deploys it has to estimate them.
+`within` moves part of the first estimate into the code that knows the answer.
+
+Every duration in the table has to be positive.
+None of them has a meaningful zero, and an unset setting can arrive as one.
+The stores check theirs when you construct them,
+`work` checks its own when you call it, and a step's `within` is checked per call.
 
 ## Gaps
 
-These hold whatever store is underneath.
-Each store carries its own on top, and those are on its page:
+These gaps hold for every store.
+Each store's page lists its own as well:
 [Redis](../without-durability-redis/index.md#gaps),
-[Postgres](../without-durability-postgres/index.md#gaps),
+[Postgres](../without-durability-postgres/index.md#gaps), and
 [SQLite](../without-durability-sqlite/index.md#gaps).
-They are ordinary missing features, expected in something this size:
+[Against the alternatives](alternatives.md) compares the package
+with Temporal, DBOS, LangGraph, and Restate.
 
-- **An effect outside the store is still at-least-once.**
-  The claim stops a second pass from starting,
-  and the fence stops a superseded one from writing,
-  but neither reaches the gap between an effect happening
-  and its record landing.
-  A pass that crashes in that window leaves the gateway charged
-  and the checkpoint silent, and the next pass charges again.
-  `transact` closes that, but only for effects the store can perform itself,
-  which a payment gateway is not.
-  For everything that crosses a boundary the answer is the ordinary one:
-  make the effect idempotent, which is what the workflow id is for.
-- **A split store's `arrive` and `deliver` still have a window.**
-  `SplitDurable` records and then queues,
-  so a process that dies between them leaves a workflow holding its value
-  with nothing scheduled to run it.
-  It is the recoverable half by design, and for the API an ordinary client retry
-  under the same idempotency key supplies the missing wakeup,
-  but nothing here retries on the caller's behalf
-  and no sweep looks for workflows in that state.
-  A lost `deliver` wakeup is the worse of the two,
-  since an appended message has no key a retry can address:
-  sending it again appends a *second* entry rather than landing on the first.
-  `PostgresDurable` and `SqliteDurable` do not have this gap.
-- **The budget is a guess, not a bound.**
-  It has to exceed the longest a step can honestly take,
-  and nothing can work that out for you.
-  Set it too short and a slow pass is fenced mid-flight,
-  which is not merely a re-run:
-  the step it was in the middle of has already performed its effect,
-  so the pass that takes over performs it again, on a perfectly healthy system.
-  A step that knows its own worst case says so with `within`,
-  which leaves the default covering only the steps nobody annotated,
-  and the renewal means an undersized guess is the only way to reach
-  that failure.
-  What is *not* left to a guess is the two windows agreeing,
-  since the worker takes both from the scheduler's `lease`.
-- **A hung step holds its workflow for its whole budget.**
-  Renewal cannot tell a step that is slow from one that will never return,
-  so the budget is the only thing that ends it:
-  the tick after it is spent is refused, the worker cancels the pass,
-  and the workflow is handed back to be looked at again.
-  Nothing here times an effect out on its own,
-  so a `within` sized for the worst case is also how long a wedged pass sits
-  on a workflow before anything else may touch it.
-- **No retries, backoff, or timeouts.**
-  A step that raises is logged and acknowledged,
-  and the workflow stops until something else wakes it.
-  There is no dead-letter, and nothing bounds how long an effect may run:
-  the worker's heartbeat says a pass is still *there*,
-  which is not the same as saying it is getting anywhere,
-  and the budget is a deadline on the claim rather than on the work.
-- **No history beyond when each record landed.**
-  `history` carries the moment the store wrote each record,
-  which is enough to say how long a workflow spent between two steps
-  and when it last moved.
-  What it is not is a log: the checkpoint is still latest-state only,
-  with no attempt counts and no record of a failure,
-  so from the store a failed workflow
-  and a suspended one remain indistinguishable.
-- **A checkpoint is read whole, so an inbox has no bound.**
-  `load` returns everything a workflow has recorded, on every pass,
-  and entries are never consumed.
-  A workflow taking a handful of messages does not notice;
-  one used as a streaming sink pays a read proportional to its whole history
-  to take the next entry, forever.
-  The bound would be a read scoped to a key prefix,
-  so a pass could take the tail of an inbox without the rest of the checkpoint,
-  and nothing here has one.
-  Temporal pays the same cost by a different route,
-  since there signal volume is replay cost rather than read cost,
-  and answers it with batching and Continue-As-New;
-  the equivalent here is to fork a workflow onto a new id with a prefix
-  of its records, which works and is entirely manual.
-  See
-  [the inbox against Temporal and DBOS](alternatives.md#the-inbox-and-why-two-engines-get-it-for-free).
-- **No enumeration or search.**
-  `delete` terminates a workflow and forgets it,
-  and nothing else asks a question *across* workflows:
-  there is no list, no filter, and no "which of these are suspended".
-  How hard that would be to add differs in kind between the stores,
-  which is why it is not here yet:
-  Redis checkpoints are keyed with no index over them, so listing means `SCAN`,
-  where a table answers with an ordinary query over a column it already has.
-  That is the clearest thing a SQL store offers that this does not yet spend.
+### Effects and records
+
+- **An effect outside the store is at-least-once.**
+  If a pass crashes after the gateway charges a card
+  and before the store records it, the next pass charges again.
+  The claim and the fencing token don't cover that window.
+  `transact` closes it for effects that the store itself can perform,
+  which excludes a payment gateway.
+  For everything else, make the effect idempotent under the workflow id.
+- **A split store's `arrive` and `deliver` have a crash window.**
+  `SplitDurable` records and then queues.
+  A process that dies in between leaves a workflow
+  that holds its value with nothing scheduled to run it.
+  No sweep looks for workflows in that state.
+  For `arrive`, a client that retries under the same key
+  supplies the missing wakeup.
+  For `deliver`, a retry appends a _second_ entry,
+  because a message has no key to repeat.
+  `PostgresDurable` and `SqliteDurable` don't have this gap.
 - **Deleting is not compensating.**
-  `delete` removes a workflow's record of what it did;
-  it does not undo any of it.
-  A half-run workflow abandoned this way leaves its charges made
-  and its stock reserved, so a rollback
-  (which is [another workflow](#sagas-are-not-a-feature-here)) has to run first,
-  and nothing here sequences the two.
-- **Cancelling a queued wakeup costs a scan on `RedisStreamScheduler`.**
-  A stream is addressed by entry id,
-  and an id says when an entry was appended rather than what is in it,
-  so `cancel` reads the stream to find a workflow's entries.
-  What bounds that is the trimmer rather than the design,
-  since `trim` removes everything every group has acknowledged;
-  on a deployment that never trims, a delete reads every entry ever appended.
-  Every other queue here answers the same call with one `ZREM` or one `DELETE`,
-  because it holds one entry per workflow.
+  `delete` removes the record of what a workflow did, and undoes none of it.
+  A half-run workflow leaves its charges made and its stock reserved.
+  Run a [rollback](#sagas-are-not-a-feature-here) first;
+  nothing here sequences the two.
 - **Determinism is documented, not enforced.**
-  Nothing stops a workflow calling out to the network between two steps.
-  `Run` does take its clock as an argument, which covers the most common case.
-  The failure mode is milder than Temporal's,
-  since keying by name means a workflow
-  that takes a different branch on replay runs different steps
-  and leaves the old records unread rather than erroring,
-  but that also means it goes undetected.
-- **The default codec restricts what a step can return,**
-  and nothing bounds a payload's size.
-  `JsonCodec` is the stdlib's `json`, so a step result must be JSON-*native*
-  rather than merely JSON-serializable: a tuple encodes and comes back a list,
-  which breaks the round trip `CheckpointCodec` requires.
-  Swapping in a codec
-  that knows the application's types is a constructor argument
-  (`RedisCheckpointer(redis=..., codec=...)`) rather than a change to any store,
-  which is what the interface buys;
-  what it does not buy is a shipped alternative, and there is none here.
-  `PostgresCheckpointer` also narrows the choice,
-  since a `jsonb` column will only take JSON text.
+  Nothing stops a workflow from calling the network between two steps.
+  `Run` takes its clock as an argument, which covers the most common case.
+  Steps are keyed by name, so a workflow that takes a different branch on replay
+  runs different steps and leaves the old records unread.
+  It raises no error, and nothing detects it.
+- **The default codec restricts what a step can return.**
+  `JsonCodec` is the stdlib's `json`, so a result has to be JSON-_native_.
+  JSON-serializable is not enough: a tuple comes back as a list,
+  which breaks the round trip that `CheckpointCodec` requires.
+  You can pass a codec that knows your types,
+  as in `RedisCheckpointer(redis=..., codec=...)`, but none ships here.
+  `PostgresCheckpointer` narrows the choice,
+  because its `jsonb` column takes only JSON text.
+  Nothing limits a payload's size.
 
-Where this sits next to Temporal, DBOS, LangGraph,
-and Restate is [its own page](alternatives.md).
+### Time and retries
+
+- **The budget is an estimate, not a bound.**
+  If it is too short for a step,
+  the worker cancels that step after it may have performed its effect,
+  and the next pass performs the effect again.
+  This happens on a healthy system.
+  Use `within` on any step whose worst case you know.
+- **A hung step holds its workflow for its whole budget.**
+  Renewal can't tell a slow step from one that will never return.
+  Nothing times out an effect on its own,
+  so a `within` sized for the worst case
+  is also how long a stuck pass blocks its workflow.
+- **There is no retry policy, backoff, or timeout.**
+  A workflow that raises is retried once per `lease`
+  for as long as it keeps failing.
+  Nothing slows the retries, limits them,
+  or moves the workflow to a dead-letter queue.
+
+### Reading and finding workflows
+
+- **The history holds only when each record landed.**
+  `history` returns the time the store wrote each record.
+  You can work out how long passed between two steps,
+  and when a workflow last moved.
+  It has no attempt counts and no failures,
+  so a failed workflow and a suspended one look the same in the store.
+- **Every pass reads the whole checkpoint, so an inbox has no bound.**
+  A workflow that takes a handful of messages doesn't notice.
+  One used as a streaming sink reads its whole history
+  to take each new entry.
+  Reading only the keys under a prefix would bound that,
+  and no store offers it.
+  Temporal has the same cost in replay,
+  and handles it with batching and Continue-As-New.
+  The equivalent here is to fork the workflow onto a new id
+  with a prefix of its records, which works and is entirely manual.
+  See [the inbox against Temporal and DBOS](alternatives.md#the-inbox-and-why-two-engines-get-it-for-free).
+- **You can't list or search workflows.**
+  No call lists them, filters them, or finds the suspended ones.
+  The cost of adding one differs by store.
+  Redis has no index over checkpoints, so listing means `SCAN`.
+  A SQL store could use an ordinary query over a column it already has.
+- **Cancelling a wakeup on `RedisStreamScheduler` costs a scan.**
+  A stream is addressed by entry id,
+  so `cancel` reads the stream to find a workflow's entries.
+  Call `trim` to keep that short:
+  it removes what every consumer group has acknowledged.
+  Without it, a delete reads every entry ever appended.
+  The other stores' queues hold one entry per workflow,
+  so they cancel with one `ZREM` or one `DELETE`.
 
 ## Tests
 
-Two layers, split along the line the packages are split along.
+Your tests can run against dicts, with no server.
+`Checkpointer` and `Scheduler` are injected,
+and `MemoryCheckpointer` and `MemoryScheduler` implement both.
+The worker runs over them too.
 
-Each store's own package tests what that store *is*: its scripts
-or its statements, its exclusion under real concurrency, its failure modes.
-Those drive a real server (Redis, Postgres) or a real file
-(SQLite) rather than a fake.
+The packages split their own tests the same way the code is split:
 
-The repository's `integration` package tests what a workflow gets, once,
-against *every* store at the same time.
-One fixture builds a `Durable` per backend and one suite runs the same saga,
-the same suspension, and the same API-plus-worker flow across all of them,
-so "a workflow cannot tell which store it got" is a claim the suite makes rather
-than one this page asserts.
-
-Everything here runs against dicts by default, because `Checkpointer`
-and `Scheduler` are injected and `memory.py` ships an implementation of both.
-That is also why the worker can be driven without a server at all.
+- Each store's package tests what that store _is_:
+  its scripts or statements, its exclusion under real concurrency,
+  and its failure modes.
+  Those tests use a real Redis or Postgres server, or a real SQLite file.
+- The `integration` package tests what a workflow gets.
+  One fixture builds a `Durable` per store, and the same saga, suspension,
+  and API-plus-worker tests run against all of them.
+  That is the evidence that a workflow can't tell which store it has.
 
 ### Driving one method (`without_durability.testing`)
 
-`passing` builds a `Run` wired as `resume` wires one, for a test
-that drives a single method (a `transact`, a `record`) rather than a whole body.
+To test a single `Run` method, such as a store's `transact`,
+use `passing` rather than writing a whole workflow.
 It takes the `Pass` and the `Checkpointer` under test,
-plus the records the run should start from, and fills in the rest of the wiring:
+plus any records the run should start from,
+and builds the `Run` the way `resume` does:
 
 ```python
 from without_durability.testing import passing
@@ -664,12 +643,8 @@ from without_durability.testing import passing
 first = await passing(holder, checkpointer).transact("reserved", reserve, as_count)
 ```
 
-The wiring lives here rather than in each store's suite so
-that a test says what it is about (this holder, this checkpointer,
-these records) instead of restating how a pass is assembled,
-and so that a store's own suite and this package's say it the same way.
-Anything testing the assembly itself builds its own `Run`.
+If you are testing how a pass is assembled, build your own `Run` instead.
 
-The module ships inside `without-durability` but is
-not re-exported from its top level, so it is imported explicitly
-and adds nothing to what a production import pulls in.
+`without-durability` includes this module
+but doesn't re-export it from the top level,
+so a production import doesn't load it.

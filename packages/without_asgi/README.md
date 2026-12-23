@@ -1,20 +1,13 @@
 # without-asgi
 
-`without` adapters that turn an [ASGI](https://asgi.readthedocs.io/)
-application's `receive`/`send` into typed event streams and back.
-This package is *only* the boundary:
-it parses raw ASGI event dicts into typed values,
-encodes typed values back into the dicts a server expects,
-and exposes `receive` as a `Stream` and `send` as a `Sink`.
-Routing and handlers are left to the application,
-and so is middleware apart from the few pieces that need nothing
-but this vocabulary and therefore work under any router and any server
-(concurrency and body-size limits, and negotiated response compression).
-The one piece of protocol the adapter does drive is lifespan,
-because that is boundary work, not app policy.
+`without-asgi` turns an [ASGI](https://asgi.readthedocs.io/) application's
+`receive` and `send` callables into typed event streams, and back again.
+It parses the raw event dicts a server sends into typed values,
+and encodes typed values into the dicts a server expects.
+It exposes `receive` as a `Stream` and `send` as a `Sink`.
 
 An ASGI app is `async def app(scope, receive, send)`.
-The adapters let the body of that callable read as plain `without` wiring:
+With the adapters, the body of that callable reads as ordinary stream wiring:
 
 ```python
 from without_asgi import http_inbound, http_outbound, parse_http_scope
@@ -27,22 +20,26 @@ async def app(scope, receive, send):
     await http_outbound(send)(outbound)  # drive ASGI send
 ```
 
-`make_asgi_app(lifespan, http=..., websocket=...)` builds the ASGI app,
-driving the lifespan protocol and wiring each connection's `receive`/`send`
-around the `Processor` a router selects.
-The same typed vocabulary parses and encodes in *both* directions,
-so a transport that owns the wire (like [`without-http`](../without_http))
-can talk ASGI to any app in typed values;
-and the optional `without_asgi.routing` submodule ships the unopinionated
-`Middleware` / `stack` / `wrap` / `buffered` tools you assemble a router from,
-with `without_asgi.compression` holding the negotiated response
-compression built on them.
+`make_asgi_app(lifespan, http=..., websocket=...)` does this wiring for you.
+It runs the lifespan protocol,
+and connects each connection's `receive` and `send`
+to the `Processor` that your router selects.
 
-For a full, opinionated router you don't have to hand-roll,
-the sibling [`without-web`](../without_web)
-package snaps onto this boundary through nothing but the `HttpRouter` type.
+Routing and handlers are yours to write:
 
-See the [`without-asgi` guide](https://without.help/without-asgi/)
-(with the [API reference](https://without.help/reference/without_asgi/))
-for the full surface,
-including the codec's server direction and the middleware body shapes.
+- `without_asgi.routing` has the parts for building a router:
+  `Middleware`, `stack`, `wrap`, and `buffered`.
+- [`without-web`](../without_web) is a complete router.
+  It connects to this package only through the `HttpRouter` type.
+
+The middleware that ships here works under any router and any server.
+It limits concurrency and body size, and compresses responses
+(`without_asgi.compression`).
+
+The package also has the opposite functions, which a server needs.
+[`without-http`](../without_http) uses them to run any ASGI app.
+
+The [`without-asgi` guide](https://without.help/without-asgi/) covers all of this,
+along with serving files and Server-Sent Events.
+The [API reference](https://without.help/without-asgi/reference/)
+lists every name.

@@ -1,19 +1,25 @@
 # without-site
 
-The parts you would build a static site generator from,
-rather than another generator: each is a function your own script calls,
-so writing your own mkdocs is assembling the ones you need.
-They share one value, a static site as a mapping from URL paths to bytes.
-Your own script builds that mapping
-(pages with [`without-html`](../without_html),
-markdown with [`without-markdown`](../without_markdown),
-and anything else with whatever library makes it), and this package writes it,
-reads static files into it, merges it,
-fingerprints and precompresses its assets,
-lists its pages in a sitemap and its entries in an Atom feed,
-writes the `_headers` and `_redirects` files its host reads, and checks it.
-The `without-site[dev]` extra adds a development server that rebuilds the site
-as you edit it and reloads the browser, and a preview of the written output.
+`without-site` holds the parts you would build a static site generator from.
+Each part is a function that your own build script calls,
+so you use the ones you need and replace the ones you don't.
+
+The functions share one value: a site is a mapping from URL paths to bytes.
+Your script builds the mapping,
+with pages from [`without-html`](../without_html),
+markdown from [`without-markdown`](../without_markdown),
+and anything else from whichever library makes it.
+`without-site` provides functions for the rest:
+
+- fingerprint and precompress assets, and read static files from disk
+- build a sitemap, an Atom feed, and the `_headers` and `_redirects` files
+  that some hosts read
+- check links, media types, unlinked files, and URLs an earlier build served
+- write the site to a directory
+
+The `without-site[dev]` extra adds two servers.
+One rebuilds the site as you edit it and reloads the browser.
+The other previews the written output.
 
 ```python
 from pathlib import Path
@@ -34,11 +40,11 @@ files = with_precompressed(files)  # adds the .br, .zst, and .gz copies a host s
 write(files, Path("public"))  # /about/ -> public/about/index.html
 ```
 
-There is no site object, no hooks, and no configuration file:
-the build is a function you write and call,
-and every step in it is a function call you can see.
+There is no site object, no hooks, and no configuration file.
+The build is a function you write, and it calls every step.
 
-See the [`without-site` guide](https://without.help/without-site/)
-(with the [API reference](https://without.help/without-site/reference/))
-for the shape of a build, what `write` replaces, what the link check reads,
-and how the development server serves a build.
+The [`without-site` guide](https://without.help/without-site/)
+covers the shape of a build, what `write` replaces, what each check reads,
+and how the development server works.
+The [API reference](https://without.help/without-site/reference/)
+lists every function and type.

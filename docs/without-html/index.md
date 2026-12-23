@@ -1,15 +1,10 @@
 # without-html
 
-HTML as immutable Python values: build a node tree with plain function calls,
-render it to a string with a pure function.
-See the [`without_html` API reference](../without-html/reference.md)
-for the full surface.
-
-This package depends on nothing else in the workspace.
-It is a value library,
-so it composes with [`without-web`](../without-web/index.md)
-the way any value does, and works just as well under a different framework
-or in a script that writes files.
+`without-html` represents HTML as immutable Python values.
+You build a tree of nodes with plain function calls,
+then render it to a string with a pure function.
+The [`without_html` API reference](../without-html/reference.md)
+lists every function and type.
 
 ```python
 from without_html import div, h1, li, render, ul
@@ -23,228 +18,249 @@ render(menu(["tea", "toast"]))
 # '<div class="menu"><h1>Menu</h1><ul><li>tea</li><li>toast</li></ul></div>'
 ```
 
-Markup here is built rather than written,
-which is the axis this sits on against a template engine.
-A component is an ordinary Python function of its arguments returning a value,
-and pages compose by calling functions; a template is text in a file of its own,
-and composition there needs machinery of its own (`{% extends %}`,
-`{% block %}`, `{% include %}`, `{% macro %}`)
-to do what `def` and a call already do.
+The package depends on nothing else in the workspace.
+You can use it with [`without-web`](../without-web/index.md),
+under a different framework, or in a script that writes files.
 
-The resemblance to React is the shape of a component and stops there:
+If you know template engines, the difference is where composition comes from.
+A template is text in its own file,
+so composing templates needs dedicated syntax: `{% extends %}`, `{% block %}`,
+`{% include %}`, and `{% macro %}`.
+Here a component is a Python function that returns a value,
+so `def` and a function call do the same job.
+
+If you know React, a component has the same shape:
 a pure function from data to a tree.
+The resemblance ends there.
 There is no state, no hooks, no lifecycle, and no reconciliation.
-What the tree does share with a virtual DOM is being the kind
-of thing those could be built on, which is the reason it is the interface.
+You could build a virtual DOM on the tree, but this package doesn't include one.
 
 ## The tree is the interface, not the string
 
-A constructor returns a value, and `render` is a separate pure function over it.
-That split is the whole design: a component can be rendered whole for a page
-or on its own for a fragment, two components compose without either knowing it,
-and there is somewhere to stand for anything later
-that wants structure rather than text.
+A constructor returns a node, and `render` is a separate function over nodes.
+Keeping the two apart has three effects:
 
-A component is a plain function.
-There is no decorator, no base class, and no registry to register into,
-so a component travels the way a `Route` does: you hold the function,
-and moving it between applications is moving the function.
+- You can render a component as part of a page or alone as a fragment.
+- You can combine two components without changing either one.
+- Code that needs structure rather than text can work on the tree
+  before it is rendered.
+
+A component needs no decorator, base class, or registry.
+To move one to another application, move the function.
 
 ## Classes, attributes, children
 
-Every constructor takes the same three arguments, all keyword-only.
+Every constructor for an element with content takes the same three arguments,
+all keyword-only.
+A [void element](#htmls-own-constraints-live-in-the-signatures),
+such as `br`, takes only the first two.
 
 ```python
 p(cls=["lead", "muted"], attrs={"id": "intro", "hx-get": "/more"}, children=["text ", em(children="here")])
 ```
 
-- **`cls`** is one class string or several to be joined.
-  An entry may itself hold several names and an entry may be `None` or empty,
-  both dropped rather than joined,
-  so `cls=("card", "card-active" if active else None)` needs no filtering around
-  it and a caller never has to know which form a part arrived in.
-  It is separate from `attrs`
-  because it is the one attribute routinely built up from parts,
-  and it is the *only* way to set classes: `attrs={"class": ...}` raises.
-  Two channels into one attribute would be two sources to keep in sync,
-  and forbidding the second one means the mistake fails the first time it
-  is written rather than later, when someone adds `cls` beside it.
-  A component
-  that forwards arbitrary attributes should take its own `cls` parameter
-  and pass it along, the same shape the constructors have.
-- **`attrs`** is a mapping, so names pass through exactly as written.
-  `hx-get`, `data-run-id`, `aria-label`,
-  and SVG's `viewBox` need no escape hatch
-  and no underscore-to-hyphen convention to remember.
-  A value of `True` renders the attribute bare (`disabled`),
-  `False` and `None` drop it entirely, and an `int` renders as digits,
-  since the attributes that take numbers are machine-read.
-- **`children`** is any `Node`: one `Child` (another element, a string, `None`)
-  or a sequence or iterator of them.
-  `None` rendering as nothing
-  is what lets `card if visible else None` sit inline with no branch around it,
-  and flattening is what lets a generator expression
-  over rows be a child like any other.
+### `cls` takes class names
 
-A number in a *child* position is deliberately not accepted.
-How a number reads to a person is a formatting decision,
-and this layer picking one (`1000`?
-`1,000`?
-`1_000`?) would be deciding for the layer above.
-
-Children are copied when the element is built, so a generator is consumed once
-and the element stays a value that renders the same every time.
-
-## One level of flattening
-
-An iterable in a child position is flattened once,
-so unpacking goes at the call site, where it is visible:
-
-```python
-div(children=[header, *rows])
-```
-
-An element's children are therefore always flat,
-which is what makes every element a hashable value:
-the hash of a subtree is the hash of its strings and its children's hashes,
-so a tree is content-addressed and anything above can key on one.
-It is also why rendering never mutates anything, since a generator is consumed
-when the element is built rather than while it is being rendered.
-
-A nested iterable is a static error,
-and if it gets past the type checker anyway it has no rendering,
-so it raises out of the walk naming the `*` that fixes it.
-It is not refused at construction, and that is the line:
-what construction turns away is the shape
-that would otherwise render something plausible and *wrong*, a `Mapping`
-(its keys) or a `set` (an order that varies between processes),
-because those have to be caught where they were written
-or they are never caught at all.
-Proving the rest at construction would mean a second ladder
-over child kinds beside the renderer's,
-which is the one place that looks at every child anyway,
-and drift between two such ladders is how escaping bugs happen.
-So there is one.
-
-What a child slot takes is a `Sequence` or an `Iterator`, not any `Iterable`.
-A `Mapping` and a `set` are both `Iterable[Child]` structurally,
-so naming `Iterable` would type-check `children={"label": value}`,
-which renders the keys and drops the values, and `children={"a", "b"}`,
-which renders in an order that varies between processes.
-Both raise either way, and naming the two narrower types
-is what moves the refusal from runtime to the type checker.
-The cost is an iterable that is neither, such as `rows.values()`,
-which unpacks with the same `*` as anything else: `children=[*rows.values()]`.
-
-`cls` is looser about *lifetime*,
-since it is joined into a string before the element exists,
-so nothing survives the call for anyone to mutate or exhaust.
-It names the same two types all the same,
-because order and meaning are not lifetime.
-A `set` of class names joins in an order that varies between processes.
-A `Mapping` joins its *keys*,
-so `cls={"card": True, "active": False}` would render both names:
-the shape [classnames](https://github.com/JedWatson/classnames)
-and [clsx](https://github.com/lukeed/clsx)
-made the idiom for this job in JavaScript is the one spelling
-that means the opposite of what it says here.
-The spelling that works is the one `cls` is built around,
-where `None` and empty entries drop out:
+`cls` is one string or several to join with spaces.
+Each entry can hold more than one class name.
+Entries that are `None` or empty are dropped,
+so you can write a conditional class inline:
 
 ```python
 div(cls=("card", "card-active" if active else None))
 ```
 
+`cls` is separate from `attrs` because classes are the one attribute
+that is routinely assembled from parts.
+It is also the only way to set them: `attrs={"class": ...}` raises `ValueError`.
+Accepting both would give one attribute two sources to keep in sync.
+Refusing the second makes the mistake fail the first time it is written,
+rather than later, when someone adds `cls` beside it.
+If your component forwards arbitrary attributes,
+give it a `cls` parameter of its own and pass that along.
+
+`cls` accepts a sequence or an iterator, but not a `set` or a `Mapping`:
+
+- A `set` would join its names in an order that varies between processes.
+- A `Mapping` would join its _keys_,
+  so `cls={"card": True, "active": False}` would render both names.
+  That spelling is the idiom in JavaScript's
+  [classnames](https://github.com/JedWatson/classnames)
+  and [clsx](https://github.com/lukeed/clsx), where it means the opposite.
+
+A type checker reports both, but nothing checks for them at runtime.
+
+### `attrs` takes attributes
+
+`attrs` is a mapping, and each name renders exactly as you write it.
+Names such as `hx-get`, `data-run-id`, `aria-label`,
+and SVG's `viewBox` need no underscore-to-hyphen convention.
+The value decides how the attribute renders:
+
+| Value | Renders as |
+|---|---|
+| a string | the string, escaped |
+| an `int` | its digits, since the attributes that take numbers are machine-read |
+| `True` | the bare name, such as `disabled` |
+| `False` or `None` | nothing: the attribute is left out |
+
+### `children` takes nodes
+
+`children` is one child, or a sequence or iterator of them.
+A child is another element, a string, trusted markup
+(see [Escaping is a type](#escaping-is-a-type)), or `None`.
+`None` renders as nothing, so `card if visible else None` needs no branch.
+A generator expression over rows works like any other sequence of children.
+
+A number is not a child.
+How a number reads to a person is a formatting decision
+(`1000`, `1,000`, or `1_000`), so your application makes it.
+
+The constructor copies the children into a tuple.
+It therefore consumes a generator once, when the element is built,
+and the element renders the same way every time after that.
+
+## One level of flattening
+
+A constructor flattens an iterable of children one level.
+To mix single children with a list of them, unpack the list where you call:
+
+```python
+div(children=[header, *rows])
+```
+
+An element's children are therefore always flat, which makes it hashable.
+Its hash is computed from its tag, its attributes, and its children's hashes,
+so equal trees have equal hashes and a tree can be a dictionary key.
+Flattening at construction also means that rendering consumes nothing.
+
+### Which iterables are accepted
+
+`children` is typed as a `Sequence` or an `Iterator` rather than any `Iterable`.
+A `Mapping` and a `set` are both iterable, and neither means what it looks like:
+
+- `children={"label": value}` would render the keys and drop the values.
+- `children={"a", "b"}` would render in an order that varies between processes.
+
+The narrower type lets a type checker report both.
+The constructor also raises `TypeError` for both,
+since each would otherwise render plausible, wrong output.
+
+The cost is that a type checker also reports iterables that are harmless,
+such as `rows.values()`.
+Unpack one with `*`: `children=[*rows.values()]`.
+
+### A nested iterable fails when it is rendered
+
+A type checker also reports a nested list, such as `children=[rows]`.
+If one gets past the type checker, `render` raises `TypeError`,
+and the message names the `*` that fixes it.
+The constructor doesn't raise, because a nested list can't render as something
+wrong: it can't render at all.
+Checking for it at construction would need a second copy of the code
+that decides how each kind of child is handled.
+`render` has to make that decision for every child anyway,
+and escaping bugs appear when two copies of it drift apart.
+
 ## Escaping is a type
 
-Text in a child position and every attribute value are escaped.
-What renders verbatim
-is [`Markup`](https://markupsafe.palletsprojects.com/en/stable/escaping/),
-MarkupSafe's type, used under its own name rather than wrapped in a local one.
+When you render a tree, text children and attribute values are escaped.
+Content of type
+[`Markup`](https://markupsafe.palletsprojects.com/en/stable/escaping/)
+renders verbatim:
 
 ```python
 p(children="<script>alert(1)</script>")  # renders escaped
 p(children=Markup("<em>trusted</em>"))  # renders verbatim
 ```
 
-Keeping the name is what makes the interoperation real rather than nominal:
-a fragment rendered by Jinja, Flask,
-or tdom already *is* one of these, with no adapter,
-and anything carrying `__html__` renders verbatim in a child position whether or
-not it is a `Markup` (Django's `SafeString` is a `str` carrying `__html__`
-and no relation to `Markup`, and renders as its author declared it).
-`Markup` also carries safety through string operations,
-so `Markup("<b>") + untrusted` escapes the right-hand side and stays safe,
-which is the part a local `str` subclass would get quietly wrong.
+`Markup` is MarkupSafe's own type, exported under its own name,
+rather than a local equivalent.
+That choice has three consequences:
 
-Escaping happens when a tree is rendered, for attribute values as for text:
-an element holds what its author wrote,
-so reading `href` back gives the `&` the link has rather than `&amp;`,
-and an element built any way at all renders safely.
-What that costs is paid per render rather than per build.
-On a 1,000-row table with four attribute values a row, escaping at render rather
-than at construction makes construction about a fifth faster
-and rendering a fifth to a third slower,
-which leaves a tree built and rendered once about even,
-and charges a cached subtree rendered many times its escaping each time.
+- A fragment rendered by Jinja, Flask, or tdom is already a `Markup`,
+  so it needs no adapter.
+- Any object with an `__html__` method renders verbatim as a child.
+  Django's `SafeString`, for example, is a `str` with `__html__`
+  and no relation to `Markup`.
+- `Markup` stays safe through string operations:
+  `Markup("<b>") + untrusted` escapes the right-hand side.
+  A local `str` subclass could miss that case without any error.
 
-*Names* are checked rather than escaped:
-attribute names once per distinct name per process,
-and tag names wherever a tag enters, so `element`, `element_type`,
-and `void_element_type` all reject one carrying whitespace,
-quotes, `/`, `=`, `<`, or `>`.
-A tag must also begin with an ASCII letter,
-which is all HTML's own tag-name grammar allows there: a leading `!` or `?` does
-not end the name early but changes what the `<` in front of it opened,
-and `<!--` runs to the next `-->` rather than to the `>` that follows,
-so everything after such a tag would be swallowed as comment content.
-A name is normally a literal,
-so a bad one is a bug in code you own and fails loudly.
-It is checked at all because a name goes into the markup verbatim,
-which is exactly what escaping the values around it cannot reach:
-a name assembled from outside input would be an injection point no amount
-of value escaping closes.
+### Escaping happens at render time
+
+An element holds the values you gave it.
+If you read `href` back, you get `&` rather than `&amp;`,
+and an element is safe to render however it was built.
+
+The cost is that a tree is escaped every time it is rendered,
+not once when it is built.
+On a 1,000-row table with four attribute values a row,
+escaping at render time makes building about a fifth faster
+and rendering a fifth to a third slower than escaping at construction.
+A tree that is built and rendered once comes out about even.
+A cached subtree that is rendered many times pays for its escaping each time.
+
+### Names are checked instead
+
+Tag and attribute names go into the markup verbatim,
+so escaping the values around them can't make a bad name safe.
+A name assembled from outside input would be an injection point.
+The constructors therefore raise `ValueError` for a tag or attribute name
+that is empty or contains whitespace, quotes, `/`, `=`, `<`, or `>`.
+
+A tag must also begin with an ASCII letter, as HTML's grammar requires.
+A leading `!` or `?` would change what the `<` before it means.
+`<!--` opens a comment that runs to the next `-->`,
+so everything after such a tag would disappear into it.
+
+A name is normally a literal, so an invalid one is a bug in your own code.
+Attribute names are cached once they pass, so a repeated name costs one lookup.
 
 ## HTML's own constraints live in the signatures
 
-Three kinds of element behave differently, and the difference is in the types
-rather than in a runtime check you can forget.
+HTML treats three kinds of element differently.
+Each kind has its own constructor signature.
 
-**Void elements** (`br`, `img`, `input_`) return a `VoidElement`,
-which has no children field at all.
-Giving one children is not a mistake to be caught
-but a thing that cannot be written.
+**Void elements**, such as `br`, `img`, and `input_`, have no content.
+They return a `VoidElement`, which has no `children` field,
+and their constructors have no `children` parameter.
 
-**Raw-text elements** take `Markup | None`.
-Their content is not parsed as markup, so escaping it would corrupt the script
-(`a && b` becoming `a &amp;&amp; b`)
-while not escaping it would be an injection hole.
-Requiring `Markup` takes neither decision on your behalf.
-The set is HTML's own and not a shortlist of the ones that matter:
-`script`, `style`, `iframe`, `noembed`, `noframes`, and `xmp`.
-The last four are obsolete and nothing should reach for them,
-but a parser still reads their content as raw text,
-so a tag left out would be one whose entities render as themselves.
+**Raw-text elements** hold content that a browser doesn't parse as markup.
+Their constructors take `Markup | None`:
 
-`noscript` is the near miss and is deliberately not one.
-It is raw text only where scripting is enabled, which is exactly
-where its content is never shown; where the content is displayed,
-the parser reads it as markup and escaping it is right.
-`textarea` and `title` are RCDATA, so tags do not open inside them
-but entities are still decoded, and escaping is right there too.
+- Escaping the content would corrupt it:
+  `a && b` in a script would become `a &amp;&amp; b`.
+- Leaving arbitrary text unescaped would be an injection hole.
 
-**Everything else** takes any `Node`.
+Requiring `Markup` makes you say that the content is trusted.
+A plain string raises `ValueError`.
+The raw-text elements are `script`, `style`, `iframe`, `noembed`, `noframes`,
+and `xmp`.
+The last three are obsolete, so don't use them in a new page.
+They are included because browsers still read their content as raw text,
+so escaped entities inside them would be shown literally.
 
-Because which constraint applies is decided when the constructors are generated,
-each one builds its node directly and does no checking at call time.
+**Every other element** takes any `Node` as its children.
 
-Four tag names collide with Python: `del_`, `input_`, `map_`, and `object_`.
+Three elements look like raw-text elements but are not,
+and escaping their content is correct:
+
+- `noscript` is raw text only when scripting is enabled,
+  and then its content is never shown.
+  When its content is shown, the browser parses it as markup.
+- `textarea` and `title` can't contain tags,
+  but the browser still decodes entities inside them.
+
+The constructors are generated from HTML's tag list,
+so each one already knows which kind of element it builds.
+Four of them have a trailing underscore because the tag is a Python name:
+`del_`, `input_`, `map_`, and `object_`.
 
 ## Custom elements are first class
 
-A custom element gets a constructor of its own,
-equal in standing to the built-in ones,
-and the tag check happens once when you define it rather than on every call.
+To use a custom element, define a constructor for it at module scope,
+then call it like `div`:
 
 ```python
 chart = element_type("x-chart")
@@ -253,27 +269,31 @@ spacer = void_element_type("x-spacer")
 chart(attrs={"data-series": series}, children=caption(children="Runs per day"))
 ```
 
-Bind it at module scope and use it like `div`.
-`element(tag, ...)` is the one-shot form for a tag that appears once,
-and `void_element_type` is its void counterpart,
-for markup that is not quite HTML (HTML's own void set is closed,
-and a custom element is never void).
-It refuses the raw-text tags,
-since one declared void renders with no closing tag and leaves everything
-after it in script or stylesheet context.
+There are three ways to build an element from a tag name:
 
-This is the seam for anything the browser has to do itself.
-A charting library, an editor,
-or a drag-and-drop surface lives behind a custom element:
-the server owns the element's attributes, the library owns everything inside it,
-and neither has to know about the other.
+- `element_type(tag)` checks the tag once, when you define the constructor.
+  Use it for a tag that appears more than once.
+- `element(tag, ...)` builds one element and checks the tag on every call.
+  Use it for a tag that appears once.
+- `void_element_type(tag)` defines a constructor for an element
+  with no content and no closing tag.
+  It is for markup that isn't quite HTML, since HTML's own void elements
+  are a closed set and a custom element is never void.
+
+All three refuse the raw-text tags and name the constructor to use instead.
+A void `<script>` would have no closing tag,
+so the browser would read the rest of the document as script.
+
+Use a custom element for anything the browser has to run itself,
+such as a charting library, an editor, or a drag-and-drop area.
+The server sets the element's attributes,
+and the browser library controls everything inside it.
 
 ## Changing an element you already have
 
-An element is a value, so nothing changes one; `with_attributes`
-and `with_children` return a new element with the change applied.
-They take their arguments in the shape the constructors do,
-so a transform reads like the code that built the tree:
+Elements are immutable, so `with_attributes` and `with_children`
+return a new element with the change applied.
+They take their arguments in the same form as the constructors:
 
 ```python
 el.with_attributes(attrs={"nonce": nonce})  # add, or replace what is there
@@ -282,31 +302,28 @@ el.with_attributes(cls=("card", "active"))  # replace the classes
 el.with_children([*el.children, footer])  # append, by naming what was there
 ```
 
-These exist rather than `dataclasses.replace`
-because the fields are the *already-parsed* form.
-`attributes` holds names that have been checked
-and children have been flattened, so writing either directly skips the parse:
-an attribute name assembled at the call site would reach the markup unchecked,
-and `replace` would put a plain string inside a `<script>`,
-where the renderer escapes it and the entities become the program.
+If you leave `cls` out, the element keeps its classes.
+Pass `cls=""` to remove them.
 
-Replacing an attribute puts the new value where the old one stood
-rather than appending it.
-HTML's own rule for a duplicated attribute is that the first occurrence wins,
-so appending would be a no-op on exactly the elements a transform is trying
-to change, and a silent one.
-Names match case-insensitively for the same reason:
-`data-id` and `Data-Id` are one attribute to a parser.
+When you replace an attribute, the new value takes the old one's position.
+Appending it would have no effect:
+when an attribute is repeated, a browser uses the first and ignores the rest.
+Names match case-insensitively for the same reason,
+since a browser reads `data-id` and `Data-Id` as one attribute.
 
-`cls` at its default means "not mentioned",
-so no change to attributes can drop an element's classes by omission;
-`cls=""` is how you remove them.
+Don't use `dataclasses.replace` on an element.
+It writes the fields directly, which skips the checks a constructor makes.
+An attribute name would reach the markup unchecked.
+A plain string placed in a `<script>` would be escaped,
+and its entities would become part of the program.
 
 ## Reading a tree
 
-`elements_in`, `attribute`, and `text_of` read a tree you already have:
-a link checker collecting `href`s, a search index collecting headings and text,
-a test asserting on shape rather than on markup.
+Three functions read a tree you already have:
+`elements_in`, `attribute`, and `text_of`.
+You might use them in a link checker that collects each `href`,
+a search index that collects headings and text,
+or a test that asserts on structure rather than on markup.
 
 ```python
 found = list(elements_in(page))  # every element, each before its children
@@ -314,37 +331,33 @@ hrefs = [attribute(e, "href") for e in found if e.tag == "a"]  # "/search?q=a&b"
 headings = [text_of(e) for e in found if e.tag in ("h2", "h3")]  # "The render function"
 ```
 
-They live here rather than with the code that calls them
-because what a tree holds is this package's to define.
-`attribute` returns the value as it was given, a bare attribute
-as `""` the way the DOM's `getAttribute` does, and the classes under `"class"`,
-matching the name case-insensitively as a parser does.
-`text_of` concatenates the text in document order,
-the way the DOM's `textContent` does: a string child is its own text,
-and `Markup` is parsed for the text a browser would show.
-
-`Markup` is opaque to `elements_in`:
-the tree holds a string there, so elements written inside it are not found,
-and anything reading a tree for links or ids does not see them.
+- **`elements_in`** yields every element in document order.
+  It doesn't look inside `Markup`, which the tree holds as a string.
+  Links and ids written in a `Markup` child are therefore not found.
+- **`attribute`** returns the value as it was given, or `None` if it is absent.
+  A bare attribute reads as `""`, as it does from the DOM's `getAttribute`,
+  and a number reads as its digits.
+  Classes are under `"class"`, and names match case-insensitively.
+- **`text_of`** concatenates the text in document order,
+  as the DOM's `textContent` does.
+  It parses `Markup` for the text that a browser would show.
 
 ## Answering a request
 
-`render` returns a string and stops there.
-Pairing it with a content type
-is [`without-asgi`](../without-asgi/index.md)'s `html_content`,
-alongside `json_content` and `form_content`:
+`render` returns a string and knows nothing about HTTP.
+To send it as a response, pair it with
+[`without-asgi`](../without-asgi/index.md)'s `html_content`,
+which encodes the string and sets the content type:
 
 ```python
 Response.from_content(200, html_content(render(page)))
 ```
 
-The split is deliberate in both directions.
-`without-html` never learns about HTTP,
-and `without-asgi` never learns about node trees,
-so either can be replaced without the other noticing.
+`html_content` takes a string rather than a node,
+so `without-asgi` knows nothing about node trees.
+You can replace either package without changing the other.
 
-For a whole document,
-`DOCTYPE` is a `Markup` constant to put in front of the root:
+For a whole document, put the `DOCTYPE` constant in front of the root element:
 
 ```python
 render([DOCTYPE, html(children=[head(children=title(children="runs")), body(children=page)])])
@@ -352,45 +365,47 @@ render([DOCTYPE, html(children=[head(children=title(children="runs")), body(chil
 
 ## Streaming is the same walk
 
-`render_chunks` walks the tree `render` walks
-and produces the same bytes in the same order,
-handing them back as they are made rather than holding the finished string.
+If a page is large, you can start sending it before all of it is rendered.
+`render_chunks` produces the same output as `render`, in the same order,
+as an iterator of strings:
 
 ```python
 for chunk in render_chunks(page):
     ...  # `"".join(render_chunks(page))` is `render(page)`
 ```
 
-A chunk is a fixed number of fragments joined rather than a byte budget,
-so chunks come out roughly even in size but not exactly,
-and a single large `Markup` child goes out whole in whatever chunk it lands in.
-Streaming costs about 20% over `render` for the same tree,
-which buys a first chunk before the tree is finished and a process
-that never holds the whole page.
+Each chunk joins a fixed number of fragments rather than a number of bytes,
+so chunks are roughly even in size.
+A large `Markup` child goes out whole, in whichever chunk it falls into.
 
-What it gives up is worth choosing rather than defaulting into:
-the total length is not known until the walk ends,
-and once the first chunk has been handed on there is no taking it back,
-so a failure partway through a tree can no longer be turned into something else.
-`render` stays the default for that reason.
+Streaming costs about 20% more time than `render` for the same tree.
+In exchange, the client gets a first chunk sooner,
+and the process never holds the whole page as one string.
+
+`render` is still the default choice, because streaming gives up two things:
+
+- You don't know the total length until the last chunk.
+- You can't take back a chunk you have sent.
+  If rendering fails partway, it is too late to send an error page instead.
 
 ## Caching is yours, not this layer's
 
-Every element is a hashable value,
-and the hash of a subtree is the hash of its strings and its children's hashes,
-so a tree is content-addressed for free.
-On CPython 3.14 a tuple caches its own hash,
-so hashing a tree costs one traversal and every hash after
-that is a pointer chase.
+`without-html` has no render cache.
+Because a tree is hashable, you might reach for one keyed on the tree,
+but it is usually the wrong tool, for two reasons:
 
-That makes a render cache easy to reach for, and mostly the wrong tool.
-Building a tree costs more than rendering it,
-so memoizing the render half is memoizing the smaller half,
-and a dict hit on a rebuilt-but-equal subtree still pays a full recursive `==`
-to confirm the key.
-Cache at the component boundary instead, where the key is the arguments:
-a small tuple that hashes in nanoseconds rather than a tree
-that hashes in hundreds of microseconds.
+- Building a tree costs more than rendering it,
+  so caching only the render saves the smaller half.
+- To look up a rebuilt tree that equals the cached one,
+  the dictionary compares the two trees in full.
+
+Hashing itself is cheap after the first time.
+Since CPython 3.14 a tuple caches its own hash,
+so only the first hash of a tree walks all of it.
+
+### Cache components on their arguments
+
+Cache the component function instead:
 
 ```python
 @cache
@@ -398,33 +413,41 @@ def sidebar(tier: str) -> Element:
     return nav(cls="sidebar", children=[...])
 ```
 
-What the component hands back is then a second choice, and a real trade:
+The key is then a small tuple of arguments, which hashes in nanoseconds.
+A tree takes hundreds of microseconds.
+A hit also skips building the tree,
+which a cache keyed on the tree would have to do first to have a key at all.
 
-- **Return the `Element`** and a hit skips construction, the larger half,
-  while the result stays a value anything can still walk, hash, transform,
-  or render more than once.
-  This is the option that keeps what the tree is for.
-- **Return `Markup`** (`Markup(render(...))`) and a hit skips rendering too,
-  so a cached subtree costs a few hundred nanoseconds against the hundreds
-  of microseconds to rebuild and re-render it.
-  The price is that the result is opaque: it drops into a tree
-  as an ordinary child, and nothing can look inside it again.
+Caching on arguments also lets you choose how much to cache.
+If a row is mostly stable around one volatile field,
+split the row into components and cache the stable one.
 
-Take the second only where nothing downstream needs the structure.
-Either way the cached value is safe to share across requests
-and render repeatedly, because an element is immutable
-and a `Markup` is a string; there is no defensive copy to make
-and no way for one caller's page to disturb another's.
+### Cache an `Element` or a `Markup`
 
-Use an unbounded `@cache` only where the key space is bounded.
-Where it is not, reach for a bounded cache,
-and note that eviction bookkeeping is several times a plain dict lookup,
-so keep it at component boundaries rather than at every node.
+A cached component can return either type:
 
-Nothing about this is limited to static markup.
-A row rendered from the database,
-identical for every viewer over a window shorter than the data changes in,
-is the same shape with a time bound on it:
+- **An `Element`** skips building the tree, the larger half of the work.
+  Other code can still walk, hash, transform,
+  or render the result more than once.
+- **A `Markup`**, from `Markup(render(...))`, skips rendering too.
+  A hit costs a few hundred nanoseconds,
+  against hundreds of microseconds to rebuild and render the subtree.
+  The result is an ordinary child, but nothing can look inside it.
+
+Return `Markup` only where nothing downstream needs the structure.
+Both types are immutable, so requests can share a cached value
+without copying it.
+
+### Bound the cache
+
+Use an unbounded `@cache` only where the set of possible arguments is bounded.
+Otherwise use a bounded cache.
+Its eviction bookkeeping costs several times a plain dictionary lookup,
+so cache whole components rather than every node.
+
+You can also cache content that changes, by adding a time limit.
+This example uses [`cachetools`](https://cachetools.readthedocs.io/)
+for a database row that every viewer sees the same way:
 
 ```python
 @dataclass(frozen=True)
@@ -438,29 +461,16 @@ def run_row(run: Run) -> Element:
     return tr(attrs={"id": run.id}, children=[td(children=run.id), td(children=run.status)])
 ```
 
-`Run` is frozen, so it hashes, so it *is* the key:
-two requests that fetched the same row share the subtree built from it,
-and a row whose data changed misses on its own.
-
-The axis that decides where a cache goes is not static against dynamic.
-It is whether the key can be named *before* the tree is built.
-A component is a function of its arguments, so the answer is almost always yes,
-and then caching on those arguments dominates caching on the tree:
-the key is small, and a hit skips the construction a tree-keyed cache would have
-to do first in order to have a key at all.
-
-Caching on the arguments also leaves the granularity with you.
-When a row is mostly stable around one volatile field,
-decompose it and cache the stable part;
-a cache keyed on nodes would take the whole row as it found it.
+`Run` is frozen, so it is hashable and can be the cache key.
+Two requests that fetch the same row share one subtree,
+and a row whose data changed misses the cache.
 
 ## What it costs
 
-Measured by `just bench-render`,
-which times every renderer over the same workloads and fails
-unless they all produce byte-identical output.
-Numbers are from one machine and will not be yours;
-the ratios travel better than the absolutes.
+`just bench-render` times each renderer over the same workloads,
+and fails unless they all produce byte-identical output.
+These numbers come from one machine,
+so rely on the ratios more than the absolute times.
 
 | | 1,000-row table | 200-card page | ns per element |
 |---|---|---|---|
@@ -469,20 +479,18 @@ the ratios travel better than the absolutes.
 | `without-html` | 3.91 ms | 0.85 ms | ~720-1,050 |
 | htpy | 18.6 ms | 5.49 ms | ~3,600-6,800 |
 
-So a node tree costs about four times what writing the string by hand does
-on table-shaped markup and five and a half on an attribute-heavy page,
-and two to three times a compiled template.
-For a console page rendered in single-digit milliseconds
-against a database query and a network round trip, that disappears.
-But it is worth being exact about where the cost goes and what it is for,
-because the obvious answer is wrong.
+A node tree costs about four times what hand-written f-strings do on the table,
+and about five and a half times on the attribute-heavy page.
+It costs two to three times what a compiled template does.
+Compare that with what else the request does:
+a page that renders in a few milliseconds might also wait
+for a database query and a network round trip.
 
 ### The cost is the tree, not the walk
 
-Split the work and the comparison inverts:
-rendering an already-built tree is *faster*
-than a compiled Jinja template rendering the same table.
-All of the difference, and more, is in building the tree.
+`just bench-render --phases` times building and rendering separately.
+Rendering a tree that is already built is _faster_
+than rendering the same table from a compiled Jinja template:
 
 | | 1,000-row table |
 |---|---|
@@ -490,94 +498,80 @@ All of the difference, and more, is in building the tree.
 | `without-html`, render the built tree | 1.48 ms |
 | Jinja2, render a compiled template | 1.72 ms |
 
-From `just bench-render --phases`, which times the halves separately,
-so they do not sum to the table above.
+The phases are timed in a separate run,
+so they don't add up to the total in the first table.
 
-Jinja is not faster because compiled code beats a tree walk.
-It is faster because its compiler already did the structural work:
-a template collapses to constants like `yield '</td><td>'`,
-where a closing tag, an opening tag
-and both tag names have been folded into one string at compile time.
-That happens once per process.
-We rediscover the same boundary on every request,
-by allocating an element and walking it.
+Jinja's advantage comes from work its compiler does once per process.
+It folds constant markup together, so a closing tag and the next opening tag
+become one string, such as `yield '</td><td>'`.
+`without-html` allocates an element and walks it on every request instead.
 
-Which means the lever is building less often rather than walking faster.
-Hoisting a static subtree to module scope, or memoizing a component to `Markup`,
-is the same constant-folding Jinja's compiler does,
-by hand and under your control.
-It is why the caching section above matters more
-than any change to the renderer.
+To make a page faster, therefore, build less often.
+You can move a static subtree to module scope,
+or cache a component that returns `Markup`.
+Both do by hand what Jinja's compiler does,
+and [caching components](#cache-components-on-their-arguments)
+matters more than any change to the renderer.
 
 ### What the cost buys
 
-Not speed.
-And not, by itself, the split at the top of this page:
-rendering a component whole or on its own as a fragment,
-and two components composing without either knowing it,
-follow from a component being a function that returns a value.
-A function returning `Markup` is also a function returning a value,
-and would buy all of that with no tree and no build cost,
-settling escaping when the component returns rather than when the page renders.
+The tree doesn't buy speed.
+It also isn't what makes components compose, or lets you render one alone.
+Those follow from a component being a function that returns a value,
+and a function that returns `Markup` is one too.
+It would need no tree,
+and it would escape its content when the component returns.
 
-What the tree buys is everything that needs the markup to still be *structured*
-after the component has returned: holding a cached subtree
-that can still be composed into a larger page rather than only pasted into one,
-walking a document with `with_attributes` to add a nonce to every `<script>`,
-asserting on shape rather than on text in a test,
-or rendering the same tree to something that is not HTML.
-It is the difference between a layer that hands you an answer and one
-that hands you something you can still ask questions of.
+The tree pays for itself when something needs the structure
+after the component has returned:
 
-That is optionality,
-and it is worth being plain that this layer stops at handing it over:
-the diffing, transforming, and asserting are things you do with a tree, above,
-not things done for you here.
-The build cost is the premium on the option.
-If you will never open the box,
-a function returning `Markup` is the cheaper design
-and nothing here will beat it;
-the bet is that having somewhere to stand is worth more,
-over the life of an application, than the milliseconds it costs to stand there.
+- composing a cached subtree into a larger page and transforming the result
+- walking a document with `with_attributes` to add a nonce to every `<script>`
+- asserting on structure rather than text in a test
+- rendering the same tree to something that isn't HTML
+
+`without-html` gives you the tree and the functions to read and change it,
+but the transforms and assertions are yours to write.
+If you will never need the structure,
+a function returning `Markup` is the cheaper design.
+`without-html` bets that, over the life of an application,
+having the structure is worth the milliseconds it costs.
 
 ### Properties worth knowing when the page gets large
 
-- **Cost is linear in elements, and the collector is what bends it.**
-  Across the sweep `just bench-render --scaling` runs,
-  per-element cost climbs about 30% from 100 to 10,000 rows, and about half
-  that with `--gc-off`, because a growing live tree is a growing thing to scan.
-  A long-running server is the workload the default thresholds suit least,
-  so we recommend tuning the collector at startup with
+- **Garbage collection makes large trees cost more per element.**
+  From 100 to 10,000 rows, `just bench-render --scaling`
+  shows the cost per element rising by about 30%.
+  With `--gc-off` it rises by about half that,
+  because the collector has more live objects to scan as the tree grows.
+  In a long-running server, we recommend tuning the collector at startup with
   [`gc.set_threshold`](https://docs.python.org/3/library/gc.html#gc.set_threshold).
 - **Attributes are the expensive part.**
   An element with two attributes costs roughly twice one with none,
-  because each attribute is a name check and an escape scan.
-  Both are already about as cheap as Python allows:
-  the name check is one set membership for a name seen before,
-  and the escape is a guarded containment scan, which beats both `str.translate`
-  and a regex pre-guard by several times on real values.
+  because each attribute needs a name check and an escape scan.
+  Neither has much room to get faster.
+  The name check is one set lookup for a name seen before.
+  The escape first tests whether the value contains a special character,
+  which beats both `str.translate` and a regular expression by several times
+  on real values.
 
 ## What this deliberately does not do
 
 - **No template language.**
-  Markup is Python, so there is no loader, no search path,
-  no autoescape setting, and no second syntax to learn.
-  What it costs is real: a designer cannot edit a template file,
+  Markup is Python, so there is no loader, search path, autoescape setting,
+  or second syntax.
+  The cost is that a designer can't edit a template file,
   and complex bespoke markup reads worse in Python than in HTML.
 - **No components with lifecycle, state, or hooks.**
   A component is a function of its arguments.
-  Anything stateful belongs above this layer.
+  Anything stateful belongs in your application.
 - **No render cache.**
-  Elements are hashable values, so one could key a cache on any subtree,
-  and this layer does not:
-  the cheaper form of the same idea belongs in the application,
-  at the component boundary,
-  where a hit skips building the tree as well as rendering it.
+  [Caching a component on its arguments](#caching-is-yours-not-this-layers)
+  skips building the tree as well as rendering it.
 - **No diffing, patching, or client runtime.**
-  The tree is what they would be built on, and that is a layer above this one.
+  You could build them on the tree, in a package of their own.
 - **No CSS, no widgets, no layout.**
   The browser has those.
-  `cls` takes complete class names,
-  which is also what a scanner like Tailwind's needs in order to see them:
-  build class names as whole strings rather than assembling them from fragments,
-  since `f"text-{colour}-500"` is invisible to it.
+  If you use a class scanner such as Tailwind's, write class names whole.
+  The scanner can't see a name assembled from fragments,
+  such as `f"text-{colour}-500"`.

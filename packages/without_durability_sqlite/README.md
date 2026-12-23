@@ -1,8 +1,10 @@
 # without-durability-sqlite
 
-[`without-durability`](https://pypi.org/project/without-durability/)'s two
-interfaces over one SQLite file.
-No server, and no third-party dependency: the driver is in the standard library.
+This package implements the two interfaces of
+[`without-durability`](https://pypi.org/project/without-durability/)
+in one SQLite file.
+It needs no server and no third-party driver,
+because Python's standard library includes `sqlite3`.
 
 ```python
 from without_durability_sqlite import SqliteCheckpointer, SqliteDurable, SqliteScheduler, connect, migrate
@@ -14,37 +16,25 @@ durable = SqliteDurable(SqliteCheckpointer(database), SqliteScheduler(database))
 await database.aclose()
 ```
 
-It is the smallest thing
-that still meets every requirement the interface states,
-which is the clearest way to say what the interface is for:
-a durable workflow does not need a cluster, a database server, or a dependency.
-
-Two questions the other stores have to answer carefully settle themselves here.
-There is one writer at a time by construction,
-so `BEGIN IMMEDIATE` takes the write lock for the whole transaction
-and the fence check and the write it guards cannot be interleaved:
-Postgres needs a row lock on the claim to get that and Redis needs a Lua script,
-while here the transaction *is* the exclusion.
-And there is nothing to co-locate, because the datastore is a file,
-so `transact`, `arrive`,
-and `deliver` reach every table an application keeps in it.
-That last one is the same guarantee DBOS gets from Postgres,
-for an application that never needed Postgres.
-
-What it costs is the shape of the whole thing: one machine.
-Every process sharing this store shares a filesystem,
-so the exclusion holds across the processes on one box and not across a fleet.
-That is the deployment this is for rather than a defect to apologise for:
+Use it when every process that runs your workflows is on one machine:
 a CLI that resumes, a desktop app, an agent on a laptop,
-a single node that would rather not run Postgres to remember what it was doing.
+or a single node that would rather not run Postgres.
+Every process that shares this store shares a filesystem,
+so use another store when you add a second machine.
+
+SQLite admits one writer at a time,
+so a transaction is all the exclusion that a guarantee needs.
+The datastore is one file,
+so a step can commit its record together with a write to any table in that file.
+DBOS gets the same guarantee from its SQL database.
+
+It needs SQLite 3.42 or newer.
+Close the database with `aclose`, never with `connection.close()`,
+which can crash the process while a statement is still running.
 
 See the
 [`without-durability-sqlite` guide](https://without.help/without-durability-sqlite/)
-(with the
-[API reference](https://without.help/without-durability-sqlite/reference/))
-for the statements,
-why `connect` pays the fsync that the usual WAL advice trades away,
-why an effect here is a synchronous callback
-where the Postgres store's is `async`,
-how the blocking driver is kept off the event loop,
-and why closing goes through `aclose` rather than the connection.
+for the statements, why an effect is a synchronous callback,
+what `connect` configures, and the known gaps.
+The [API reference](https://without.help/without-durability-sqlite/reference/)
+has every signature.

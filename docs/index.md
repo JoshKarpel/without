@@ -1,97 +1,105 @@
 # without
 
-A decoupled-IO substrate for connecting streams of events
-to stateful processors backed by contexts,
-aiming for maximum concurrency from testable, dependency-injected code.
-I/O is not banned, it is separated into the right abstractions
-(sources at the edge, behaviors via `sample`,
-effects contained in a processor's step) so the parts stay reusable.
+`without` is a family of small Python packages for building asyncio programs
+out of streams of events and the stateful processors that consume them.
+This page describes the idea they share, and lists the packages.
 
 ## The bet
 
-Python has many frameworks with similar-but-subtly-different shapes (ASGI apps,
-Kafka consumers, asyncio protocols, config reloaders)
-that do not interoperate because none of them names the shared lower layer.
-`without` names that layer as a narrow interface, so the pieces compose.
-It is meant to feel like a library (your control flow stays visible)
-rather than a framework.
+ASGI apps, Kafka consumers, asyncio protocols, and config reloaders
+have similar shapes, and you can't plug one into another,
+because none of them names the layer they share.
+`without` names that layer as a narrow interface.
+Pieces written independently then compose,
+and your own code keeps the control flow, as it would with a library.
 
-The [Philosophy](philosophy.md) page rests on one idea:
-an ecosystem of thin layers with narrow interfaces,
-where every boundary is a value you can hold, so you meet one altitude,
-descend when you need to, and can replace a layer without rewriting the rest.
-The stateful stream processor is the vocabulary those layers speak,
-which is what keeps the interfaces between them narrow.
-Read it first to get the mindset the code is shaped around.
+I/O is kept out of the logic rather than banned.
+Sources produce events at the edge of the program,
+long-lived state is read as its latest value,
+and an effect completes inside the step that starts it.
+You can test each part by passing it different arguments.
+
+The [Philosophy](philosophy.md) page makes the case for the design:
+thin layers that you can use, combine, and replace one at a time.
 
 ## The substrate
 
-Three types carry the whole model (`without_streams.interfaces`):
+Three types in `without_streams.interfaces` carry the whole model:
 
-- A `Stream[T]` is an asynchronous sequence of values:
-  the one shape every connection takes, whoever does the I/O.
-  A socket, a file watcher, a clock, and an in-memory list are all just streams.
-- A `Processor[In, Out]` transforms a stream of inputs into a stream of outputs.
-  It is the only node type and the only thing a user writes.
-- A `Context[T]` is a stream viewed as its latest sampled value:
-  `current()` reads the latest and never blocks, the way long-lived state
-  (config, a pool) is read.
+- A `Stream[T]` is an asynchronous sequence of values.
+  A socket, a file watcher, a clock, and an in-memory list are all streams.
+- A `Processor[In, Out]` turns a stream of inputs into a stream of outputs.
+  It is the only kind of node, and the only thing you write.
+- A `Context[T]` is a stream viewed as its latest value.
+  `current()` returns that value and never blocks,
+  which is how you read long-lived state such as config or a connection pool.
 
 ## The packages
 
-This is a [`uv`](https://docs.astral.sh/uv/) workspace of flat,
-version-locked packages.
-Each is its own top-level import.
+Each package has its own top-level import, and all of them share one version.
 
-- [`without-async`](without-async/index.md):
-  the asyncio primitives everything else is built from,
-  speaking only the standard library.
+The model, and what it is built from:
+
 - [`without-streams`](without-streams/index.md):
-  the substrate interfaces every plugin speaks, and the stream connectors.
-- [`without-watch`](without-watch/index.md):
-  a file watcher, a stream of settled batches of changes under a set of roots,
-  over the operating systems' own interfaces through `ctypes`.
-- [`without-subprocess`](without-subprocess/index.md):
-  a command in a process group of its own, stopped tree and all,
-  and restarted on each trigger.
+  the three types above, and the functions that connect them.
+- [`without-async`](without-async/index.md):
+  asyncio primitives such as scoped background tasks and bounded concurrency.
+
+HTTP:
+
+- [`without-http`](without-http/index.md):
+  an ASGI server and an HTTP client,
+  over the `h11`, `h2`, and `wsproto` protocol libraries.
 - [`without-asgi`](without-asgi/index.md):
-  adapters that turn an ASGI app's `receive`/`send` into typed event streams
-  and back, in both directions.
+  adapters that turn an ASGI app's `receive` and `send`
+  into typed event streams, and back.
 - [`without-web`](without-web/index.md):
-  an opinionated HTTP/WebSocket router with trie matching, typed path params,
-  mounting, scoped middleware, exception handlers, and OpenAPI.
-- [`without-cli`](without-cli/index.md):
-  command-line parsing as values, with typed tokens that are the parse,
-  the help, and the read at once, and options that read the environment
-  and secret mounts through the same validation.
-- [`without-http`](without-http/index.md): an `asyncio` ASGI server
-  and HTTP client built on the sans-IO `h11`/`h2`/`wsproto` state machines.
-- [`without-html`](without-html/index.md): HTML as immutable Python values,
-  with escaping and HTML's own constraints carried in the types.
+  an HTTP and WebSocket router with typed path parameters, mounting,
+  middleware, exception handlers, and OpenAPI.
+
+HTML and sites:
+
+- [`without-html`](without-html/index.md):
+  HTML as immutable Python values,
+  with escaping and HTML's own constraints in the types.
 - [`without-markdown`](without-markdown/index.md):
-  markdown into `without-html` trees,
-  with one replaceable function per node type deciding its HTML.
+  Markdown into `without-html` trees,
+  with one replaceable function per node type.
 - [`without-site`](without-site/index.md):
   a static site as a mapping from URL paths to bytes,
-  which your own script builds and this package checks, precompresses,
-  tells its host how to serve, writes,
-  and serves with live reload while you edit it.
+  which your own script builds and this package checks, writes, and serves.
+
+Workflows:
+
 - [`without-dag`](without-dag/index.md):
-  bounded-concurrency execution of DAG-shaped async workflows,
-  liftable straight into a `Processor`.
+  runs a graph of async steps with bounded concurrency.
 - [`without-durability`](without-durability/index.md):
-  durable workflows over a checkpoint any process can read,
-  with the store interfaces that make one writer at a time enforceable.
-  Its stores are [Redis](without-durability-redis/index.md),
+  workflows that survive a crash, by recording each step in a checkpoint.
+  The checkpoint lives in [Redis](without-durability-redis/index.md),
   [Postgres](without-durability-postgres/index.md),
-  and [SQLite](without-durability-sqlite/index.md).
+  or [SQLite](without-durability-sqlite/index.md).
+
+Commands, processes, and logs:
+
+- [`without-cli`](without-cli/index.md):
+  command-line parsing, where one typed value is the parse, the help,
+  and the read.
+- [`without-watch`](without-watch/index.md):
+  a stream of settled batches of file changes,
+  and a command that reruns on each.
+- [`without-subprocess`](without-subprocess/index.md):
+  runs a command, stops its whole process tree, and restarts it on a trigger.
+- [`without-logging`](without-logging/index.md):
+  standard library log records as immutable values,
+  filtered and enriched by processors.
 
 The [package dependency graph](architecture/package-graph.md)
-is derived from the declared dependencies, and each package's API reference
-(its `Reference` page, e.g. [`without-streams`](without-streams/reference.md))
-is recovered from the source docstrings.
+shows which packages depend on which.
 
 ## Installing
+
+Install the packages you need.
+Each one brings in the packages it depends on.
 
 ```bash
 pip install without-streams   # the substrate interfaces
@@ -106,14 +114,13 @@ just test        # start the services in compose.yaml, then mypy + pytest
 just docs        # serve this site with live reload
 ```
 
-A few tests drive a real backing service rather than a fake.
-`just test` starts the services in `compose.yaml`
-with [docker](https://www.docker.com) or [podman](https://podman.io),
-whichever it finds, and stops them again when it exits;
-install either to run those tests, or let them skip.
+Some tests need a real Redis or Postgres.
+`just test` starts both from `compose.yaml`
+with [Docker](https://www.docker.com) or [Podman](https://podman.io),
+whichever it finds, and stops them when it exits.
+If you have neither installed, those tests are skipped.
 
-For contributing to `without` itself,
-see the [Releasing](contributing/releasing.md)
-runbook for how the workspace is versioned and published,
-and the [Mutation testing](contributing/mutation-testing.md)
-guide for driving each package's suite to zero surviving mutants.
+The contributing pages cover
+[how the repository is laid out](contributing/workspace-layout.md),
+[how the packages are released](contributing/releasing.md),
+and [how to run mutation tests](contributing/mutation-testing.md).

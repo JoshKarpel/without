@@ -1,18 +1,15 @@
 # without-logging
 
-A `without` pipeline for logs.
-Logger calls (yours and every third-party library's)
-ultimately produce a stream of records;
-this package parses each one into an immutable `Record` value,
-lets you filter and enrich them as ordinary processors,
-and drains the result into a sink you own.
+`without-logging` turns logger calls,
+yours and every third-party library's, into a stream of records.
+It parses each one into an immutable `Record`,
+which you filter and enrich with ordinary processors
+and drain into a sink you own.
 
-The two stdlib logging pain points it targets:
-the impenetrable, mutable, noun-heavy configuration,
-and the monolithic handlers that bundle unrelated decisions (when to flush,
-how to rotate, how to format) into one object.
-Here a record is a value, each stage is a `Processor`,
-and the sink is whatever you compose.
+It replaces two parts of stdlib `logging` that are hard to work with:
+the mutable, global configuration,
+and handlers that bundle unrelated decisions (when to flush, how to rotate,
+how to format) into one object.
 
 ```python
 import logging
@@ -31,23 +28,24 @@ async with capture(pipeline):  # attaches to the root logger for the block
     logging.getLogger("app").warning("disk almost full", extra={"free_pct": 3})
 ```
 
-`capture` is the one impure piece: it activates a handler on the root logger,
-turns the pushed records into a `Stream`,
-and runs your pipeline against them for the life of the block.
-Everything upstream of the sink is pure and testable
-without touching the logging machinery.
+`capture` is the only impure piece.
+It attaches a handler to the root logger for the duration of the block,
+and runs your pipeline over the records that arrive.
+You can test the processors in the pipeline without any logging machinery.
 
-To write to a file without paying a thread hop per line,
-`without-streams`' `offload` runs a blocking writer
-on a single dedicated thread, fed by a queue that delivers items in bursts
-(so the writer flushes when it catches up, with no flush-frequency knob).
-Writers are named by destination:
-`to_rotating_file` writes to a file (owning the byte count and clock,
-rotating on any combination of size (`max_bytes`), a relative interval
-(`max_age`), and absolute wall-clock boundaries (`schedule=at_times(...)`)),
-and `to_stream` writes to a caller-owned text stream (`sys.stderr`,
-a socket) without closing it.
-Both take strings (render a `Record` to text with a `from_map` in front):
+## Writing to a file
+
+`offload`, from `without-streams`, runs a blocking writer on one thread,
+so the event loop doesn't wait on the disk.
+The writer flushes each time it catches up with its queue.
+
+- `to_rotating_file` writes to files it owns, and rotates on any combination
+  of size (`max_bytes`), age (`max_age`), and times of day
+  (`schedule=at_times(...)`).
+- `to_stream` writes to a text stream you own, such as `sys.stderr`,
+  and never closes it.
+
+Both take strings, so a `from_map` in front of them renders each `Record`:
 
 ```python
 from datetime import timedelta
@@ -63,8 +61,8 @@ async with offload(writer) as sink:
         ...  # WARNING+ records written off the event loop, rotated by size and time
 ```
 
-See the [`without-logging` guide](https://without.help/without-logging/)
-(with the [API reference](https://without.help/reference/without_logging/))
-for the design narrative: why stdlib becomes a one-way source,
-why filtering is just the core `from_selector` builder,
-and where fan-out to multiple sinks slots in.
+The [`without-logging` guide](https://without.help/without-logging/)
+covers per-request context, JSON and console rendering,
+dropped records, and writing to several sinks.
+The [API reference](https://without.help/without-logging/reference/)
+lists every name the package exports.

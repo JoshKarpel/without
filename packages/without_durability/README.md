@@ -1,11 +1,11 @@
 # without-durability
 
-Durable workflows built on the observation
-that once a workflow's state is a **checkpoint any process can read**,
-most of a workflow engine stops being necessary.
-A workflow is an ordinary async function whose effects are named;
-resuming means calling it again;
-each step it reaches hands back what is already recorded instead of running.
+This package makes an async workflow durable:
+if the process running it dies,
+another process can continue from where it stopped.
+Each step's result is saved in a **checkpoint**, a record that any process can read.
+To resume a workflow, you call the function again.
+A step that is already recorded returns its saved result instead of running.
 
 ```python
 from without_durability import Blocked, Completed, MemoryCheckpointer, Run, Sleeping, claimed, resume
@@ -34,73 +34,54 @@ match await resume(await claimed(checkpointer, "order-42"), checkpointer, fulfil
         ...  # nothing to schedule; `arrive` at any of `keys`, or `deliver` a message
 ```
 
-A pass comes back as one of those three rather than raising the suspensions,
-so what to do next is a `match` a type checker can tell you is incomplete.
-`Blocked` carries *every* branch that stopped rather than a representative,
-because a fan-out is blocked on all of them at once
-and any one of the writes advances it.
-Inside the workflow a suspension is still an exception,
-because that is how you stop in the middle of straight-line code;
-`resume` is the boundary where it becomes a value.
+Each call to `resume` is one pass over the workflow,
+and returns one of those three values.
+A type checker can then tell you when your `match` misses a case.
+`Blocked` lists every branch that is waiting,
+because a write to any one of them lets the workflow advance.
 
-`run.awaiting` is one named value from outside, written once.
-For input a workflow cannot name in advance there is an inbox instead:
-`deliver` appends a message and makes the workflow ready,
-`run.receive` reads past a cursor and lands in `Blocked.listening`
-when there is nothing new, and an entry is an ordinary checkpoint record,
-so it renders out of `load` and forks by being copied like anything else.
+`run.awaiting` waits for one named value, which is written once.
+For a sequence of messages that the workflow can't name in advance, use its inbox:
+`deliver` appends a message,
+and `run.receive` reads the messages that arrived after the last one it took.
+The workflow holds that position, and passes it to each call.
 
-Each read names a parser because a step hands back what the *store* holds,
-not what its effect returned: the value has been through a codec,
-so a step returning a tuple is handed a list on the pass that ran it.
-A parser makes the return type something a function proved rather
-than something a `cast` asserted.
+Each read takes a parser, such as `as_text`,
+because a step returns what the store holds and not what its effect returned.
+With the default codec, for example, a tuple comes back as a list.
 
-There is no server here and no engine.
-What there is instead is an interface,
-and the interface is where the interesting part lives.
+## Choose a store
 
-A protocol of `load`
-and `record` is too weak to run a workflow safely at any scale,
-because it cannot say "only if nobody else is running this" or "only
-if I am still the one who may write".
-So `Checkpointer` states the requirements
-and an implementation says how it meets them:
-`claim` grants at most one live pass
-and issues strictly increasing fencing tokens,
-`record` refuses a write from a superseded pass
-and never overwrites a recorded step.
-That is the same problem Temporal answers with a server
-and DBOS answers by requiring Postgres; here it is stated as an interface,
-so a deployment brings whatever store it already runs.
-`Scheduler` is the other half of a workflow's state, its right to run,
-and `Durable` is the pair plus the transitions that have to cross both at once.
+Two processes must not run the same workflow at once,
+and a process that has been replaced must not write.
+Temporal enforces that with a server, and DBOS with a SQL database.
+Here, the `Checkpointer` interface states the requirements,
+and you pick a store that meets them:
 
-Stores live in their own packages,
-so this one depends on nothing but `without` and `without-dag`:
+- [`without-durability-redis`](https://pypi.org/project/without-durability-redis/)
+  uses Lua scripts.
+- [`without-durability-postgres`](https://pypi.org/project/without-durability-postgres/)
+  uses transactions.
+- [`without-durability-sqlite`](https://pypi.org/project/without-durability-sqlite/)
+  uses transactions on one file, with no server and no third-party driver.
 
-- [`without-durability-redis`](https://pypi.org/project/without-durability-redis/),
-  where each guarantee is a small Lua script
-- [`without-durability-postgres`](https://pypi.org/project/without-durability-postgres/),
-  where each is an ordinary transaction
-- [`without-durability-sqlite`](https://pypi.org/project/without-durability-sqlite/),
-  the same over one file, with no server and no driver
+This package installs no database driver.
+It includes `MemoryCheckpointer` and `MemoryScheduler`,
+so a test needs no container.
 
-`MemoryCheckpointer` and `MemoryScheduler` ship here too,
-so a test injects a dict rather than starting a container.
+## Run a graph, or a service
 
-The same interface carries a second mechanism:
-`run_durably` runs a `without-dag` `CompiledGraph` against it,
-recording each `(node key, result)` before pulling the next.
-A saga needs no third one,
-since a rollback is another graph run through the same call.
-`work(durable, body)` turns either into a running service,
-a pool of passes plus a timer,
-with backpressure that falls out of pulling one delivery per free slot.
+`run_durably` runs a [`without-dag`](https://pypi.org/project/without-dag/) graph
+against the same interface, and records each node's result as it finishes.
+A saga's rollback is another graph, run with the same call.
+
+`work(durable, body)` runs either kind of workflow as a service.
+It claims workflows as they become ready, wakes sleeping ones when they are due,
+and takes on new work only when it has a free slot.
 
 See the [`without-durability` guide](https://without.help/without-durability/)
-(with the [API reference](https://without.help/without-durability/reference/))
-for the full surface: the two mechanisms, the worker,
-`Run.transact` and the exactly-once step it buys,
-what each store can and cannot promise, and the gaps that keep this a substrate
-rather than a replacement for Temporal or DBOS.
+for both kinds of workflow, the worker,
+steps that run exactly once with `Run.transact`,
+and the gaps that keep this package from replacing Temporal or DBOS.
+The [API reference](https://without.help/without-durability/reference/)
+has every signature.
