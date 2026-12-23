@@ -47,7 +47,7 @@ def a_scope(
     )
 
 
-def a_websocket_scope(*, path: str, query: bytes = b"") -> WebsocketScope:
+def a_websocket_scope(*, path: str, query: bytes = b"", root_path: str = "") -> WebsocketScope:
     """The websocket half of `a_scope`, for the routes that take a handshake."""
     return WebsocketScope(
         asgi=_ASGI,
@@ -56,7 +56,7 @@ def a_websocket_scope(*, path: str, query: bytes = b"") -> WebsocketScope:
         path=path,
         raw_path=None,
         query_string=query,
-        root_path="",
+        root_path=root_path,
         headers=(),
         client=None,
         server=None,

@@ -40,6 +40,16 @@
 - **`without-site`**: the development server watches with `without-watch` in place of
   `watchfiles`, which the `dev` extra no longer installs, and builds on the watch's first
   batch rather than before watching, so a file saved during the first build is rebuilt.
+- **`without-web`**: `delegate` and `ws_delegate` pass `path` on whole and only extend
+  `root_path`, as ASGI specifies, where they removed the prefix from `path`. A `Router`
+  or a framework that follows the specification needs no change; an application of your
+  own that matches on `path` has to remove `root_path` from it first.
+- **`without-web`**: `url_for` percent-encodes the path it returns, so a value holding a
+  space, `?`, `#`, `%`, or a non-ASCII character links to the route it came from. Remove
+  any encoding you apply to its result, which would now encode twice.
+- **`without-http`**: when a server closes an HTTP/1.1 connection before its response is
+  complete, the client raises `ConnectionError`, as it does over HTTP/2, where it raised
+  `h11.RemoteProtocolError`. A malformed response still raises the h11 error.
 
 ### Removed
 
@@ -59,6 +69,15 @@
   loop was in the autolink plugin
   ([mdit-py-plugins#160](https://github.com/executablebooks/mdit-py-plugins/issues/160)),
   and the raised floor takes its fix.
+- **`without-web`**: `Router` and `WebsocketRouter` match below `root_path`, where every
+  request to an application served under one (uvicorn's `--root-path`) fell through to
+  the fallback.
+- **`without-web`**: `mount` and `with_middleware` keep the OpenAPI description of the
+  endpoints they wrap, which lost everything but the path and its parameters.
+- **`without-http`**: `subscribe` reconnects when an HTTP/1.1 server closes partway
+  through a chunked stream or before it answers a later attempt, where it raised.
+- **`without-cli`**: a `ValueError` from a factory passed to `into` rejects the command
+  line, naming the combined parameters, where it escaped `parse_argv`.
 
 ## 0.0.11
 

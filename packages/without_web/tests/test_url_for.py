@@ -3,8 +3,11 @@ from __future__ import annotations
 import re
 import uuid
 from enum import Enum
+from urllib.parse import unquote
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from without_asgi import HttpScope
 from without_asgi import Response
 from without_asgi import WebsocketInbound
@@ -70,6 +73,43 @@ def test_url_for_renders_a_uuid_parameter() -> None:
 
 def test_url_for_allows_slashes_in_a_catch_all() -> None:
     assert url_for(serve_file, {"rest": "a/b/c.txt"}) == "/files/a/b/c.txt"
+
+
+@pytest.mark.parametrize(
+    ("value", "rendered"),
+    [
+        ("a b", "a%20b"),
+        ("a?b", "a%3Fb"),
+        ("a#b", "a%23b"),
+        ("50%25", "50%2525"),
+        ("caf\xe9", "caf%C3%A9"),
+        # A path segment may carry these as they are (RFC 3986's `pchar`), so encoding
+        # them would only make a readable URL unreadable.
+        ("~a-b.c_d!$&'()*+,;=:@", "~a-b.c_d!$&'()*+,;=:@"),
+    ],
+)
+def test_url_for_percent_encodes_a_value_as_one_path_segment(value: str, rendered: str) -> None:
+    slug = path_param("slug", STR)
+    page = route(t"/pages/{slug}", get=_ok)
+    assert url_for(page, {"slug": value}) == f"/pages/{rendered}"
+
+
+def test_url_for_percent_encodes_a_catch_all_but_keeps_its_slashes() -> None:
+    assert url_for(serve_file, {"rest": "my docs/what?.txt"}) == "/files/my%20docs/what%3F.txt"
+
+
+def test_url_for_percent_encodes_a_literal_segment() -> None:
+    # A pattern is written decoded, since that is how the ASGI `path` it matches arrives.
+    assert url_for(mount("/caf\xe9 menu")(show_user), {"id": 5}) == "/caf%C3%A9%20menu/users/5"
+
+
+@given(st.text(min_size=1).filter(lambda value: "/" not in value))
+def test_a_server_decodes_what_url_for_renders_back_to_the_value(value: str) -> None:
+    slug = path_param("slug", STR)
+    page = route(t"/pages/{slug}", get=_ok)
+    rendered = url_for(page, {"slug": value})
+    assert rendered.isascii()
+    assert unquote(rendered) == f"/pages/{value}"
 
 
 def test_url_for_renders_an_enum_member_as_the_value_it_routes_on() -> None:

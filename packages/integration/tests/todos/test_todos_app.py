@@ -263,11 +263,11 @@ async def test_the_mounted_admin_middleware_gates_the_subtree() -> None:
     assert open_status == 200
 
 
-async def test_the_opaque_mount_sees_the_prefix_trimmed_scope() -> None:
+async def test_the_opaque_mount_is_told_where_it_is_mounted() -> None:
     app = todos_app(a_todo_list())
     async with running(app):
         _status, _headers, body = await _request(app, "GET", "/legacy/ping")
-    assert body == {"path": "/ping", "root_path": "/legacy"}
+    assert body == {"path": "/legacy/ping", "root_path": "/legacy"}
 
 
 def _dig(value: object, *keys: str) -> object:

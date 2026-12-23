@@ -532,10 +532,8 @@ and to choose which side wins when both set a header.
   The end of the stream, an `OSError`, or a timeout leads to a reconnect,
   whether it happens on the stream or on a later attempt.
   This is routine: a proxy might close every stream after 60 seconds.
-  There is one gap, over HTTP/1.1.
-  If the server closes the connection partway through a chunked response,
-  or before it responds to a later attempt,
-  `subscribe` raises `h11.RemoteProtocolError` instead of reconnecting.
+  A server that closes the connection partway through a response counts too,
+  because the client raises `ConnectionError` for it, which is an `OSError`.
 
 This is the only retry loop in `without-http`.
 A general `retry()` would have to invent a policy,

@@ -562,32 +562,44 @@ class _Http11Connection:
             self.send_error = exc
             self.close()
 
+    async def _next_event(self, timeout: Timeout) -> object:
+        """
+        The next event of the response, reading from the socket until there is one.
+
+        A server that closes partway through a response is a dropped connection,
+        so it raises `ConnectionError` as it does over HTTP/2,
+        and a caller that reconnects needs one `except` for both.
+        h11 raises the same `RemoteProtocolError` for that as for a malformed response,
+        and what separates them is whether the end of the stream is what provoked it.
+        """
+        while (event := self._conn.next_event()) is h11.NEED_DATA:
+            async with timeout.reading():
+                data = await self._reader.read(_BUFFER)
+            self._conn.receive_data(data)
+            if data:
+                continue
+            try:
+                return self._conn.next_event()
+            except h11.RemoteProtocolError as exc:
+                raise ConnectionError("the server closed the connection before its response was complete") from exc
+        return event
+
     async def read_head(self, timeout: Timeout = _NO_TIMEOUT) -> tuple[int, RawHeaders]:
         while True:
-            event = self._conn.next_event()
-            if event is h11.NEED_DATA:
-                async with timeout.reading():
-                    data = await self._reader.read(_BUFFER)
-                self._conn.receive_data(data)
-                continue
+            event = await self._next_event(timeout)
             if isinstance(event, h11.InformationalResponse):
                 continue
             if isinstance(event, h11.Response):
                 return event.status_code, tuple((bytes(name), bytes(value)) for name, value in event.headers)
-            # Unreachable: while a response is pending, h11 yields NEED_DATA, an
-            # InformationalResponse, or a Response, and raises (rather than returning a
+            # Unreachable: while a response is pending, h11 yields an
+            # InformationalResponse or a Response, and raises (rather than returning a
             # ConnectionClosed event) if the peer closes first. The guard stays as a
             # defensive backstop against an unexpected h11 event.
             raise ConnectionError("the server closed the connection before sending a response")  # pragma: no cover
 
     async def iter_body(self, timeout: Timeout = _NO_TIMEOUT) -> AsyncGenerator[bytes | ResponseTrailers]:
         while True:
-            event = self._conn.next_event()
-            if event is h11.NEED_DATA:
-                async with timeout.reading():
-                    data = await self._reader.read(_BUFFER)
-                self._conn.receive_data(data)
-                continue
+            event = await self._next_event(timeout)
             if isinstance(event, h11.Data):
                 # h11 annotates `data` as `bytes`, but every body reader hands each chunk
                 # over as a fresh `bytearray` sliced off its receive buffer, which nothing
@@ -599,8 +611,8 @@ class _Http11Connection:
                     yield ResponseTrailers(tuple((bytes(name), bytes(value)) for name, value in event.headers))
                 return
             else:
-                # Unreachable: the body phase yields only Data, EndOfMessage, or
-                # NEED_DATA; any other state (a truncated length-framed body) makes h11
+                # Unreachable: the body phase yields only Data or EndOfMessage;
+                # any other state (a truncated length-framed body) makes h11
                 # raise instead. The guard stays as a defensive backstop.
                 logger.warning(f"Truncating response body on an unexpected h11 event: {event!r}")  # pragma: no cover
                 return  # pragma: no cover

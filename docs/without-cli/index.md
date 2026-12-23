@@ -163,9 +163,11 @@ If you need more, or you want the values as one model,
 into one that calls `make` with their values.
 Otherwise bind tokens straight to handler parameters, which is shorter.
 
-If `make` can reject its input, have it raise an `ExtractionError`
-that names the parameter.
-`parse_argv` does not catch any other exception from `make`.
+If `make` raises a `ValueError`, the command line is rejected
+with a message that names every token you combined,
+since a check across several of them can't say which one is wrong.
+To name one, raise an `ExtractionError` with that `parameter`.
+Any other exception from `make` is a bug, and `parse_argv` lets it propagate.
 
 ## Sources: the environment and secret mounts, at the same boundary
 
@@ -319,8 +321,7 @@ one of three outcomes:
   such as `--help`.
 - `Rejected`: a bad command line, with a message and the relevant usage.
 
-It never exits or prints, and it does not raise for a bad command line
-(except from a [factory you pass to `into`](#combining-tokens-into-one-value)).
+It never exits or prints, and it does not raise for a bad command line.
 Every input is an argument, so a test needs no process, no `sys.argv`,
 no `os.environ`, and no filesystem.
 

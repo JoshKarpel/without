@@ -126,7 +126,7 @@ Several are easier to understand in a running application than on their own:
   `mount` puts the `/admin` prefix and an authorization check
   on each route under it.
   `delegate` hands everything under `/legacy` to another app,
-  with the prefix removed from the path.
+  with the prefix in `root_path`.
 - **Errors mapped to statuses.**
   Exception handlers turn `TodoNotFound` into a `404`,
   and input that fails to parse into a `422`.

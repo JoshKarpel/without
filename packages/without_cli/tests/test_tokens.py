@@ -174,3 +174,35 @@ class TestInto:
         # about how the command is documented.
         named = [p.name if isinstance(p, Positional) else p.canonical for p in combined.parameters]
         assert named == ["name", "--limit", "--loud"]
+
+    def test_a_value_error_from_the_factory_names_every_combined_parameter(self) -> None:
+        # The factory is the last step of parsing, and which of its inputs is at fault is
+        # exactly what a check across several of them cannot say.
+        def span(start: int, end: int) -> range:
+            if start > end:
+                raise ValueError("the start is after the end")
+            return range(start, end)  # pragma: no cover - this test only gives it a span it refuses
+
+        combined = into(span, argument("start", once(INT)), option(("-e", "--end"), once(INT)))
+        app = group("app", commands=(command("show", combined)(unreached),))
+        outcome = parse_argv(app, argv=["show", "7", "-e", "3"])
+        assert isinstance(outcome, Rejected)
+        assert outcome.message == "start, --end: the start is after the end"
+
+    def test_a_rich_rejection_from_the_factory_passes_through_untouched(self) -> None:
+        def refuse(start: int, end: int) -> range:
+            raise ExtractionError("must be positive", parameter="start")
+
+        combined = into(refuse, argument("start", once(INT)), argument("end", once(INT)))
+        app = group("app", commands=(command("show", combined)(unreached),))
+        outcome = parse_argv(app, argv=["show", "7", "3"])
+        assert isinstance(outcome, Rejected)
+        assert outcome.message == "start: must be positive"
+
+    def test_a_non_value_error_from_the_factory_is_not_a_usage_error(self) -> None:
+        def explode(start: int) -> int:
+            raise TypeError("a bug, not a bad argument")
+
+        app = group("app", commands=(command("show", into(explode, argument("start", once(INT))))(unreached),))
+        with pytest.raises(TypeError, match="a bug"):
+            parse_argv(app, argv=["show", "7"])

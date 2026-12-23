@@ -5,6 +5,7 @@ from collections.abc import Mapping
 import pytest
 from without_asgi import HttpScope
 from without_asgi import Response
+from without_asgi.routing import stack
 from without_web import INT
 from without_web import Body
 from without_web import HeaderParam
@@ -17,9 +18,11 @@ from without_web import Sequence
 from without_web import Single
 from without_web import buffered
 from without_web import describe
+from without_web import mount
 from without_web import openapi
 from without_web import path_param
 from without_web import route
+from without_web import with_middleware
 
 from .helpers import json_response
 
@@ -135,6 +138,18 @@ def test_openapi_renders_a_sequence_body_as_item_schema() -> None:
             "200": {"description": "streamed", "content": {"text/event-stream": {"itemSchema": {"type": "string"}}}}
         },
     }
+
+
+def test_openapi_keeps_the_description_of_a_mounted_route() -> None:
+    created = route("/things", post=_create)
+    router: Router[object] = Router(routes=(mount("/api")(mount("/v1", stack())(created)),), fallback=_fallback)
+    assert _operation(openapi(router), "/api/v1/things", "post") == _operation(_spec(), "/things", "post")
+
+
+def test_openapi_keeps_the_description_of_an_endpoint_behind_middleware() -> None:
+    behind = with_middleware(with_middleware(_create, stack()), stack())
+    router: Router[object] = Router(routes=(route("/things", post=behind),), fallback=_fallback)
+    assert _operation(openapi(router), "/things", "post") == _operation(_spec(), "/things", "post")
 
 
 def test_openapi_emits_path_params_for_a_non_describable_endpoint() -> None:

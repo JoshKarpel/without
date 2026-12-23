@@ -425,23 +425,34 @@ This also lets a package distribute a group of routes that link to each other.
 The package ships a factory `build(prefix, ...)` that builds and mounts them,
 and the application that uses the package picks the prefix.
 
-A route that has been through `mount` or `with_middleware`
-contributes only its path, methods, and path parameters to OpenAPI.
-Both functions wrap the endpoint in a plain function,
-which drops the summary, query, header, body, and response descriptions.
+A mounted route keeps the OpenAPI description of its endpoint.
+The description says nothing about the middleware,
+so if a prefix requires a header or can answer `401`,
+declare that on the endpoints under it.
 
 **When you cannot see the routes, use `delegate`.**
 `delegate(prefix, app)` hands every path under the prefix to another `HttpRouter`,
 such as a legacy or third-party application.
-The application receives the scope with the prefix removed from `path`
-and appended to
+The application receives the scope with the prefix appended to
 [`root_path`](https://asgi.readthedocs.io/en/latest/specs/www.html#http-connection-scope).
+`path` stays whole, because in ASGI `path` includes `root_path`.
 `mount` can add a prefix to a `delegate` as well:
 `mount("/admin")(delegate("/legacy", app))` sits at `/admin/legacy`,
-and the application sees its path without either part.
+and the application sees that as its `root_path`.
 
 `ws_mount` and `ws_delegate` do the same for WebSocket routes
 (see [WebSocket routing](#websocket-routing)).
+
+### Serving under a `root_path`
+
+If a server or a `delegate` sets `root_path`,
+the router removes it from the front of `path` and matches what is left.
+With a `root_path` of `/api`, a request for `/api/todos` matches the route `/todos`,
+so the routes don't change with where the application is deployed.
+Handlers still see the whole `path` in the scope.
+
+A `path` that doesn't start with `root_path` is matched as it is,
+because some servers and proxies remove the prefix themselves.
 
 ## Static files
 
@@ -642,10 +653,11 @@ That has three consequences:
   or if a parameter is missing or unknown.
   Only a `catch_all` value may contain a `/`.
 
-`url_for` does not percent-encode.
-A value such as `"a b?c"` appears in the path as written,
-so encode the result before you put it in a header or a link
-if its values can contain characters that a URL reserves.
+The result is percent-encoded, so you can put it straight into a link or a header:
+the value `"a b?c"` appears as `a%20b%3Fc`.
+It starts at the router's own root.
+If the application is served [under a `root_path`](#serving-under-a-root_path),
+put `scope.root_path` in front of it.
 
 `integration.todos` uses this in both directions.
 The `201` response of `create_todo` carries a URL built from `show_todo`,

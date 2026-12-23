@@ -235,9 +235,10 @@ fallback = handle(http_scope(), fn=not_found)
 
 def legacy(todos: TodoList, head: HttpScope) -> HttpHandler:
     """
-    An opaque `HttpRouter` mounted at `/legacy`: it never learns about its
-    mount point beyond the trimmed scope, echoing the prefix-stripped `path` and
-    the `root_path` the mount folded the prefix into.
+    An opaque `HttpRouter` mounted at `/legacy`.
+
+    It learns where it is mounted only from the scope,
+    so it echoes the whole `path` and the `root_path` that the prefix was appended to.
     """
 
     def handler(inputs: Stream[Inbound]) -> Stream[Outbound]:
@@ -317,7 +318,7 @@ todos_router: Router[TodoList] = Router(
         show_todo,
         admin(stats),
         # `/legacy` is an opaque app: its routes cannot be seen, so it is delegated
-        # to (handed the prefix-trimmed scope) rather than mounted transparently.
+        # to (and told its prefix through `root_path`) rather than mounted transparently.
         delegate("/legacy", legacy),
     ),
     fallback=fallback,

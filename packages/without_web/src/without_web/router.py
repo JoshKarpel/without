@@ -9,6 +9,7 @@ from string.templatelib import Template
 from typing import Protocol
 from typing import assert_never
 from typing import overload
+from urllib.parse import quote
 
 from without_asgi import HttpHandler
 from without_asgi import HttpRouter
@@ -131,6 +132,22 @@ class Reversible(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class _Behind[T, S, H]:
+    """
+    An endpoint with middleware over it, keeping the endpoint in reach.
+
+    A closure would run the same, but would hide the endpoint from `openapi`,
+    which looks through this to the description the endpoint carries.
+    """
+
+    endpoint: Endpoint[T, S, H]
+    middleware: Middleware[T, H, S]
+
+    def __call__(self, state: T, match: Match[S]) -> H:
+        return self.middleware(self.endpoint(state, match), state, match.scope)
+
+
+@dataclass(frozen=True, slots=True)
 class Route[T]:
     """
     A route: parsed path `segments` bound to one endpoint per HTTP method.
@@ -153,8 +170,11 @@ class Delegate[T]:
     An opaque HTTP sub-application delegated to at a literal-string prefix.
 
     The bring-your-own-app escape hatch: `target` (another `HttpRouter`, a legacy
-    app) is handed the prefix-trimmed scope (ASGI `root_path` semantics) and
+    app) is handed the scope with the prefix appended to `root_path`, and
     treated as a black box, since its routes cannot be seen, baked, or reversed.
+    `path` stays whole, because ASGI's `path` includes `root_path`:
+    a `Router` or a framework removes one from the other before it matches,
+    and an application that matches on `path` alone has to do the same.
     Transparent sub-apps whose routes you own use `mount(...)` instead, which
     bakes the prefix into the routes so they stay first-class values. The prefix
     is a plain `str`, hence a literal path with no parameter to bind.
@@ -210,12 +230,12 @@ def with_middleware[T, S, H](endpoint: Endpoint[T, S, H], *middleware: Middlewar
     with the request's scope. First argument is outermost, matching `stack`. Use it per
     method, e.g. `route("/admin", get=with_middleware(list_admins, require_auth))`;
     for a whole prefix, hand the middleware to `mount(...)`.
+
+    The endpoint keeps the OpenAPI description it carries.
+    What the middleware adds (a `401`, a required header) isn't in that description,
+    so declare it on the endpoint if clients need to know about it.
     """
-
-    def built(state: T, match: Match[S]) -> H:
-        return stack(*middleware)(endpoint(state, match), state, match.scope)
-
-    return built
+    return _Behind(endpoint, stack(*middleware))
 
 
 def _join(outer: str, inner: str) -> str:
@@ -298,7 +318,8 @@ def mount(prefix: str, *middleware: HttpMiddleware[object]) -> _Mount:
 
     Nesting composes (`mount("/api")(mount("/v1")(r))` -> `/api/v1/...`). For a
     sub-app whose routes you cannot see, use `delegate(...)` instead: an opaque app
-    cannot have a prefix baked in, so it stays a black box handed the trimmed scope.
+    cannot have a prefix baked in, so it stays a black box
+    told its prefix through `root_path`.
     """
     return _Mount(prefix, middleware)
 
@@ -364,20 +385,33 @@ def _method_not_allowed[T](methods: Mapping[str, HttpEndpoint[T]]) -> HttpHandle
     return handler
 
 
-def _strip_mount(path: str, prefix: str) -> str:
-    # The sub-path an app mounted at `prefix` sees: `path` with the matched prefix
-    # segments removed. Trimming by *segment count* rather than raw string length keeps
-    # this consistent with the segment-wise, slash-insensitive matching: a request like
-    # `//legacy/foo` matches `delegate("/legacy")`, and a byte-length slice would leave a
-    # corrupted `y/foo` rather than the correct `/foo`.
-    remainder = split_path(path)[len(split_path(prefix)) :]
-    return "/" + "/".join(remainder) if remainder else "/"
+def _local_segments(path: str, root_path: str) -> tuple[str, ...]:
+    """
+    The segments of `path` below `root_path`, which are the ones a router matches.
+
+    ASGI's `path` includes `root_path`, whether a server set it or a `Delegate` did.
+    A `path` that doesn't start with `root_path` is matched whole,
+    because some servers and test clients pass a `path` that has already lost it.
+    """
+    segments = split_path(path)
+    if not root_path:
+        return segments
+    # Compare segments, not characters: `/api` is not a prefix of `/apis`,
+    # and `//legacy/ping` is below `/legacy` because matching ignores leading slashes.
+    mount = split_path(root_path)
+    return segments[len(mount) :] if segments[: len(mount)] == mount else segments
 
 
-def _remount(scope: HttpScope, prefix: str) -> HttpScope:
-    # ASGI root_path semantics: the sub-app sees the path with the mount prefix
-    # stripped and the prefix folded into root_path.
-    return replace(scope, path=_strip_mount(scope.path, prefix), root_path=scope.root_path + prefix)
+def _extended(root_path: str, prefix: str) -> str:
+    """
+    The `root_path` an application mounted at `prefix` sees.
+
+    Joined by segment, so that a prefix written with a trailing slash or no leading one
+    still gives a `root_path` that `path` starts with.
+    The root is spelled as the empty string, as a server spells it.
+    """
+    segments = (*split_path(root_path), *split_path(prefix))
+    return "/" + "/".join(segments) if segments else ""
 
 
 _NO_VALUES: Mapping[str, object] = frozendict({})
@@ -401,6 +435,11 @@ def url_for(route: Reversible, values: Mapping[str, object] = _NO_VALUES) -> str
     converter would reject, one that does not round-trip, or a single-segment value
     containing `/` raises, as does a missing or unknown parameter. A `catch_all`
     segment is the one place `/` is allowed.
+
+    The result is percent-encoded, so it can go into a link or a `location` header,
+    and a server decodes it back to the values given.
+    It starts at the router's own root: an application served under a `root_path`
+    has to put `scope.root_path` in front of it.
     """
     return _render_path(route.segments, values)
 
@@ -415,14 +454,19 @@ def _render_path(segments: tuple[Segment, ...], values: Mapping[str, object]) ->
     return "/" + "/".join(_render_segment(segment, values) for segment in segments)
 
 
+# What RFC 3986 allows in a path segment as written (`pchar`),
+# beyond the letters, digits, and `-._~` that `quote` always leaves alone.
+_SEGMENT_SAFE = "!$&'()*+,;=:@"
+
+
 def _render_segment(segment: Segment, values: Mapping[str, object]) -> str:
     match segment:
         case Literal(text):
-            return text
+            return quote(text, safe=_SEGMENT_SAFE)
         case Param(name, converter):
-            return _render_value(name, converter, values[name], multi_segment=False)
+            return quote(_render_value(name, converter, values[name], multi_segment=False), safe=_SEGMENT_SAFE)
         case CatchAll(name, converter):
-            return _render_value(name, converter, values[name], multi_segment=True)
+            return quote(_render_value(name, converter, values[name], multi_segment=True), safe=_SEGMENT_SAFE + "/")
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -475,7 +519,7 @@ class Router[T]:
         return self.middleware(self._resolve(state, scope), state, scope)
 
     def _resolve(self, state: T, scope: HttpScope) -> HttpHandler:
-        found = walk(self.tree, split_path(scope.path))
+        found = walk(self.tree, _local_segments(scope.path, scope.root_path))
         if found is None:
             return self.fallback(state, Match(scope, {}))
         match found.leaf:
@@ -485,7 +529,7 @@ class Router[T]:
                     return _method_not_allowed(methods)
                 return endpoint(state, Match(scope, found.params))
             case Delegate(prefix, target):
-                return target(state, _remount(scope, prefix))
+                return target(state, replace(scope, root_path=_extended(scope.root_path, prefix)))
             case _ as unreachable:
                 assert_never(unreachable)
 
@@ -503,8 +547,9 @@ class WebsocketDelegate[T]:
     """
     The WebSocket sibling of `Delegate`: an opaque WebSocket app at a prefix.
 
-    Handed the prefix-trimmed scope and treated as a black box; transparent
-    WebSocket sub-apps use `ws_mount(...)` to bake the prefix into their routes.
+    Handed the scope with the prefix appended to `root_path` (and `path` whole),
+    and treated as a black box; transparent WebSocket sub-apps
+    use `ws_mount(...)` to bake the prefix into their routes.
     """
 
     prefix: str
@@ -604,13 +649,6 @@ def _flatten_ws[T](
     return table
 
 
-def _remount_ws(scope: WebsocketScope, prefix: str) -> WebsocketScope:
-    # The websocket sibling of `_remount`: the sub-app sees the path with the mount
-    # prefix stripped (by segment count, see `_strip_mount`) and the prefix folded
-    # into root_path.
-    return replace(scope, path=_strip_mount(scope.path, prefix), root_path=scope.root_path + prefix)
-
-
 @dataclass(frozen=True, slots=True)
 class WebsocketRouter[T]:
     """
@@ -634,13 +672,13 @@ class WebsocketRouter[T]:
         return self.middleware(self._resolve(state, scope), state, scope)
 
     def _resolve(self, state: T, scope: WebsocketScope) -> WebsocketHandler:
-        found = walk(self.tree, split_path(scope.path))
+        found = walk(self.tree, _local_segments(scope.path, scope.root_path))
         if found is None:
             return self.fallback(state, Match(scope, {}))
         match found.leaf:
             case _Single(endpoint):
                 return endpoint(state, Match(scope, found.params))
             case WebsocketDelegate(prefix, target):
-                return target(state, _remount_ws(scope, prefix))
+                return target(state, replace(scope, root_path=_extended(scope.root_path, prefix)))
             case _ as unreachable:
                 assert_never(unreachable)
