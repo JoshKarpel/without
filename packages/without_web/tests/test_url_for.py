@@ -103,7 +103,30 @@ def test_url_for_percent_encodes_a_literal_segment() -> None:
     assert url_for(mount("/caf\xe9 menu")(show_user), {"id": 5}) == "/caf%C3%A9%20menu/users/5"
 
 
-@given(st.text(min_size=1).filter(lambda value: "/" not in value))
+@pytest.mark.security("url_for never renders a link that a browser resolves to another host")
+def test_url_for_rejects_a_path_that_names_another_host() -> None:
+    rest = catch_all("rest")
+    page = route(t"/{rest}", get=_ok)
+    with pytest.raises(ValueError, match="link to another host"):
+        url_for(page, {"rest": "/evil.example/login"})
+
+
+def test_url_for_allows_a_catch_all_with_a_leading_slash_below_the_root() -> None:
+    assert url_for(serve_file, {"rest": "/a"}) == "/files//a"
+
+
+@pytest.mark.security("url_for never renders a dot segment, which a browser resolves to another path")
+@pytest.mark.parametrize("value", [".", "..", "../admin", "a/../../admin", "a/."])
+def test_url_for_rejects_a_value_with_a_dot_segment(value: str) -> None:
+    with pytest.raises(ValueError, match="dot segments"):
+        url_for(serve_file, {"rest": value})
+
+
+def test_url_for_allows_dots_inside_a_segment() -> None:
+    assert url_for(serve_file, {"rest": "..a/b../..."}) == "/files/..a/b../..."
+
+
+@given(st.text(min_size=1).filter(lambda value: "/" not in value and value not in {".", ".."}))
 def test_a_server_decodes_what_url_for_renders_back_to_the_value(value: str) -> None:
     slug = path_param("slug", STR)
     page = route(t"/pages/{slug}", get=_ok)

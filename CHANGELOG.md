@@ -46,10 +46,15 @@
   own that matches on `path` has to remove `root_path` from it first.
 - **`without-web`**: `url_for` percent-encodes the path it returns, so a value holding a
   space, `?`, `#`, `%`, or a non-ASCII character links to the route it came from. Remove
-  any encoding you apply to its result, which would now encode twice.
+  any encoding you apply to its result, which would now encode twice. It raises a
+  `ValueError` for a path that starts with `//` or has a `.` or `..` segment, which a
+  browser would resolve to another host or another path.
 - **`without-http`**: when a server closes an HTTP/1.1 connection before its response is
   complete, the client raises `ConnectionError`, as it does over HTTP/2, where it raised
-  `h11.RemoteProtocolError`. A malformed response still raises the h11 error.
+  `h11.RemoteProtocolError`. A malformed response still raises the h11 error. An
+  `OSError` that a request's own body raises, such as that `ConnectionError` when the
+  body is another response, now reaches the caller rather than leaving the request to
+  wait forever.
 
 ### Removed
 

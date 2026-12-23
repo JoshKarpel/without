@@ -518,15 +518,11 @@ class _Http11Connection:
 
         Draining per chunk gives ordinary write backpressure, and `timeout.writing()`
         bounds each drain: it bounds write *progress*, not the whole send, so a lazily-fed
-        body that pauses between chunks does not trip it. An `OSError` means the peer
-        stopped reading (the early-response half-close): the response is still valid, so
-        swallow it and let `finish` decide the connection is not reusable. A
-        `CancelledError` (the exchange abandoned the still-running send) propagates so the
-        release path can tear down. A `WriteTimeout`, or the caller's body generator
-        raising, is recorded and the connection closed to unblock a concurrent `read_head`
+        body that pauses between chunks does not trip it. A `CancelledError` (the exchange
+        abandoned the still-running send) propagates so the release path can tear down.
+        A `WriteTimeout`, or the caller's body generator raising, is recorded and the connection closed to unblock a concurrent `read_head`
         on EOF, so `release` can surface it to the caller. It is recorded rather than
-        re-raised so the teardown that awaits this task never has to catch it. `WriteTimeout`
-        is handled before `OSError` because it is itself an `OSError` subclass.
+        re-raised so the teardown that awaits this task never has to catch it.
 
         The send also stops the moment the peer half-closes (`reader.at_eof()`), the
         duplex-safe "connection is closing" signal: an early response or connection close
@@ -542,25 +538,36 @@ class _Http11Connection:
             async for chunk in request.body:
                 if self._reader.at_eof():
                     return
-                if chunk:
-                    self._writer.write(self._conn.send(h11.Data(data=chunk)))
-                    async with timeout.writing():
-                        await self._writer.drain()
+                if chunk and not await self._write_event(h11.Data(data=chunk), timeout):
+                    return  # pragma: no cover - see `_write_event`
             if self._reader.at_eof():
                 return
-            self._writer.write(self._conn.send(h11.EndOfMessage()))
-            async with timeout.writing():
-                await self._writer.drain()
+            await self._write_event(h11.EndOfMessage(), timeout)
         except asyncio.CancelledError:
             raise
-        except WriteTimeout as exc:
+        except Exception as exc:  # noqa: BLE001 - a WriteTimeout or the caller's body error, surfaced via the read side
             self.send_error = exc
             self.close()
+
+    async def _write_event(self, event: h11.Data | h11.EndOfMessage, timeout: Timeout) -> bool:
+        """
+        Write one piece of the request body, or return `False` if the peer stopped reading.
+
+        An `OSError` here is the early-response half-close: the response is still valid,
+        so the send ends quietly and `finish` decides that the connection is not reusable.
+        It is caught here, around the socket alone, because the caller's body can raise one
+        too (another response cut short, a file that can't be read), and that one has to
+        reach the caller: the server would otherwise wait for a body that never ends.
+        """
+        try:
+            self._writer.write(self._conn.send(event))
+            async with timeout.writing():
+                await self._writer.drain()
+        except WriteTimeout:  # itself an `OSError`, and a failure to report
+            raise
         except OSError:  # pragma: no cover - defensive: the early-response half-close usually cancels this send first
-            pass
-        except Exception as exc:  # noqa: BLE001 - capture any caller body-generator error to surface it via the read side
-            self.send_error = exc
-            self.close()
+            return False
+        return True
 
     async def _next_event(self, timeout: Timeout) -> object:
         """
@@ -785,22 +792,30 @@ class _Http2Connection:
     ) -> None:
         try:
             async for chunk in body:
-                if chunk:
-                    await self._send_data(stream_id, stream, chunk, end=False, timeout=timeout)
-            await self._send_data(stream_id, stream, b"", end=True, timeout=timeout)
+                if chunk and not await self._send_piece(stream_id, stream, chunk, end=False, timeout=timeout):
+                    return  # pragma: no cover - see `_send_piece`
+            await self._send_piece(stream_id, stream, b"", end=True, timeout=timeout)
         except asyncio.CancelledError:
             raise
-        except (
-            ConnectionError
-        ):  # pragma: no cover - defensive: the read loop surfaces the close first and cancels this send
-            # The connection/stream went away mid-send; the read side already surfaces
-            # the error to the consumer, so nothing more to do here.
-            pass
         except Exception as exc:  # noqa: BLE001 - a WriteTimeout or the caller's body error, surfaced via the read side
             # Fail the stream so a waiting head or body read unblocks and surfaces `exc`,
             # rather than hanging for a body that will never finish. Recorded (not
             # re-raised) so the release path that awaits this task never has to catch it.
             await self._fail_stream(stream_id, stream, exc)
+
+    async def _send_piece(self, stream_id: int, stream: _Stream, data: bytes, *, end: bool, timeout: Timeout) -> bool:
+        """
+        Send one piece of the request body, or return `False` if the connection went away.
+
+        The read side already surfaces a lost connection to the consumer. It is caught
+        here, around the send alone, because the caller's body can raise a
+        `ConnectionError` of its own (another response cut short), which nothing else reports.
+        """
+        try:
+            await self._send_data(stream_id, stream, data, end=end, timeout=timeout)
+        except ConnectionError:  # pragma: no cover - defensive: the read loop surfaces the close first
+            return False
+        return True
 
     async def _fail_stream(self, stream_id: int, stream: _Stream, exc: BaseException) -> None:
         stream.error = exc

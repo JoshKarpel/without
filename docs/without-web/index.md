@@ -453,6 +453,8 @@ Handlers still see the whole `path` in the scope.
 
 A `path` that doesn't start with `root_path` is matched as it is,
 because some servers and proxies remove the prefix themselves.
+A `delegate` puts the prefix back before it calls its application,
+so the application always receives a `path` that starts with its `root_path`.
 
 ## Static files
 
@@ -588,7 +590,7 @@ It is a pure function that merges two halves of each route:
 
 Each schema is therefore declared only where the value is parsed.
 A `delegate` contributes nothing, because its routes are not visible.
-Mounted routes lose their endpoint's half (see [Mounting](#mounting)).
+Mounted routes keep their endpoint's half (see [Mounting](#mounting)).
 
 `without-web` depends on no schema library.
 An extractor's `schema` is either a finished JSON Schema mapping or a type.
@@ -652,6 +654,9 @@ That has three consequences:
   It also raises if a single-segment value contains a `/`,
   or if a parameter is missing or unknown.
   Only a `catch_all` value may contain a `/`.
+  It raises for a path that a browser would resolve to somewhere else, too:
+  one that starts with `//`, which names another host,
+  or one with a `.` or `..` segment.
 
 The result is percent-encoded, so you can put it straight into a link or a header:
 the value `"a b?c"` appears as `a%20b%3Fc`.

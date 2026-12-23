@@ -214,6 +214,18 @@ async def test_a_delegate_extends_the_root_path_the_server_supplied() -> None:
     assert json.loads(body) == {"path": "/api/legacy/ping", "root_path": "/api/legacy"}
 
 
+@pytest.mark.parametrize("root_path", ["/api", "/api/"])
+async def test_a_delegate_restores_a_root_path_the_server_removed(root_path: str) -> None:
+    # The sub-app is handed a longer `root_path`, which a path without its first part
+    # would never start with, so nothing below the delegate would match.
+    inner: Router[object] = Router(routes=(route("/ping", get=_ok), delegate("/echo", _echo)), fallback=_fallback)
+    outer: Router[object] = Router(routes=(delegate("/legacy", inner.dispatch),), fallback=_fallback)
+    start, _body = await drive(outer.dispatch(object(), _scope("GET", "/legacy/ping", root_path=root_path)))
+    assert start.status == 200
+    _start, body = await drive(outer.dispatch(object(), _scope("GET", "/legacy/echo/x", root_path=root_path)))
+    assert json.loads(body) == {"path": "/api/legacy/echo/x", "root_path": "/api/legacy/echo"}
+
+
 async def test_a_router_matches_below_the_root_path() -> None:
     router: Router[object] = Router(routes=(route("/todos", get=_ok),), fallback=_fallback)
     start, _body = await drive(router.dispatch(object(), _scope("GET", "/api/v1/todos", root_path="/api/v1")))
@@ -554,6 +566,14 @@ async def test_an_opaque_ws_delegate_receives_its_prefix_as_root_path_and_the_wh
         routes=(ws_delegate("/legacy", _ws_echo),), fallback=_ws_says("fallback")
     )
     scope = _ws_scope("/api/legacy/ping", root_path="/api")
+    assert await _ws_texts(app.dispatch(object(), scope)) == ["/api/legacy/ping|/api/legacy"]
+
+
+async def test_a_ws_delegate_restores_a_root_path_the_server_removed() -> None:
+    app: WebsocketRouter[object] = WebsocketRouter(
+        routes=(ws_delegate("/legacy", _ws_echo),), fallback=_ws_says("fallback")
+    )
+    scope = _ws_scope("/legacy/ping", root_path="/api")
     assert await _ws_texts(app.dispatch(object(), scope)) == ["/api/legacy/ping|/api/legacy"]
 
 

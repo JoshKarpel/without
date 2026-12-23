@@ -11,7 +11,10 @@ import pytest
 from without_http import ClientRequest
 from without_http import ConnectionPool
 from without_http import request
+from without_http import serving
 from without_http import subscribe
+
+from .helpers import echo_app
 
 
 @asynccontextmanager
@@ -73,6 +76,25 @@ async def test_a_server_that_closes_inside_its_body_is_a_connection_error(framin
         response = await pool(ClientRequest("GET", f"http://{host}:{port}/"))
         with pytest.raises(ConnectionError, match=CLOSED_EARLY):
             await response.body.read()
+
+
+@pytest.mark.parametrize("http2", [False, True], ids=["over HTTP/1.1", "over HTTP/2"])
+@pytest.mark.parametrize("error", [ConnectionError("the source was cut short"), OSError("the source is unreadable")])
+async def test_an_os_error_from_the_request_body_reaches_the_caller(http2: bool, error: OSError) -> None:
+    # The client drops an `OSError` from its own socket, because the peer may have responded
+    # early. One from the body is the caller's, and dropping it would leave both sides
+    # waiting: the server for the rest of the body, and the client for a response.
+    async def cut_short() -> AsyncIterator[bytes]:
+        yield b"hello"
+        raise error
+
+    async with serving(echo_app) as server, ConnectionPool(force_http2_cleartext=http2) as pool:
+        with pytest.raises(OSError, match=f"^{error}$"):
+            async with (
+                asyncio.timeout(5),
+                request(pool, "POST", f"http://{server.host}:{server.port}/", body=cut_short()),
+            ):
+                pass  # pragma: no cover - the body fails before there is a response
 
 
 async def test_a_malformed_response_is_not_reported_as_a_dropped_connection() -> None:

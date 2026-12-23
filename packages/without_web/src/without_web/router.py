@@ -172,7 +172,8 @@ class Delegate[T]:
     The bring-your-own-app escape hatch: `target` (another `HttpRouter`, a legacy
     app) is handed the scope with the prefix appended to `root_path`, and
     treated as a black box, since its routes cannot be seen, baked, or reversed.
-    `path` stays whole, because ASGI's `path` includes `root_path`:
+    `path` stays whole, because ASGI's `path` includes `root_path`
+    (if the server had removed its own `root_path` from `path`, it is put back):
     a `Router` or a framework removes one from the other before it matches,
     and an application that matches on `path` alone has to do the same.
     Transparent sub-apps whose routes you own use `mount(...)` instead, which
@@ -414,6 +415,18 @@ def _extended(root_path: str, prefix: str) -> str:
     return "/" + "/".join(segments) if segments else ""
 
 
+def _whole_path(path: str, root_path: str) -> str:
+    """
+    `path` with `root_path` in front of it, as ASGI specifies, whether or not it arrived that way.
+
+    A delegated application finds its own part of the path by removing a longer `root_path`.
+    If the server had already removed the first part of that,
+    the longer one would match nothing and the application would route on the whole path.
+    """
+    mount = split_path(root_path)
+    return path if split_path(path)[: len(mount)] == mount else _extended(root_path, "") + path
+
+
 _NO_VALUES: Mapping[str, object] = frozendict({})
 
 
@@ -434,7 +447,9 @@ def url_for(route: Reversible, values: Mapping[str, object] = _NO_VALUES) -> str
     would parse straight back (parse, don't validate, in reverse): a value the
     converter would reject, one that does not round-trip, or a single-segment value
     containing `/` raises, as does a missing or unknown parameter. A `catch_all`
-    segment is the one place `/` is allowed.
+    segment is the one place `/` is allowed. A path that a browser would resolve to
+    somewhere else raises too: one that starts with `//`, which names another host,
+    or one with a `.` or `..` segment, which percent-encoding cannot protect.
 
     The result is percent-encoded, so it can go into a link or a `location` header,
     and a server decodes it back to the values given.
@@ -451,7 +466,14 @@ def _render_path(segments: tuple[Segment, ...], values: Mapping[str, object]) ->
         raise ValueError(f"url_for is missing values for path parameter(s): {', '.join(sorted(missing))}")
     if unexpected := supplied - expected:
         raise ValueError(f"url_for got values for unknown path parameter(s): {', '.join(sorted(unexpected))}")
-    return "/" + "/".join(_render_segment(segment, values) for segment in segments)
+    path = "/" + "/".join(_render_segment(segment, values) for segment in segments)
+    # Checked on the whole path, because a value is only a hazard where it lands:
+    # a catch-all's leading `/` names another host only at the root.
+    if path.startswith("//"):
+        raise ValueError(f"url_for rendered {path!r}, which a browser reads as a link to another host")
+    if not {".", ".."}.isdisjoint(path.split("/")):
+        raise ValueError(f"url_for rendered {path!r}, whose dot segments a browser resolves to a different path")
+    return path
 
 
 # What RFC 3986 allows in a path segment as written (`pchar`),
@@ -529,7 +551,8 @@ class Router[T]:
                     return _method_not_allowed(methods)
                 return endpoint(state, Match(scope, found.params))
             case Delegate(prefix, target):
-                return target(state, replace(scope, root_path=_extended(scope.root_path, prefix)))
+                path = _whole_path(scope.path, scope.root_path)
+                return target(state, replace(scope, path=path, root_path=_extended(scope.root_path, prefix)))
             case _ as unreachable:
                 assert_never(unreachable)
 
@@ -679,6 +702,7 @@ class WebsocketRouter[T]:
             case _Single(endpoint):
                 return endpoint(state, Match(scope, found.params))
             case WebsocketDelegate(prefix, target):
-                return target(state, replace(scope, root_path=_extended(scope.root_path, prefix)))
+                path = _whole_path(scope.path, scope.root_path)
+                return target(state, replace(scope, path=path, root_path=_extended(scope.root_path, prefix)))
             case _ as unreachable:
                 assert_never(unreachable)
