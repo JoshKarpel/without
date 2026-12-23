@@ -1,34 +1,40 @@
 # Alternatives
 
-This page compares `without-cli` against the three parsers a Python program
-usually reaches for: [argparse](https://docs.python.org/3/library/argparse.html)
-in the standard library, [click](https://click.palletsprojects.com/), and
-[typer](https://typer.tiangolo.com/). It is built around one program written
-four times, because a feature list hides the thing that actually decides the
-experience: how much you type per parameter, what the type checker catches
+This page compares `without-cli`
+against the three parsers a Python program usually reaches for:
+[argparse](https://docs.python.org/3/library/argparse.html)
+in the standard library, [click](https://click.palletsprojects.com/),
+and [typer](https://typer.tiangolo.com/).
+It is built around one program written four times,
+because a feature list hides the thing that actually decides the experience:
+how much you type per parameter, what the type checker catches
 before you run it, and where a shared resource can live.
 
-Measurements below are against Python 3.14, click 8.4, and typer 0.27. Every
-spelling is the shortest *equivalent* one, so a shorter spelling that also
-changes behaviour (click's `--debug/--no-debug`, which adds a negation the
-others do not have) is not used to win a row.
+Measurements below are against Python 3.14, click 8.4, and typer 0.27.
+Every spelling is the shortest *equivalent* one,
+so a shorter spelling that also changes behaviour (click's `--debug/--no-debug`,
+which adds a negation the others do not have) is not used to win a row.
 
-The structural difference to keep in mind while reading is what each library
-treats as the declaration. argparse builds a mutable parser by calling methods
-on it. click constructs parameter objects but attaches them to a function
-through decorators and registration. typer derives everything by introspecting
-a function *signature*, so an annotation is the only channel and it does five
-jobs at once. Here a token is an ordinary value: `option(("-t", "--tag"),
-many(STR))` is a thing you can name, share, and pass to `command`, and the
-overload ladder ties it to the handler parameter it fills.
+The structural difference to keep in mind
+while reading is what each library treats
+as the declaration. argparse builds a mutable parser by calling methods
+on it. click constructs parameter objects
+but attaches them to a function through decorators
+and registration. typer derives everything
+by introspecting a function *signature*,
+so an annotation is the only channel and it does five jobs at once.
+Here a token is an ordinary value: `option(("-t", "--tag"),
+many(STR))` is a thing you can name, share, and pass to `command`,
+and the overload ladder ties it to the handler parameter it fills.
 
 ## The same program, four ways
 
-A `todos` CLI with a counted `-v`, an `--endpoint` that falls back to the
-environment, an `add` taking a positional and a repeatable `-t/--tag`, an `ls`
-taking an int option, and a nested `db` group whose `--dsn` reaches only the
-commands under it. All four talk to the same `Client`, whose `connect` is an
-async context manager, because that is what a real CLI holds.
+A `todos` CLI with a counted `-v`,
+an `--endpoint` that falls back to the environment, an `add` taking a positional
+and a repeatable `-t/--tag`, an `ls` taking an int option,
+and a nested `db` group whose `--dsn` reaches only the commands under it.
+All four talk to the same `Client`, whose `connect` is an async context manager,
+because that is what a real CLI holds.
 
 ### without-cli
 
@@ -272,16 +278,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     return asyncio.run(dispatch(build().parse_args(argv), sys.stdout))
 ```
 
-The `without-cli` version is the longest file of the four, and two thirds of
-what it spends the extra lines on are the `Session` and `Database` dataclasses.
-That is the trade the rest of this page is about: those two types are what the
-other three replace with an untyped `dict` and, in click's and typer's case, a
-resource opened once per leaf instead of once per invocation.
+The `without-cli` version is the longest file of the four,
+and two thirds of what it spends the extra lines on are the `Session`
+and `Database` dataclasses.
+That is the trade the rest of this page is about:
+those two types are what the other three replace with an untyped `dict` and,
+in click's and typer's case,
+a resource opened once per leaf instead of once per invocation.
 
-argparse's `dispatch` is where its own cost lands. Every field on `Namespace` is
-untyped, the subcommand arrives as a string to branch on, and the branch and the
-declaration that produced it sit in different functions with nothing tying them
-together.
+argparse's `dispatch` is where its own cost lands.
+Every field on `Namespace` is untyped, the subcommand arrives
+as a string to branch on, and the branch and the declaration
+that produced it sit in different functions with nothing tying them together.
 
 ## What one parameter costs
 
@@ -303,28 +311,33 @@ Characters typed, over the six kinds all four can express:
 |---|---|---|---|
 | 208 | 269 | 264 | 315 |
 
-typer is the shortest thing here and also the longest, which is the whole story
-of deriving a parser from a signature. While the annotation carries no
-configuration, `limit: int = 10` cannot be beaten. The moment a parameter needs
-a short alias, a count, or repeatability, the configuration has nowhere to go
-but `Annotated`, and the same two rows that `without-cli` writes in 34 and 26
-characters cost typer 68 and 72. Rows one and two are where typer wins; rows
-four and five are where it comes last.
+typer is the shortest thing here and also the longest,
+which is the whole story of deriving a parser from a signature.
+While the annotation carries no configuration,
+`limit: int = 10` cannot be beaten.
+The moment a parameter needs a short alias, a count, or repeatability,
+the configuration has nowhere to go but `Annotated`, and the same two rows
+that `without-cli` writes in 34 and 26 characters cost typer 68 and 72.
+Rows one and two are where typer wins;
+rows four and five are where it comes last.
 
 Three rows are worth reading against their behaviour rather than their length.
-The first is the price of one vocabulary: spelling a required positional
-`once(STR)` rather than `STR` costs six characters and is what makes
-`optional(STR)`, `default("x", STR)`, and `many(STR)` available on a positional
-without a second function for each. Both click and typer get a `--no-debug`
-negation from their boolean spelling, which `flag` does not have. And the last
-row has no competition at all: reading a projected Kubernetes secret is a
-`sources=` entry here and hand-written file handling everywhere else, validated
-by a different code path from the one that validates the command line.
+The first is the price of one vocabulary:
+spelling a required positional `once(STR)` rather
+than `STR` costs six characters and is what makes `optional(STR)`,
+`default("x", STR)`,
+and `many(STR)` available on a positional without a second function for each.
+Both click and typer get a `--no-debug` negation from their boolean spelling,
+which `flag` does not have.
+And the last row has no competition at all:
+reading a projected Kubernetes secret is a `sources=` entry here
+and hand-written file handling everywhere else,
+validated by a different code path from the one that validates the command line.
 
 ## What the type checker catches
 
-Three mistakes, each a mismatch between what a command declares and what its
-handler reads:
+Three mistakes,
+each a mismatch between what a command declares and what its handler reads:
 
 ```python
 # A: the token parses a str, the handler declares an int.
@@ -351,49 +364,56 @@ probe.py:12: error: Argument 1 has incompatible type "Callable[[Streams, str, st
 ```
 
 The same mistakes written against click, typer, and argparse produce no errors
-under the same checker. click's parameter declarations and its handler's
-annotations are two independent statements, so an annotation there is a claim
-rather than a check, and both survivable mistakes land at runtime:
+under the same checker. click's parameter declarations
+and its handler's annotations are two independent statements,
+so an annotation there is a claim rather than a check,
+and both survivable mistakes land at runtime:
 
 ```text
 add   -> TypeError('can only concatenate str (not "int") to str')
 extra -> TypeError("extra() missing 1 required positional argument: 'missing'")
 ```
 
-typer cannot express mistakes A or B, because there is only one declaration for
-the checker and the parser to disagree about. That is the real strength of
-deriving from a signature, and it is why the interesting typer comparison is not
-this one but the next.
+typer cannot express mistakes A or B,
+because there is only one declaration for the checker
+and the parser to disagree about.
+That is the real strength of deriving from a signature,
+and it is why the interesting typer comparison is not this one but the next.
 
-argparse types nothing: `Namespace` attributes are dynamic, so `args.text + 1`
-and `args.missing` both pass the checker and fail at runtime.
+argparse types nothing: `Namespace` attributes are dynamic,
+so `args.text + 1` and `args.missing` both pass the checker and fail at runtime.
 
 ## Where a resource lives
 
-This is the difference that survives every other row. A CLI usually has one
-client, pool, or connection that every command under a group needs, built from
-that group's own options.
+This is the difference that survives every other row.
+A CLI usually has one client, pool, or connection
+that every command under a group needs, built from that group's own options.
 
-Here that is the group's `state`: an async context manager taking its parent's
-state and this level's parsed options, entered only when something beneath it is
-selected. `todos db --dsn ... migrate` opens the database and `todos ls` never
-touches it, the state arrives at the handler typed, and the chain `Streams ->
-Session -> Database` is checked at assembly, so a command wanting a `Session`
-cannot be placed under a group that builds something else.
+Here that is the group's `state`:
+an async context manager taking its parent's state
+and this level's parsed options,
+entered only when something beneath it is selected.
+`todos db --dsn ... migrate` opens the database and `todos ls` never touches it,
+the state arrives at the handler typed, and the chain `Streams -> Session ->
+Database` is checked at assembly, so a command wanting a `Session` cannot be
+placed under a group that builds something else.
 
 Neither click nor typer has an equivalent, for the same mechanical reason:
-the group callback is synchronous. click can hold a resource open for the
-duration of a command with `Context.with_resource`, but its signature takes an
-`AbstractContextManager`, so an async one needs a loop outliving the callback,
-which means driving an `AsyncExitStack` by hand and closing it from
-`Context.call_on_close`. Both versions above take the other way out, which is
-what a real program does too: each leaf opens its own client and runs its own
-`asyncio.run`. The invocation-scoped resource becomes a command-scoped one, and
-what the callback *can* pass down goes through `ctx.obj`, an untyped mutable
-mapping that a parent writes and a child fishes out.
+the group callback is synchronous. click can hold a resource open
+for the duration of a command with `Context.with_resource`,
+but its signature takes an `AbstractContextManager`,
+so an async one needs a loop outliving the callback,
+which means driving an `AsyncExitStack` by hand
+and closing it from `Context.call_on_close`.
+Both versions above take the other way out,
+which is what a real program does too:
+each leaf opens its own client and runs its own `asyncio.run`.
+The invocation-scoped resource becomes a command-scoped one,
+and what the callback *can* pass down goes through `ctx.obj`,
+an untyped mutable mapping that a parent writes and a child fishes out.
 
-argparse has no callback at all, so the resource and the dispatch both end up in
-whatever function the author writes after `parse_args`.
+argparse has no callback at all, so the resource and the dispatch both end up
+in whatever function the author writes after `parse_args`.
 
 ## The register
 
@@ -419,11 +439,12 @@ whatever function the author writes after `parse_args`.
 | Prompts, progress bars, colour | no, by [position](index.md#help-is-a-value) | yes | yes, via rich | no |
 | Runtime dependencies | none | none | click, rich, shellingham | none |
 
-One row in that table is a `without-cli` limit rather than a position taken
-deliberately. A `Converter` carries the `metavar` naming what it parses, and
-`choice(Profile)` puts `[dev|prod]` there. That reaches the rejection message but
-not the help, because an option's usage placeholder is derived from the option's
-own name:
+One row in that table is a `without-cli` limit rather
+than a position taken deliberately.
+A `Converter` carries the `metavar` naming what it parses,
+and `choice(Profile)` puts `[dev|prod]` there.
+That reaches the rejection message but not the help,
+because an option's usage placeholder is derived from the option's own name:
 
 ```text
 Options:
@@ -432,33 +453,39 @@ Options:
 app deploy: --profile: expected [dev|prod], got 'nope'
 ```
 
-One declaration, two consumers, and they disagree, which is exactly what
-[tokens](index.md#tokens-one-declaration-several-consumers) exist to prevent.
+One declaration, two consumers, and they disagree, which
+is exactly what [tokens](index.md#tokens-one-declaration-several-consumers)
+exist to prevent.
 Both click and typer show the converter instead (`--limit INTEGER`,
-`--profile [dev|prod]`); showing the option's own name is the argparse
-convention.
+`--profile [dev|prod]`);
+showing the option's own name is the argparse convention.
 
-Everything else in that table's lower half is in
-[what is deliberately absent](index.md#what-is-deliberately-absent), where the
-reasoning for each lives.
+Everything else in that table's lower half is
+in [what is deliberately absent](index.md#what-is-deliberately-absent),
+where the reasoning for each lives.
 
 ## What each one is better at
 
-- **argparse** is in the standard library. That is the whole argument and it is
-  often decisive. Nothing here or in click or typer is worth a dependency for a
-  script with two flags.
-- **click** is the mature one. Its parameter types, its testing runner, its
-  completion, and its ecosystem are all things this package either lacks or has
-  a thinner version of, and it takes no runtime dependency to provide them. What
-  it entangles is the context: `Context.obj` is an ambient mutable place,
-  `ParamType.convert(value, param, ctx)` takes the context so a converter is not
-  a pure function, and registration mutates a group.
-- **typer** is the shortest way to put a command line on a function that already
-  exists, and its completion story is the best of the four. Its ceiling is that
-  the annotation is the only channel: what the annotation cannot say, you cannot
-  say, and its escape hatch, `typer.main.get_command(app)`, drops you into
-  click's model rather than a lower rung of its own.
+- **argparse** is in the standard library.
+  That is the whole argument and it is often decisive.
+  Nothing here or in click
+  or typer is worth a dependency for a script with two flags.
+- **click** is the mature one.
+  Its parameter types, its testing runner, its completion,
+  and its ecosystem are all things this package either lacks
+  or has a thinner version of,
+  and it takes no runtime dependency to provide them.
+  What it entangles is the context: `Context.obj` is an ambient mutable place,
+  `ParamType.convert(value, param, ctx)` takes the context so a converter is
+  not a pure function, and registration mutates a group.
+- **typer** is the shortest way to put a command line on a function
+  that already exists, and its completion story is the best of the four.
+  Its ceiling is that the annotation is the only channel:
+  what the annotation cannot say, you cannot say, and its escape hatch,
+  `typer.main.get_command(app)`,
+  drops you into click's model rather than a lower rung of its own.
 - **without-cli** is the one to reach for when commands share a typed resource,
-  when values arrive from mounted files as well as the environment, or when you
-  want the parser to be a value you can test, ship, and place in someone else's
-  tree. It costs a longer file and a smaller feature set.
+  when values arrive from mounted files as well as the environment,
+  or when you want the parser to be a value you can test, ship,
+  and place in someone else's tree.
+  It costs a longer file and a smaller feature set.

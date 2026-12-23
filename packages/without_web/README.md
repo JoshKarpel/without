@@ -1,15 +1,17 @@
 # without-web
 
-An opinionated HTTP and WebSocket router for
-[`without-asgi`](../without_asgi). `without-asgi` deliberately ships *no* router,
-only the unopinionated boundary and composition tools. `without-web` is the
-opinionated layer on top: t-string patterns with typed parameters, typed request
-extraction, 405-vs-404, mounting, scoped middleware, exception handlers, reverse
-routing (`url_for`), and OpenAPI.
+An opinionated HTTP and WebSocket router for [`without-asgi`](../without_asgi).
+`without-asgi` deliberately ships *no* router,
+only the unopinionated boundary and composition tools.
+`without-web` is the opinionated layer on top:
+t-string patterns with typed parameters, typed request extraction, 405-vs-404,
+mounting, scoped middleware, exception handlers, reverse routing
+(`url_for`), and OpenAPI.
 
 It snaps onto the boundary through nothing but the existing `HttpRouter` type:
-`Router.dispatch` *is* an `HttpRouter[T]`, so `make_asgi_app(http=router.dispatch)`
-just works, and bring-your-own (or no router at all) stays first-class.
+`Router.dispatch` *is* an `HttpRouter[T]`,
+so `make_asgi_app(http=router.dispatch)` just works, and bring-your-own
+(or no router at all) stays first-class.
 
 ```python
 import json
@@ -30,15 +32,16 @@ router = Router(routes=(show_user,), fallback=not_found)
 app = make_asgi_app(lifespan, http=router.dispatch)
 ```
 
-Matching is a pure walk of an immutable trie, so precedence, 405-vs-404, and
-mounting fall out of the structure. Converters and extractors *parse, they don't
-validate*: a path param arrives already typed, and OpenAPI is a *merge* of the
-self-descriptions each layer recovers from structure rather than a blob declared
-by hand. Encoding stays the app's choice, so the router ships no
-`json_response`-style helper.
+Matching is a pure walk of an immutable trie, so precedence, 405-vs-404,
+and mounting fall out of the structure.
+Converters and extractors *parse, they don't validate*:
+a path param arrives already typed,
+and OpenAPI is a *merge* of the self-descriptions each layer recovers
+from structure rather than a blob declared by hand.
+Encoding stays the app's choice,
+so the router ships no `json_response`-style helper.
 
-See the
-[`without-web` guide](https://without.help/without-web/)
+See the [`without-web` guide](https://without.help/without-web/)
 (with the [API reference](https://without.help/reference/without_web/))
 for the full surface: patterns, extractors, streaming input, mounting,
 middleware, exception handlers, reverse routing, OpenAPI, and WebSocket routing.

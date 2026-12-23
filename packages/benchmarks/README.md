@@ -1,88 +1,106 @@
 # benchmarks
 
-Not a real package, and never published: like `integration`, the name sits
-outside the `without*` family the publish workflow globs, and a `Private :: Do
-Not Upload` classifier makes PyPI reject it as a backstop. It is where the
-whole stack is put under load and compared, apples-to-apples, against a peer
-framework, and where single packages are timed in process against the libraries
-a project would otherwise reach for.
+Not a real package, and never published: like `integration`,
+the name sits outside the `without*` family the publish workflow globs,
+and a `Private :: Do Not Upload` classifier makes PyPI reject it as a backstop.
+It is where the whole stack is put under load and compared, apples-to-apples,
+against a peer framework, and where single packages are timed in process
+against the libraries a project would otherwise reach for.
 
 ## What it measures, and why the shape
 
-The bet is that a benchmark should isolate *one* variable at a time. In ASGI's
-own vocabulary the two edges are the **application framework** and the **server**,
-and they are independent: a framework produces a plain ASGI app, a server drives
-any ASGI app. So the deliverable is a `framework × server` matrix over one shared
-core:
+The bet is that a benchmark should isolate *one* variable at a time.
+In ASGI's own vocabulary the two edges are the **application framework**
+and the **server**, and they are independent:
+a framework produces a plain ASGI app, a server drives any ASGI app.
+So the deliverable is a `framework × server` matrix over one shared core:
 
-- **Same core.** Both shells import the pure `integration.todos.core`
-  (`TodoList`, `NewTodo`, `Todo`). The domain logic (parse a body, fold the
-  immutable list, render a todo) is byte-for-byte identical, so a measured
-  difference is framework + server overhead, not business logic. `apps.py` holds
-  the two shells: `without_todos()` is the `without-web` app (via `integration`),
-  `fastapi_todos()` is the idiomatic FastAPI equivalent. Neither persists past a
-  request (create echoes the would-be todo), matching `integration`'s stance so
-  both do the same work per request.
-- **Every framework under every server.** `servers.py` is a registry of two
-  frameworks (`without-web`, `fastapi`) and three servers (`without-http` over
-  stdlib `asyncio`; `without-http-uvloop`, the same server on uvloop; `uvicorn`
-  with `uvloop` + `httptools`), run as a long-lived server process crossing a real
-  TCP socket. Because both apps are plain ASGI and every server speaks plain ASGI,
-  any combination runs. That is what lets the numbers be *decomposed*: hold the
-  framework fixed and the difference is the server layer (h11 + asyncio writes vs
-  uvloop + httptools); hold the server fixed and the difference is the framework.
-  The `without-http-uvloop` server goes one finer, splitting the event loop out
-  from the HTTP server: because without-http (unlike uvicorn) leaves loop startup
-  to the caller, running it on uvloop is a one-line entrypoint change, so its delta
-  against the plain `without-http` cell is *only* the loop. Each framework has a
-  **default server** it normally deploys under (without-web on without-http,
-  FastAPI on uvicorn), so the two as-deployed baselines are the default and the
-  cross cells are one `--server` flag away.
+- **Same core.**
+  Both shells import the pure `integration.todos.core`
+  (`TodoList`, `NewTodo`, `Todo`).
+  The domain logic (parse a body, fold the immutable list, render a todo)
+  is byte-for-byte identical,
+  so a measured difference is framework + server overhead, not business logic.
+  `apps.py` holds the two shells: `without_todos()` is the `without-web` app
+  (via `integration`), `fastapi_todos()` is the idiomatic FastAPI equivalent.
+  Neither persists past a request (create echoes the would-be todo),
+  matching `integration`'s stance so both do the same work per request.
+- **Every framework under every server.**
+  `servers.py` is a registry of two frameworks (`without-web`, `fastapi`)
+  and three servers (`without-http` over stdlib `asyncio`;
+  `without-http-uvloop`, the same server on uvloop;
+  `uvicorn` with `uvloop` + `httptools`),
+  run as a long-lived server process crossing a real TCP socket.
+  Because both apps are plain ASGI and every server speaks plain ASGI,
+  any combination runs.
+  That is what lets the numbers be *decomposed*:
+  hold the framework fixed and the difference is the server layer
+  (h11 + asyncio writes vs uvloop + httptools);
+  hold the server fixed and the difference is the framework.
+  The `without-http-uvloop` server goes one finer,
+  splitting the event loop out from the HTTP server:
+  because without-http (unlike uvicorn) leaves loop startup to the caller,
+  running it on uvloop is a one-line entrypoint change,
+  so its delta against the plain `without-http` cell is *only* the loop.
+  Each framework has a **default server** it normally deploys under
+  (without-web on without-http, FastAPI on uvicorn),
+  so the two as-deployed baselines are the default
+  and the cross cells are one `--server` flag away.
 
 ## Methodology
 
-- **The load generator must be far cheaper than the server**, or the two get
-  conflated. So load is generated by [`vegeta`](https://github.com/tsenart/vegeta),
-  a compiled (Go) tool in a *separate process*. Nothing in this package's
-  interpreter is on the measurement path; the async `harness.py` only supervises
-  (it even gates server readiness through `without-http`'s own client, dogfooding
-  the client against the server under test).
-- **Open loop, to defeat coordinated omission.** A closed-loop generator (fixed
-  connections, each sends → waits → repeats) stops issuing while the server
-  stalls, so the worst-case latencies never enter the sample and the tail looks
+- **The load generator must be far cheaper than the server**,
+  or the two get conflated.
+  So load is generated by [`vegeta`](https://github.com/tsenart/vegeta),
+  a compiled (Go) tool in a *separate process*.
+  Nothing in this package's interpreter is on the measurement path;
+  the async `harness.py` only supervises
+  (it even gates server readiness through `without-http`'s own client,
+  dogfooding the client against the server under test).
+- **Open loop, to defeat coordinated omission.**
+  A closed-loop generator (fixed connections, each sends → waits → repeats)
+  stops issuing while the server stalls,
+  so the worst-case latencies never enter the sample and the tail looks
   artificially healthy. vegeta drives a *constant arrival rate* (`-rate`)
   decoupled from responses, so its latency distribution reflects reality.
-- **A rate sweep, not one number.** The deliverable is a latency-vs-throughput
-  curve: run several `--rate` steps and read where each stack's tail (p99/p99.9)
-  knees over. A single point can't show that. The optional `--saturate` run is a
-  deliberately over-capacity step; read it as a *throughput ceiling*, not as a
-  latency figure.
-- **Sampling profiler on the server, per rate.** With `--profile`, each rate's
-  server is launched *under* Tachyon, CPython 3.15's stdlib sampling profiler
+- **A rate sweep, not one number.**
+  The deliverable is a latency-vs-throughput curve: run several `--rate` steps
+  and read where each stack's tail (p99/p99.9) knees over.
+  A single point can't show that.
+  The optional `--saturate` run is a deliberately over-capacity step;
+  read it as a *throughput ceiling*, not as a latency figure.
+- **Sampling profiler on the server, per rate.**
+  With `--profile`, each rate's server is launched *under* Tachyon,
+  CPython 3.15's stdlib sampling profiler
   ([`profiling.sampling`](https://docs.python.org/3.15/library/profiling.sampling.html)),
-  so nothing instruments the hot path. Launch mode, rather than attaching to a PID,
-  makes Tachyon the server's parent, so it works under the common Yama
-  `ptrace_scope=1` with no sudo. Each rate gets its *own* profile, since the hot
-  path can look different under light load versus past the knee. It samples in GIL
-  mode (only while a thread runs Python, so the loop idling in `epoll_wait` doesn't
-  count) with `--blocking`, which freezes the server for each read: without it,
-  about a sixth of samples fail, and unevenly across frames. Freezing slows the
-  server, which is one more reason a profiled run's latency isn't comparable.
+  so nothing instruments the hot path.
+  Launch mode, rather than attaching to a PID,
+  makes Tachyon the server's parent,
+  so it works under the common Yama `ptrace_scope=1` with no sudo.
+  Each rate gets its *own* profile,
+  since the hot path can look different under light load versus past the knee.
+  It samples in GIL mode (only while a thread runs Python,
+  so the loop idling in `epoll_wait` doesn't count) with `--blocking`,
+  which freezes the server for each read:
+  without it, about a sixth of samples fail, and unevenly across frames.
+  Freezing slows the server,
+  which is one more reason a profiled run's latency isn't comparable.
 
 ## Prerequisites
 
-The Python side comes from `uv`. The vegeta *binary* is managed by
-[`mise`](https://mise.jdx.dev/) from the repo-root `mise.toml`:
+The Python side comes from `uv`.
+The vegeta *binary* is managed by [`mise`](https://mise.jdx.dev/)
+from the repo-root `mise.toml`:
 
 ```bash
 mise install        # vegeta (load generator)
 ```
 
 Because the harness launches the server *under* Tachyon (rather
-than attaching to a running PID), `--profile` needs no `ptrace` relaxation. Each
-profiled rate leaves a `.tachyon` (Tachyon's binary profile) and a
-`.flamegraph.html` replayed from it. Any of Tachyon's other formats replays from
-the same file, e.g.
+than attaching to a running PID), `--profile` needs no `ptrace` relaxation.
+Each profiled rate leaves a `.tachyon` (Tachyon's binary profile)
+and a `.flamegraph.html` replayed from it.
+Any of Tachyon's other formats replays from the same file, e.g.
 `python -m profiling.sampling replay --gecko -o out.json results/<run>.tachyon`
 for the Firefox Profiler.
 
@@ -104,75 +122,94 @@ uv run python -m benchmarks.harness fastapi --endpoint create \
 uv run python -m benchmarks.harness without --server without-http --endpoint list --h2c
 ```
 
-The positional is the framework (`without`, `fastapi`); `--server`
-(`without-http`, `without-http-uvloop`, `uvicorn`) defaults to that framework's
-default server, so a cell is `without`/`fastapi` × a `--server` value. `--h2c`
-drives HTTP/2 cleartext (prior knowledge) rather than HTTP/1.1; without-http
-negotiates it by sniffing the h2 preface, so only its cells answer h2c (uvicorn
-speaks HTTP/1.1 only and refuses).
+The positional is the framework (`without`, `fastapi`);
+`--server` (`without-http`, `without-http-uvloop`, `uvicorn`)
+defaults to that framework's default server,
+so a cell is `without`/`fastapi` × a `--server` value.
+`--h2c` drives HTTP/2 cleartext (prior knowledge) rather than HTTP/1.1;
+without-http negotiates it by sniffing the h2 preface,
+so only its cells answer h2c (uvicorn speaks HTTP/1.1 only and refuses).
 
-Results land in a git-ignored `results/`, named
-`{framework}+{server}-{endpoint}-r{rate}-[h2c-]d{duration}s[-prof]` (the `+`
-joins the cell, `-` separates fields), so every combination (a profiled run
-beside a clean one, an h2c run beside an h1 one, or two durations) at the same
-rate coexists rather than overwrites. Each run leaves a `.bin` (raw vegeta) and
-`.txt` (report); `--profile` adds the `-prof` tag, a `.tachyon` profile, and a
-`.flamegraph.html`. Endpoints: `list` (`GET /todos`), `show` (`GET /todos/2`), `create`
-(`POST /todos`).
+Results land in a git-ignored `results/`,
+named `{framework}+{server}-{endpoint}-r{rate}-[h2c-]d{duration}s[-prof]`
+(the `+` joins the cell, `-` separates fields), so every combination
+(a profiled run beside a clean one, an h2c run beside an h1 one,
+or two durations) at the same rate coexists rather than overwrites.
+Each run leaves a `.bin` (raw vegeta) and `.txt` (report);
+`--profile` adds the `-prof` tag, a `.tachyon` profile,
+and a `.flamegraph.html`.
+Endpoints: `list` (`GET /todos`), `show` (`GET /todos/2`),
+`create` (`POST /todos`).
 
 ## Rendering: a different shape of benchmark
 
-`benchmarks.render` measures `without-html` against its peers, and deliberately
-shares none of the above machinery. The thing under test is a pure function from
-data to a string, so there is no server, no socket, and no load generator: the
-only honest way to time one is to call it many times in a tight loop and take the
-best result. Run it with `just bench-render` (add `--phases` or `--scaling`, and
-`--workload` to run fewer than all four).
+`benchmarks.render` measures `without-html` against its peers,
+and deliberately shares none of the above machinery.
+The thing under test is a pure function from data to a string,
+so there is no server, no socket, and no load generator:
+the only honest way to time one is to call it many times in a tight loop
+and take the best result.
+Run it with `just bench-render` (add `--phases` or `--scaling`,
+and `--workload` to run fewer than all four).
 
-`--profile RENDERER` samples that renderer on each selected workload with Tachyon,
-the same way the load harness samples a server: the renderer loops in its own
-process (`benchmarks.render.loop`) launched under the sampler, so nothing
-instruments the calls and a function called once per element is not charged for
-being called. Each profile prints self-time by package and by frame, and leaves a
-`render-{workload}-{renderer}-prof.tachyon` and flamegraph in `results/`, where
-`just hotspots` finds them too. The collector appears as `gc` and
-dataclass-generated code as `generated code`, so neither hides in `stdlib:other`.
+`--profile RENDERER` samples
+that renderer on each selected workload with Tachyon,
+the same way the load harness samples a server:
+the renderer loops in its own process (`benchmarks.render.loop`)
+launched under the sampler, so nothing instruments the calls
+and a function called once per element is not charged for being called.
+Each profile prints self-time by package and by frame,
+and leaves a `render-{workload}-{renderer}-prof.tachyon`
+and flamegraph in `results/`, where `just hotspots` finds them too.
+The collector appears as `gc` and dataclass-generated code as `generated code`,
+so neither hides in `stdlib:other`.
 
 The methodology that matters here is different too:
 
-- **Byte-identical output is checked before timing.** Four renderers that
-  disagree about their output are not comparable at any speed, so the run *fails*
-  rather than reports. This is the same "same core" principle as the load
-  benchmark's shared `integration.todos.core`, enforced on the output rather than
-  the input. It is also the way a render benchmark most often lies: a contender
+- **Byte-identical output is checked before timing.**
+  Four renderers that disagree about their output are
+  not comparable at any speed, so the run *fails* rather than reports.
+  This is the same "same core" principle
+  as the load benchmark's shared `integration.todos.core`,
+  enforced on the output rather than the input.
+  It is also the way a render benchmark most often lies: a contender
   that skips escaping, or emits slightly different markup, is doing less work.
-- **The minimum sample, not the mean.** Noise on a machine that is also doing
-  other things is one-sided, since it can only make a run slower, so the minimum
-  of many batches is the closest estimate of the true cost. The median's distance
-  above it is reported beside each result, so a polluted run is visible rather
-  than silently averaged in.
-- **The collector stays on.** `timeit` disables it, which is right for comparing
-  unrelated snippets and wrong here: building a tree allocates thousands of
-  objects, so collection is part of what the approach costs. `--gc-off` measures
-  the other way, and the gap between the two is a result in itself.
-- **A floor, not just peers.** Hand-written f-strings with `html.escape` have no
-  tree, no dispatch, and no policy, so they are the cost of the string work alone
+- **The minimum sample, not the mean.**
+  Noise on a machine that is also doing other things is one-sided,
+  since it can only make a run slower,
+  so the minimum of many batches is the closest estimate of the true cost.
+  The median's distance above it is reported beside each result,
+  so a polluted run is visible rather than silently averaged in.
+- **The collector stays on.**
+  `timeit` disables it, which is right for comparing unrelated snippets
+  and wrong here: building a tree allocates thousands of objects,
+  so collection is part of what the approach costs.
+  `--gc-off` measures the other way,
+  and the gap between the two is a result in itself.
+- **A floor, not just peers.**
+  Hand-written f-strings with `html.escape` have no tree, no dispatch,
+  and no policy, so they are the cost of the string work alone
   and every other number reads as that plus what the abstraction charges.
 
-The contenders span the design space rather than sampling it: `without-html` and
-[htpy](https://htpy.dev/) are the same idea (an immutable node tree built by
-Python calls, rendered by a walk), Jinja is the incumbent template engine and
-compiles to Python bytecode, and the f-string renderer is the floor. Four
-workloads cover the shapes a console actually renders: a wide `table`, a small
-`fragment` (what an htmx swap returns), an attribute-heavy `page`, and a `deep`
-nest that would cost a stack frame per level under a recursive renderer.
+The contenders span the design space rather than sampling it:
+`without-html` and [htpy](https://htpy.dev/) are the same idea
+(an immutable node tree built by Python calls, rendered by a walk),
+Jinja is the incumbent template engine and compiles to Python bytecode,
+and the f-string renderer is the floor.
+Four workloads cover the shapes a console actually renders:
+a wide `table`, a small `fragment` (what an htmx swap returns),
+an attribute-heavy `page`, and a `deep` nest
+that would cost a stack frame per level under a recursive renderer.
 
-`just plot` reads the *clean* (non-`-prof`) runs and draws latency and throughput
-versus target rate to `results/{endpoint}-latency-throughput.png`, one series per
-cell that has results. `just hotspots` reads the `--profile` runs and prints each
-saturated server's self-time by package and by frame, so a flamegraph is not the
-only way to read a profile. (For the uvloop-backed servers the loop is C, so its
-socket I/O surfaces as `asyncio.Runner.run` rather than as a pure-Python hotspot.)
+`just plot` reads the *clean* (non-`-prof`)
+runs and draws latency and throughput versus target rate
+to `results/{endpoint}-latency-throughput.png`,
+one series per cell that has results.
+`just hotspots` reads the `--profile` runs
+and prints each saturated server's self-time by package and by frame,
+so a flamegraph is not the only way to read a profile.
+(For the uvloop-backed servers the loop is C, so its socket I/O surfaces
+as `asyncio.Runner.run` rather than as a pure-Python hotspot.)
 
 ## The other in-process benchmarks
 
@@ -182,71 +219,76 @@ contenders are checked to agree before anything is timed,
 the minimum of many batches is reported with the median's spread beside it,
 the collector stays on (`--gc-off` where it matters),
 and each table has a floor written without any library.
-Each is a subpackage whose `contenders` module (the contenders and the agreement
-check) is tested in the normal suite at a size that costs nothing, and whose
-`bench` module times and prints.
-None runs in CI: timings from a shared runner mean little, so run them by hand on
-a quiet machine (check `uptime` first), with `--help` for each one's knobs.
+Each is a subpackage whose `contenders` module
+(the contenders and the agreement check) is tested in the normal suite at a size
+that costs nothing, and whose `bench` module times and prints.
+None runs in CI: timings from a shared runner mean little,
+so run them by hand on a quiet machine (check `uptime` first),
+with `--help` for each one's knobs.
 
-- **`just bench-asgi`**:
-  framework cost with no server.
+- **`just bench-asgi`**: framework cost with no server.
   Each app's ASGI callable is called directly with a prebuilt scope,
-  inside its lifespan,
-  so only routing, extraction, the handler, and encoding run.
-  The contenders are the todo app in without-web (as written, and cut to the
-  peers' three routes with only a not-found mapping as middleware),
-  Starlette, Litestar, and FastAPI over the same core,
+  inside its lifespan, so only routing, extraction,
+  the handler, and encoding run.
+  The contenders are the todo app in without-web (as written,
+  and cut to the peers' three routes with only a not-found mapping
+  as middleware), Starlette, Litestar, and FastAPI over the same core,
   against a hand-written ASGI callable.
   Agreement is on each endpoint's status and parsed JSON body.
-- **`just bench-client`**:
-  keep-alive GETs from without-http, httpx, aiohttp, and niquests,
-  against raw asyncio stream connections,
+- **`just bench-client`**: keep-alive GETs from without-http, httpx, aiohttp,
+  and niquests, against raw asyncio stream connections,
   hitting a canned-response server in its own process.
-  It reports requests per second and client CPU per request with one request in
-  flight and with many, and bytes per second on a 1 MiB body.
+  It reports requests per second
+  and client CPU per request with one request in flight and with many,
+  and bytes per second on a 1 MiB body.
   The server's CPU per request is printed beside the client's,
   so a run limited by the server is visible.
 - **`just bench-streams`**:
-  the cost of moving one item across one stage boundary,
-  through stages that each add one.
-  without-streams and aiostream are pull chains, like the async-generator floor;
-  `asyncio.Queue` and anyio memory object streams are push chains, a task per stage.
+  the cost of moving one item across one stage boundary, through stages
+  that each add one. without-streams and aiostream are pull chains,
+  like the async-generator floor; `asyncio.Queue`
+  and anyio memory object streams are push chains, a task per stage.
   A second table sweeps `tee`'s `buffer`.
-- **`just bench-dag`**:
-  per-node scheduling overhead on chain, wide, and lattice graphs of no-op nodes,
-  and the makespan of a lattice of seeded sleeps against its critical path.
-  without-dag is compared with tasks that await their dependencies' tasks,
-  `graphlib` with `asyncio.wait`, a `gather` per topological level,
-  and plain sequential awaits as the floor.
-- **`just bench-logs`**:
-  one JSON line per call, rendered into memory,
+- **`just bench-dag`**: per-node scheduling overhead on chain, wide,
+  and lattice graphs of no-op nodes, and the makespan of a lattice
+  of seeded sleeps against its critical path. without-dag is compared with tasks
+  that await their dependencies' tasks, `graphlib` with `asyncio.wait`,
+  a `gather` per topological level, and plain sequential awaits as the floor.
+- **`just bench-logs`**: one JSON line per call, rendered into memory,
   from without-logging, stdlib `logging` with a JSON formatter, structlog,
-  and loguru, against a hand-built `json.dumps` line.
-  without-logging is timed until its queue has drained,
+  and loguru, against a hand-built `json.dumps` line. without-logging is timed
+  until its queue has drained,
   so the cost of a line is counted wherever it is paid.
   A second table times calls below the threshold.
-  Agreement is on the parsed lines, less the timestamp and the case of the level.
+  Agreement is on the parsed lines,
+  less the timestamp and the case of the level.
 
 ## Building a site: phases, cold and warm
 
-`benchmarks.site` times a static-site build rather than a server: the example blog,
-`integration.blog`, built from a generated corpus of posts (`--posts`) beside a directory
-of random-byte images (`--assets`, `--asset-kb`) that compress no better than photos do.
+`benchmarks.site` times a static-site build rather than a server:
+the example blog, `integration.blog`, built from a generated corpus of posts
+(`--posts`) beside a directory of random-byte images (`--assets`, `--asset-kb`)
+that compress no better than photos do.
 Run it with `just bench-site`.
 
-It times each phase of the blog's `site` function on its own (parse, build, encode,
-check, precompress, and write, with the host's `_headers` and `_redirects` files made in
-the check phase, since making them is mostly checking them), because the questions a build raises are about which
-phase dominates, not about the total. Each build runs twice: cold, with the
-`lru_cache`s on parsing, building, and compression emptied, and warm, with them as a
-previous build left them, which is what a rebuild in the development server pays. The
-best of `--repeat` runs is reported per phase, for the same one-sided-noise reason as the
-render benchmark, along with the process's peak resident memory everywhere but Windows,
+It times each phase of the blog's `site` function on its own (parse, build,
+encode, check, precompress, and write,
+with the host's `_headers` and `_redirects` files made in the check phase,
+since making them is mostly checking them),
+because the questions a build raises are about which phase dominates,
+not about the total.
+Each build runs twice: cold, with the `lru_cache`s on parsing, building,
+and compression emptied, and warm, with them as a previous build left them,
+which is what a rebuild in the development server pays.
+The best of `--repeat` runs is reported per phase,
+for the same one-sided-noise reason as the render benchmark,
+along with the process's peak resident memory everywhere but Windows,
 which has no `resource` module to read it from.
 
-The corpus is seeded, so two runs time the same work, and generated rather than copied,
-so it can be any size. Each post has front matter, headings, a code block, a list, a
-table, `post:` links to other posts and their headings, so the link check resolves
-real cross-references, and one of the images, so every file passes the blog's
-reachability check; `benchmarks.site.corpus` is unit-tested, and the timing shell is
-run by hand.
+The corpus is seeded, so two runs time the same work,
+and generated rather than copied, so it can be any size.
+Each post has front matter, headings, a code block, a list, a table,
+`post:` links to other posts and their headings,
+so the link check resolves real cross-references, and one of the images,
+so every file passes the blog's reachability check;
+`benchmarks.site.corpus` is unit-tested, and the timing shell is run by hand.
