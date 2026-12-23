@@ -756,9 +756,19 @@ def into[M](make: Callable[..., M], *extractors: AnyExtractor) -> Extractor[M]:
     argument to `make`, in order, with the types tied so a mismatch is a mypy
     error. The constituents' usage entries carry through, so combining changes
     nothing about how the command is described.
+
+    `make` is part of parsing, so a `ValueError` from it is a rejected command line.
+    The message names every combined parameter,
+    since a check across several can't say which one is wrong;
+    raise an `ExtractionError` from `make` to name one.
     """
+    parameters = tuple(parameter for extractor in extractors for parameter in extractor.parameters)
+    named = ", ".join(entry.name if isinstance(entry, Positional) else entry.canonical for entry in parameters)
 
     def extract(args: Args) -> M:
-        return make(*(extractor.extract(args) for extractor in extractors))
+        # Each token has already attributed its own rejection by the time `make` runs,
+        # so only what `make` raises is attributed to the group.
+        values = tuple(extractor.extract(args) for extractor in extractors)
+        return _parsed(named, lambda given: make(*given), values)
 
-    return Extractor(extract, parameters=tuple(p for e in extractors for p in e.parameters))
+    return Extractor(extract, parameters=parameters)

@@ -18,6 +18,7 @@ from without_web.patterns import Segment
 from without_web.router import Endpoint
 from without_web.router import Match
 from without_web.router import Router
+from without_web.router import _Behind
 from without_web.router import _flatten
 from without_web.router import _Methods
 
@@ -205,14 +206,24 @@ def _path_parameters(segments: tuple[Segment, ...], schema_for: SchemaFor) -> li
     return parameters
 
 
+def _description(endpoint: object) -> RouteSpec | None:
+    match endpoint:
+        case _Behind(inner, _):
+            return _description(inner)
+        case Describable():
+            return endpoint.describe()
+        case _:
+            return None
+
+
 def _operation(endpoint: object, path_params: list[dict[str, object]], schema_for: SchemaFor) -> dict[str, object]:
     operation: dict[str, object] = {"responses": {}}
     parameters = list(path_params)
-    if not isinstance(endpoint, Describable):
+    spec = _description(endpoint)
+    if spec is None:
         if parameters:
             operation["parameters"] = parameters
         return operation
-    spec = endpoint.describe()
     if spec.summary:
         operation["summary"] = spec.summary
     parameters.extend(_query_parameter(param, schema_for) for param in spec.query)

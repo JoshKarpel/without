@@ -1,10 +1,12 @@
 # without-html
 
-HTML as immutable Python values. Build a node tree with plain function calls,
-render it to a string with a pure function. No template language, no loader
-search path, no ambient application object, and no dependency on anything else in
-the workspace: this is a value library that happens to be useful next to
-[`without-web`](../without_web).
+`without-html` represents HTML as immutable Python values.
+You build a tree of nodes with plain function calls,
+then render it to a string with a pure function.
+There is no template language and no application object,
+and the package depends on nothing else in the workspace.
+You can use it with [`without-web`](../without_web),
+under another framework, or in a script.
 
 ```python
 from without_asgi import Response, html_content
@@ -28,23 +30,20 @@ def run_row(run):
 Response.from_content(200, html_content(render(runs_table(runs))))
 ```
 
-Escaping is a type rather than a setting: text is escaped on the way in, and
-`Markup` (MarkupSafe's own, kept under its own name, so anything Jinja or tdom
-produced is already one) is the only thing that renders verbatim. The element
-constructors carry HTML's own constraints in their signatures, so a void element
-with children and an unescaped `<script>` body are type errors rather than runtime
-surprises.
+- **Text is escaped when it is rendered.**
+  Only `Markup` and other objects with an `__html__` method render verbatim.
+  `Markup` is MarkupSafe's own type,
+  so a fragment from Jinja or tdom needs no adapter.
+- **The constructors' signatures carry HTML's constraints.**
+  A type checker reports a void element with children,
+  or a `<script>` whose body isn't `Markup`.
+- **A component returns a tree rather than a string.**
+  You can render it as part of a page or alone as a fragment.
+- **A large page can be streamed.**
+  `render_chunks` yields the same output as `render` in pieces,
+  so a client starts receiving the page before all of it is rendered.
 
-`render` returns the whole string; `render_chunks` walks the same tree and yields
-the same bytes a chunk at a time, so a large page starts reaching a client while
-the rest of it is still being built.
-
-The tree is the interface, not the string: a component can be rendered whole for a
-page or on its own for a fragment, and syntax sugar can be layered on later without
-changing anything written against it.
-
-See the
-[`without-html` guide](https://without.help/without-html/)
-(with the [API reference](https://without.help/without-html/reference/))
-for nodes and escaping, the attribute rules, custom elements, and what this
-deliberately does not do.
+The [`without-html` guide](https://without.help/without-html/)
+covers escaping, attributes, custom elements, caching, and what it costs.
+The [API reference](https://without.help/without-html/reference/)
+lists every function and type.

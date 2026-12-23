@@ -1,18 +1,26 @@
 # without-web
 
-An opinionated HTTP and WebSocket router for
-[`without-asgi`](../without-asgi/index.md). `without-asgi` deliberately ships *no*
-router, only the unopinionated boundary (scope/event parsing) and composition
-tools (`Middleware`, `stack`, `wrap`, `buffered`). `without-web` is the
-opinionated layer on top: tuple patterns with typed parameters, typed request
-extraction, 405-vs-404, mounting, scoped middleware, exception handlers, reverse
-routing (`url_for`), and OpenAPI. See the
-[`without_web` API reference](../without-web/reference.md) for the full surface.
+An opinionated HTTP and WebSocket router
+for [`without-asgi`](../without-asgi/index.md).
 
-It snaps onto the boundary through nothing but the existing `HttpRouter` type:
-`Router.dispatch` *is* an `HttpRouter[T]`, so `make_asgi_app(http=router.dispatch)`
-just works, and bring-your-own (or no router at all) stays first-class. Neither
-package imports the other's routing opinions.
+`without-asgi` ships no router.
+It parses scopes and events,
+and it supplies tools for composing handlers
+(`Middleware`, `stack`, `wrap`, and `buffered`).
+`without-web` adds what `without-asgi` leaves to the application:
+
+- path patterns with typed parameters, and 405 responses distinct from 404s;
+- typed extraction of the query, headers, and body;
+- mounting, scoped middleware, and exception handlers;
+- reverse routing (`url_for`) and OpenAPI.
+
+The [`without_web` API reference](reference.md) lists everything it exports.
+
+The two packages meet at one type.
+`Router.dispatch` has the type `HttpRouter[T]`,
+which is what `make_asgi_app(http=...)` accepts.
+You can pass a different router of that type,
+or a function that does no routing at all, without changing anything else.
 
 ```python
 import json
@@ -33,82 +41,106 @@ router = Router(routes=(show_user,), fallback=not_found)
 app = make_asgi_app(lifespan, http=router.dispatch)
 ```
 
-The serializer stays the application's choice, so `without-web` decides nothing about
-encoding: a handler returns a `Response` (status, headers, bytes) however it likes, the
-same stance the router takes toward schemas (`schema_for` is injected). What a handler
-does *not* have to re-derive is the pairing of encoded bytes with the `content-type`
-naming them, which lives one layer down as
+`without-web` has no serializer.
+A handler builds its own `Response` from a status, headers, and bytes,
+so the application chooses the encoding.
+To pair encoded bytes with their `content-type`, use
 [`json_content` and `Response.from_content`](../without-asgi/index.md#content-a-body-and-what-it-is)
-with the encoder still an argument.
+from `without-asgi`, which take the encoder as an argument.
 
 ## A router dispatches on the scope, never the body
 
-`make_asgi_app` types the router as `(T, HttpScope) -> HttpHandler`. The router
-never sees the inbound stream, so it cannot parse a body it never reads.
-Dispatch is therefore a total, pure function of `method` + `path`. Everything
-else (query, headers, body) may be *parsed* by an endpoint, but parsing it does
-not change *which* handler is selected.
+`make_asgi_app` types the router as `(T, HttpScope) -> HttpHandler`.
+The router never receives the inbound stream, so it cannot read the body.
+It selects a handler from the method and the path alone,
+as a pure function that always returns a handler.
+An endpoint may parse the query, the headers, and the body,
+but parsing them does not change which handler was selected.
 
-Path parameters are the one thing the router must own: only the route pattern
-knows that `/users/42` binds `id=42`.
+The router does have to parse path parameters,
+because only the route pattern says that `/users/42` binds `id=42`.
 
 ## Patterns: literal strings and t-strings
 
-A route pattern is either a plain string for a **literal-only** path
-(`@get("/todos")`, split into `Literal` segments) or a **t-string** (PEP 750,
-Python 3.14) interpolating path-param tokens (`@get(t"/todos/{todo_id}", ...)`,
-where `todo_id` is a `path_param(...)`/`catch_all(...)` value). A parameter must
-occupy a whole segment.
+A route pattern takes one of two forms:
 
-The t-string carries the path *structure* for matching, but a `Template` erases
-its interpolation types, so the token's type is recovered from the handler's
-positional extractor list: the *same* `path_param(...)` value is interpolated
-into the pattern (where it is the segment, matched and schemed through its
-converter) *and* passed alongside (where it is the typed read), so the name,
-converter, schema, and parsed type are declared exactly once. A plain string is
-taken verbatim as a literal path, so a path parameter requires the t-string form.
+- **A plain string, for a path with no parameters.**
+  `@get("/todos")` matches that path literally.
+- **A [t-string](https://peps.python.org/pep-0750/), for a path with parameters.**
+  `@get(t"/todos/{todo_id}", todo_id)` interpolates a token,
+  where `todo_id` is a `path_param(...)` or `catch_all(...)` value.
+  A parameter must occupy a whole segment.
+
+You pass the token twice: once inside the pattern and once as an argument.
+In the pattern it is the segment to match, parsed by its converter.
+As an argument it is the typed read.
+Both are needed because a `Template` erases the types of its interpolations,
+so the handler's parameter type has to come from the argument list.
+The name, the converter, the schema, and the parsed type
+are still declared once, on the token.
 
 ## Layering: each layer owns the schema it parses
 
-Whichever layer parses or produces a value is the single source of truth for
-that value's schema. The router owns method, path, and path params; the handler
-owns query, request body, and responses, each carried by the extractor that
-parses it. OpenAPI is a *merge* of those self-descriptions, not a blob declared
-in one place (see [OpenAPI](#openapi-recover-a-description-from-structure)).
+The code that parses or produces a value is the only place
+that declares that value's schema:
+
+- The router owns the method, the path, and the path parameters.
+- The handler owns the query, the headers, the request body, and the responses.
+  Each input's schema is carried by the extractor that parses it.
+
+OpenAPI merges those descriptions
+(see [OpenAPI](#openapi-recover-a-description-from-structure)).
 
 ## Matching: a radix tree (trie)
 
-The pattern's literal parts are split on `/` and folded into one immutable trie
-whose nodes map a segment (a literal, a typed param slot, or a `catch_all`) to
-child nodes, terminating in a `{method -> endpoint}` map. Matching is a pure
-walk. Three things fall out of the structure rather than being authored by hand:
+The `Router` splits each pattern on `/` and folds all of them
+into one immutable [trie](https://en.wikipedia.org/wiki/Trie).
+A node maps a segment (a literal, a typed parameter, or a catch-all)
+to a child node.
+The last node of a route holds a `{method -> endpoint}` map.
+Matching a request is a pure walk of that tree.
 
-- **Precedence.** At each node, literal children beat typed-param children beat
-  the catch-all. No "order your routes carefully" footgun.
-- **405-vs-404.** Land on a node whose method map lacks the request method → a
-  `405` with an `Allow` header. Dead-end the walk → the `fallback` (typically a
-  `404`). This is the distinction an exact `method == m and path == p` router
-  cannot express.
-- **Delegation** to an opaque sub-app is a black-box leaf at a prefix node.
-  (Transparent mounting isn't a router concern at all: `mount(...)` bakes the
-  prefix into the routes before they reach the router, see [Mounting](#mounting).)
+The tree's structure decides three things that you would otherwise write by hand:
 
-The one subtlety: a converter can *reject* (`INT` against `abc`), so the walk
-backtracks to try sibling branches when a converter rejects, with a defined
-resolution order (literal, then typed params, then catch-all).
+- **Precedence.**
+  At each node the walk tries the literal children first,
+  then the typed parameters, then the catch-all.
+  Among parameters, it tries `STR` last, since `STR` accepts any segment.
+  The order of routes that use different converters therefore rarely matters:
+  it only breaks ties between two converters other than `STR`.
+- **405 against 404.**
+  When the walk reaches a node whose method map lacks the request's method,
+  the router responds with a `405` and an `Allow` header.
+  When the walk finds no node, the router calls the `fallback`,
+  which typically returns a `404`.
+  A router that compares `method == m and path == p` cannot tell these apart.
+- **Delegation.**
+  An opaque sub-application is a leaf at its prefix.
+  Routes you own need no router support to be mounted:
+  `mount(...)` adds the prefix to the routes before the router sees them
+  (see [Mounting](#mounting)).
+
+A converter can reject a segment, as `INT` rejects `abc`.
+The walk then backtracks and tries the next sibling in the order above.
 
 ### Converters parse, they don't validate
 
-A `Converter` is a `str -> value` parser paired with the JSON Schema it parses
-into, a plain value carrying its own `name`. The built-ins are exported as
-values: `STR`, `INT`, `FLOAT`, `UUID`, and `PATH` (the catch-all). A converter
-that raises `ValueError` *rejects* the segment, which makes that branch fail to
-match and the walk backtrack (ultimately a 404), never a handler-side error. A
-token carries its converter value straight into the trie, so an app adds its own
-by constructing a `Converter` and using it in a `path_param`; there is no
-registry to register it in.
+A `Converter` pairs a `str -> value` parser with the JSON Schema
+of what it parses into, and carries its own `name`.
+The built-in converters are the values `STR`, `INT`, `FLOAT`, `UUID`,
+and `PATH`, which is the one `catch_all` uses by default.
 
-`choice` builds one from an enum, matching a segment against the members' values:
+A converter raises `ValueError` to reject a segment.
+That branch then fails to match and the walk backtracks,
+so a segment that no route accepts ends as a 404
+and never as an error inside a handler.
+
+To add your own converter, construct a `Converter` and pass it to `path_param`.
+The token carries the converter into the trie,
+so there is no registry to add it to.
+
+`choice` builds a converter from an enum
+and matches a segment against the members' values:
 
 ```python
 class Profile(StrEnum):
@@ -123,38 +155,41 @@ profile = path_param("profile", choice(Profile))
 async def deploy(state: State, chosen: Profile) -> Response: ...
 ```
 
-The handler receives `Profile.PROD`, not `"prod"`. A segment outside the set
-rejects, so `/deploy/staging` dead-ends the walk and reaches the `fallback`
-rather than the handler, and the values become OpenAPI's own `enum` for that
-parameter, declared once on the enum itself. `url_for(deploy, {"profile":
-Profile.PROD})` renders `/deploy/prod`, since the member round-trips back through
-the same converter.
+The handler receives `Profile.PROD`, not `"prod"`.
+`/deploy/staging` matches no member, so the request reaches the `fallback`
+rather than the handler.
+The members' values become OpenAPI's `enum` for that parameter.
+`url_for(deploy, {"profile": Profile.PROD})` renders `/deploy/prod`,
+because the same converter renders the member back to text.
 
-Both directions read the member's _value_, so a plain `Enum` and an `IntEnum`
-work the same way a `StrEnum` does. Reversing is the direction where that
-matters: `str(member)` on a plain `Enum` is `"Profile.PROD"`, the Python
-spelling, so a converter that parses something other than the value's text form
-supplies its own `render` as well. It is `parse`'s inverse, and it defaults to
-`str`.
+`choice` reads the member's _value_ in both directions,
+so a plain `Enum`, an `IntEnum`, and a `StrEnum` all work.
+The distinction matters when rendering:
+`str(member)` on a plain `Enum` is `"Profile.PROD"`,
+which is the Python spelling and not the URL's.
+A `Converter` therefore has a `render` function, the inverse of `parse`.
+It defaults to `str`.
+Supply your own when a value's text form is not its URL form.
 
 ### A converter is the trie's branch key
 
-This is the one thing worth knowing about converters beyond what they parse,
-because it decides when two routes share a branch. Two path-param segments merge
-into one branch when their converters compare **equal**, and equality is `name`
-and `parse` together. (`schema` and `render` are excluded: neither takes any part
-in matching, and OpenAPI and `url_for` read them off the route's own segments
-rather than through the trie.)
+If you write your own converters,
+you need to know when two routes share a branch of the tree.
+Two parameter segments share a branch when their converters compare **equal**,
+and equality compares `name` and `parse` together.
+`schema` and `render` are excluded because matching uses neither:
+OpenAPI and `url_for` read them from the route's own segments.
 
-Comparing `parse` is what makes the merge safe. The built-ins are module-level
-values, so every route that writes `path_param("id", INT)` holds the same `INT`,
-and the whole application shares one `int` branch per node, as it should. Two
-converters built separately with different `parse` functions stay distinct
-however they are named, so neither route can be handed the other's value.
+Comparing `parse` is what makes sharing safe.
+Every route that writes `path_param("id", INT)` holds the same `INT` value,
+so the whole application shares one `int` branch per node.
+Two converters with different `parse` functions stay distinct
+even when they have the same name,
+so neither route can receive a value that the other's converter produced.
 
-**Build a custom converter once, at module level, and share the value.** Two
-equivalent converters built at two call sites do not compare equal, because
-nothing can prove two closures behave alike:
+**Build a custom converter once, at module level, and share the value.**
+Two equivalent converters built at two call sites do not compare equal,
+because Python compares functions by identity:
 
 ```python
 # Do this.
@@ -166,28 +201,32 @@ def slug() -> Converter[str]:
     return Converter(name="slug", parse=lambda raw: raw.lower(), schema={"type": "string"})
 ```
 
-Both routes still resolve if you get this wrong, by backtracking, so nothing
-visibly breaks. What you lose is quieter: the segment is converted once per
-branch instead of once, and a genuine duplicate between the two stops being
-caught at build time.
+If you get this wrong, both routes still resolve by backtracking,
+so nothing visibly breaks.
+Two things are lost: the walk may convert the segment once per branch instead of once,
+and the `Router` cannot detect a genuine duplicate between the two routes.
 
-**A converter built by a function wants `@cache`.** That is how `choice` stays
-shareable while still being written as a call, and it is the pattern to copy:
+**Put `@cache` on a function that builds a converter.**
+Repeated calls with the same arguments then return the same value.
+`choice` does this:
 
 ```python
 @cache
 def choice[E: Enum](enum: type[E]) -> Converter[E]: ...
 ```
 
-`choice(Profile)` in two modules returns the *same* converter, so the two routes
-share one branch. Two different enums return different converters even if the
-enums have identical values and names, because their `parse` closures differ.
+`choice(Profile)` in two modules returns the same converter,
+so the two routes share one branch.
+Two different enums return different converters,
+even when their names and values are identical,
+because their `parse` closures differ.
 
 ### Two routes cannot differ only in a parameter's name
 
-Because the branch is keyed on the converter alone, what a route *calls* its
-parameter is a property of that route rather than of the tree, and each leaf
-reports its own name. So these coexist, sharing one `int` branch:
+The branch is keyed on the converter,
+so the name of a parameter belongs to the route and not to the tree.
+Each route reads its value under its own name.
+These two routes coexist and share one `int` branch:
 
 ```python
 uid = path_param("id", INT)
@@ -202,9 +241,9 @@ async def profile(state: State, value: int) -> Response: ...
 async def posts(state: State, value: int) -> Response: ...
 ```
 
-but two routes whose *whole path* differs only in the name are a `duplicate
-route` error when the `Router` is built, because no request could tell them
-apart:
+Two routes whose whole path differs only in the name are a mistake,
+because the same paths match both.
+The `Router` raises a `duplicate route` error when you build it:
 
 ```python
 @get(t"/u/{uid}", uid)
@@ -218,98 +257,153 @@ async def two(state: State, value: int) -> Response: ...
 Router(routes=(one, two), fallback=not_found)  # ValueError: duplicate route
 ```
 
+The error applies even when the two routes have different methods.
+To put a `GET` and a `POST` on one path, use the same token in both patterns.
+
 ## Reading the request: extractors
 
-An `Extractor[C, V]` is parsing-as-a-value: a pure `C -> V` (from the request
-context `C` it reads) paired with the OpenAPI fragment it contributes.
-`path_param`, `query_param`, `header_param`, `body`, `catch_all`, `http_scope`,
-and `websocket_scope` build them. An extractor that raises *rejects* the request,
-mapped to a 4xx by the exception handlers; it never decides which handler runs.
-A rejecting `parse` (a `ValueError`) becomes an `ExtractionError` the extractor
-raises with everything a `recover` policy needs gathered at the raise site: the
-`field` it came from and the underlying error as a first-class `cause`, so a
-policy answers `case ExtractionError(cause=ValidationError())` with a 422 and
-`case ExtractionError()` with a 400 naming the `field`. Because that boundary is
-one matchable type, a plain `ValueError` raised deeper in a handler stays a 500
-instead of masquerading as a client 400. `http_scope()`/`websocket_scope()` hand
-back the unparsed scope, so "pass the scope down" and "parse parts of it" compose
-instead of competing.
+An `Extractor[C, V]` is a pure function from a request context `C` to a value `V`,
+paired with the OpenAPI fragment that describes the value.
+These functions build one:
 
-The context `C` is what makes the wrong extractor on the wrong route a *static*
-error rather than a runtime guard. It is a small lattice of request-head types:
-the permissive `RequestHead` (`scope` is `HttpScope | WebsocketScope`), which
-`path_param`/`query_param`/`header_param`/`catch_all` read, so those tokens serve
-any route; `HttpRequestHead` (`scope` narrowed to `HttpScope`), which `http_scope`
-needs; `WebsocketRequestHead` (`scope` is `WebsocketScope`), which `websocket_scope`
-needs; and `BufferedRequest` (an `HttpRequestHead` plus the buffered `body`), which
-`body` needs. Because an extractor is *contravariant* in `C`, a permissive
-`Extractor[RequestHead, V]` slots into any handler, while a `body` token
-(`Extractor[BufferedRequest, V]`) on a streaming or websocket route, or an
-`http_scope` on a websocket route, is a mypy error at the call, with no runtime
-check to fail later.
+| Extractor | Reads |
+|---|---|
+| `path_param`, `catch_all` | a path parameter the router already parsed |
+| `query_param` | every value of one query parameter |
+| `header_param` | every value of one header |
+| `body` | the buffered request body |
+| `http_scope`, `websocket_scope` | the unparsed scope |
 
-`handle(*extractors, fn=...)` ties the extractor types to `fn`'s parameters via
-an overload ladder, so a `path_param("id", INT)` paired with an `fn` that expects
-a `str` is a mypy error, with no runtime introspection. It buffers the request
-*input* (so a `body` extractor can read it) but does not force buffered *output*:
-`fn` is always `async` (a handler must be able to `await` I/O), and may be an
-`async def` that returns a `Response` (buffered, after async work) or an
-`async def ... yield` that streams `Outbound` events. A single `_emit` dispatch
-relays whichever, so the output mode is just what the handler hands back. A plain
-`def ... return Response` is a type error: there would be no place to `await`.
+`http_scope()` and `websocket_scope()` can sit beside the parsing extractors,
+so a handler can take the raw scope and parsed parts of it together.
 
-`handle_stream(*extractors, fn=...)` is the streaming-*input* sibling: it leaves
-the inbound stream untouched and hands it to `fn` as a trailing `Stream[Inbound]`
-argument, so `fn` *is* the processor (no inner function), reading the live stream
-as it arrives (a streaming upload, a long poll, a loop driven by request chunks).
-The same overload ladder ties the extractor types, but the extractors are
-scope-only (`path_param`/`query_param`/`header_param`/`http_scope`, whose context
-is the streaming route's `HttpRequestHead`); a `body` extractor is a static type
-error, since its `BufferedRequest` context is exactly the buffering a streaming
-route avoids. The output is free here too (yield to stream, return or await a
-`Response` to buffer), so the **input/output 2×2** is fully covered: input
-buffering is the
-one build-time axis (`handle` vs `handle_stream`), output is always the handler's
-return. The inbound stream is deliberately *not* an extractor: an `Extractor`
-reads the parsed-once `RequestHead` *value*, and a live stream is a consume-once
-*place*, so it is passed as an argument rather than smuggled into `RequestHead`.
+### Rejecting a request
 
-`into(make, *extractors)` combines extractors into one that builds a typed value,
-the escape hatch from the per-handler arity ceiling and the way to parse a group
-of inputs into one model. Each extractor supplies one positional argument to
-`make` (a constructor or factory), with the types tied the same way; the
-constituents' OpenAPI fragments are carried through. It reuses the existing
-tokens rather than re-reading the request. A frozen dataclass or `NamedTuple`
-constructor works directly; a pydantic model (keyword-only init plus validators)
-is wrapped in a small factory (`into(lambda a, b: M(x=a, y=b), ea, eb)`), so a
-rejecting validator raises for the exception handlers to map.
+An extractor raises to reject a request.
+It never affects which handler runs.
+When its `parse` function raises a `ValueError`,
+the extractor raises an `ExtractionError` with two attributes:
 
-The method decorators `get`/`post`/`put`/`patch`/`delete`/`head`/`options` are
-`handle` plus a method and a pattern. `@get(pattern, *extractors)` co-locates the
-route with the handler and **returns a `Route` value**: it registers nothing, so
-assembly stays the explicit, declarative `Router(routes=(...))`. The `Router`
-merges `Route`s that share a pattern, so `@get` and `@post` on one path combine
-into a single method map.
+- `field` names the query parameter or header that failed.
+  It is `None` for the body, which has no name.
+- `cause` is the original exception.
 
-Each method decorator carries a `.stream` form for streaming input:
-`@post.stream(pattern, *extractors)` is to `handle_stream` what `@post` is to
-`handle`. The handler *is* the processor, taking the live inbound stream as its
-trailing argument, and a `body` extractor is a static type error. See `integration.todos`'
-`POST /todos/import`, which folds a newline-delimited stream into the list as it
-arrives, acknowledging each line while later chunks are still in flight.
+Your [exception handler](#exception-handlers) maps that error to a status.
+For example, `case ExtractionError(cause=ValidationError())` can return a 422,
+and `case ExtractionError()` a 400 that names the `field`.
+Because rejections have a type of their own,
+a plain `ValueError` raised inside a handler is still a 500
+and is not reported as the client's mistake.
 
-`buffered` (the `(state, match, body) -> Response` adapter) and the lower-level
-`Endpoint[T, S, H] = (T, Match[S]) -> H` protocol remain for bring-your-own
-handlers; `Match` carries the scope plus the already-parsed path params.
+### The context type decides where an extractor fits
+
+Some extractors make no sense on some routes:
+a streaming route has no buffered body to read,
+and a WebSocket handshake has no body at all.
+The context type `C` turns that mistake into a type error.
+There are four context types:
+
+| Context | Adds | Needed by |
+|---|---|---|
+| `RequestHead` | a scope of either protocol, and the parsed path and query | `path_param`, `catch_all`, `query_param`, `header_param` |
+| `HttpRequestHead` | the scope narrowed to `HttpScope` | `http_scope` |
+| `WebsocketRequestHead` | the scope narrowed to `WebsocketScope` | `websocket_scope` |
+| `BufferedRequest` | an `HttpRequestHead` with the buffered `body` | `body` |
+
+An extractor is
+[contravariant](https://typing.python.org/en/latest/spec/generics.html#variance)
+in `C`: one that needs less than the route provides is accepted.
+An `Extractor[RequestHead, V]` therefore works on any route.
+mypy rejects a `body` extractor on a streaming or WebSocket route,
+and an `http_scope` on a WebSocket route, where you write the route.
+No runtime check is involved.
+
+### Binding extractors to a handler
+
+`handle(*extractors, fn=...)` builds an endpoint.
+Its overloads tie each extractor's type to a parameter of `fn`,
+so passing `path_param("id", INT)` to an `fn` that expects a `str`
+is a mypy error, with no runtime introspection.
+
+`handle` buffers the request body before it calls `fn`,
+so that a `body` extractor can read it.
+The output is separate from that choice, and depends on what `fn` is:
+
+- **An `async def` that returns a `Response`** sends one buffered response.
+- **An `async def` that contains `yield`** streams `Outbound` events.
+
+A plain `def` that returns a `Response` is a type error,
+because a handler must be able to `await` I/O.
+
+The decorators `get`, `post`, `put`, `patch`, `delete`, `head`, and `options`
+are `handle` with a method and a pattern.
+`@get(pattern, *extractors)` keeps the route beside its handler.
+It returns a `Route` value and registers nothing,
+so you still assemble the application with `Router(routes=(...))`.
+The `Router` merges routes that share a pattern,
+so `@get` and `@post` on one path become one method map.
+
+### Streaming the request body
+
+Buffering is wrong for a large upload,
+or for a handler that should respond while the request is still arriving.
+`handle_stream(*extractors, fn=...)` leaves the body unread.
+It passes the inbound stream to `fn` as a trailing `Stream[Inbound]` argument,
+and `fn` reads the chunks as they arrive.
+Each method decorator has the same form as an attribute:
+`@post.stream(pattern, *extractors)` is to `handle_stream`
+what `@post` is to `handle`.
+
+The overloads tie the extractor types in the same way,
+with `HttpRequestHead` as the context.
+A `body` extractor is a type error there,
+because a streaming route exists to avoid the buffering that `body` needs.
+The output works as it does for `handle`.
+Input and output can therefore each be buffered or streamed, in any combination:
+you choose the input when you build the route,
+and the output by what the handler returns or yields.
+
+The inbound stream is a plain argument and not an extractor.
+An extractor reads a `RequestHead`, a value that is parsed once
+and can be read any number of times.
+A live stream can be consumed only once.
+
+For an example, see `POST /todos/import` in `integration.todos`.
+It folds a newline-delimited stream into the list
+and acknowledges each line while later chunks are still in flight.
+
+### Combining extractors into one value
+
+A handler takes at most ten extractors.
+To pass more, or to parse a group of inputs into one model,
+use `into(make, *extractors)`.
+It calls `make` (a constructor or a factory)
+with one positional argument per extractor.
+The types are tied in the same way,
+and the combined extractor keeps the OpenAPI fragments of its parts.
+
+A frozen dataclass or a `NamedTuple` constructor works as `make` directly.
+A pydantic model takes keyword arguments only, so wrap it in a small factory:
+`into(lambda a, b: M(x=a, y=b), ea, eb)`.
+If its validators reject the input,
+the `ValidationError` arrives as the `cause` of an `ExtractionError`.
+
+### Writing an endpoint without extractors
+
+An endpoint is any callable of the type `Endpoint[T, S, H] = (T, Match[S]) -> H`.
+`Match` carries the scope and the path parameters the router parsed.
+`buffered` adapts a `(state, match, body) -> Response` function to that type.
 
 ## Mounting
 
-Mounting a sub-application has two genuinely different cases, and `without-web`
-keeps them apart rather than folding both into one `Mount` object.
+Mounting a sub-application means one of two things,
+depending on whether you can see its routes.
+`without-web` has a separate function for each.
 
-**Transparent — routes you own.** `mount(prefix, *middleware)` returns a *transform*
-that bakes the prefix (and any per-route middleware) into each route you hand it,
-returning plain routes whose path *already includes the prefix*:
+**When you own the routes, use `mount`.**
+`mount(prefix, *middleware)` returns a transform.
+It adds the prefix, and any middleware, to each route you give it,
+and returns ordinary routes whose path already includes the prefix:
 
 ```python
 api = mount("/api", require_auth)          # a reusable mount point
@@ -321,34 +415,52 @@ routes = api(list_users, create_user)      # -> rebased routes, /api/... behind 
 async def show_user(...): ...
 ```
 
-Because the prefix is baked into the route's segments, a mounted route is still a
-first-class, self-contained value: there is no `Mount` wrapper in the router,
-matching and OpenAPI see the full path directly, and reverse routing (`url_for`)
-needs no router and cannot lose the prefix (this is what dissolves the old
-cross-router footgun, see [Reverse routing](#reverse-routing-url_for)). Nesting
-composes: `mount("/api")(mount("/v1")(route))` is `/api/v1/...`. This is also the
-clean shape for *distributing* a route group: a package ships a factory
-`build(prefix, ...)` that constructs its mounted, interlinked routes together, and
-the consumer picks the prefix.
+A mounted route holds its full path in its own segments.
+The router needs no wrapper object for it,
+and matching, OpenAPI, and `url_for` all read the full path from the route
+(see [Reverse routing](#reverse-routing-url_for)).
+Mounts nest: `mount("/api")(mount("/v1")(route))` is `/api/v1/...`.
 
-**Opaque — a sub-app whose routes you cannot see.** `delegate(prefix, app)` mounts
-a bring-your-own `HttpRouter` (a legacy app, a third-party mount) as a black box:
-its routes cannot be baked, so it is handed the prefix-trimmed scope (ASGI
-`root_path` semantics) and left alone. A `delegate` can itself be rebased by
-`mount` (`mount("/admin")(delegate("/legacy", app))` sits at `/admin/legacy`), so a
-nested opaque app is trimmed by its full accumulated path.
+This also lets a package distribute a group of routes that link to each other.
+The package ships a factory `build(prefix, ...)` that builds and mounts them,
+and the application that uses the package picks the prefix.
 
-`ws_mount` and `ws_delegate` are the exact WebSocket siblings (see
-[WebSocket routing](#websocket-routing)).
+A mounted route keeps the OpenAPI description of its endpoint.
+The description says nothing about the middleware,
+so if a prefix requires a header or can answer `401`,
+declare that on the endpoints under it.
+
+**When you cannot see the routes, use `delegate`.**
+`delegate(prefix, app)` hands every path under the prefix to another `HttpRouter`,
+such as a legacy or third-party application.
+The application receives the scope with the prefix appended to
+[`root_path`](https://asgi.readthedocs.io/en/latest/specs/www.html#http-connection-scope).
+`path` stays whole, because in ASGI `path` includes `root_path`.
+`mount` can add a prefix to a `delegate` as well:
+`mount("/admin")(delegate("/legacy", app))` sits at `/admin/legacy`,
+and the application sees that as its `root_path`.
+
+`ws_mount` and `ws_delegate` do the same for WebSocket routes
+(see [WebSocket routing](#websocket-routing)).
+
+### Serving under a `root_path`
+
+If a server or a `delegate` sets `root_path`,
+the router removes it from the front of `path` and matches what is left.
+With a `root_path` of `/api`, a request for `/api/todos` matches the route `/todos`,
+so the routes don't change with where the application is deployed.
+Handlers still see the whole `path` in the scope.
+
+A `path` that doesn't start with `root_path` is matched as it is,
+because some servers and proxies remove the prefix themselves.
+A `delegate` puts the prefix back before it calls its application,
+so the application always receives a `path` that starts with its `root_path`.
 
 ## Static files
 
-`static_files(prefix, assets)` is a `GET`/`HEAD` `Route` serving an
-[`Inventory`](../without-asgi/index.md#serving-a-tree-of-assets) built by
-`without-asgi`. The split is the placement rule at work: reading a file and
-deciding between `200`, `206`, `302`, `304`, and `416` needs no routing
-vocabulary at all, so it lives one layer down; matching a prefix does, so it
-lives here.
+`static_files(prefix, assets)` returns a `GET` and `HEAD` `Route`
+that serves an [`Inventory`](../without-asgi/index.md#serving-a-tree-of-assets)
+built by `without-asgi`:
 
 ```python
 from without_asgi import inventory
@@ -361,28 +473,33 @@ router = Router(routes=(styles, *api_routes), fallback=not_found)
 url_for(styles, {"rest": "app.a1b2c3d4.css"})  # -> /assets/app.a1b2c3d4.css
 ```
 
-The catch-all remainder _is_ the inventory key, so a request is a dictionary
-lookup and no filesystem path is built from it; see the
-[argument for that](../without-asgi/index.md#there-is-no-directory-traversal),
-which is the whole security story. What this layer adds is the two things only a
-router can: the prefix match, and reversibility. The returned `Route` is an
-ordinary value carrying its complete `segments`, so `url_for` works on it with no
-router involved, and `mount` rebases it like any other route.
+`without-asgi` reads the files and chooses between `200`, `206`, `302`, `304`,
+and `416`, since none of that needs a router.
+`without-web` adds the prefix match and `url_for`.
+The returned `Route` is an ordinary value, so `mount` works on it too.
+It contributes no summary or responses to OpenAPI.
 
-A catch-all does not match an empty remainder, so the bare `prefix` is itself a
-`404`. That is the right answer rather than a gap: a request for a directory is a
-listing request, and an inventory serves no listings.
+The part of the path after the prefix is the inventory key.
+A request is a dictionary lookup, and no filesystem path is built from it, so
+[directory traversal is not possible](../without-asgi/index.md#there-is-no-directory-traversal).
 
-Routing here is trailing-slash insensitive, because `split_path` strips the
-slash from targets and pattern literals alike, so an inventory built with
-`index=` sees `/assets/guide` and `/assets/guide/` as the same key. Only
-`scope.path` still tells them apart, which is why `serve_asset` issues the
-[canonicalizing redirect](../without-asgi/index.md#index-files-and-the-trailing-slash)
-itself rather than leaving it to the router.
+A request for the bare prefix is a `404`,
+because a catch-all does not match an empty remainder.
+Such a request asks for a directory listing, and an inventory serves none.
 
-A single-page app's entry point is not a mount either, since it must also answer
-client-side deep links that match no asset at all. That is the router's
-`fallback`, which is the one place that sees every unmatched path:
+Routing ignores a trailing slash:
+`split_path` strips it from request paths and from patterns.
+With an inventory built with `index=`,
+`/assets/guide` and `/assets/guide/` are therefore the same key.
+Only `scope.path` still distinguishes them, so `serve_asset` issues the
+[redirect to the canonical form](../without-asgi/index.md#index-files-and-the-trailing-slash)
+and the router does not.
+
+### Serving a single-page app
+
+A single-page app's `index.html` has to be the response to client-side links
+that match no asset, so a mount cannot serve it.
+Serve it from the router's `fallback`, which receives every unmatched path:
 
 ```python
 async def spa(state, scope: HttpScope) -> Reply:
@@ -395,41 +512,41 @@ router = Router(
 )
 ```
 
-A `fallback` is an `HttpEndpoint`, the same `(state, match) -> HttpHandler` a route's
-methods are, so a handler reaches it through `handle` like any other: `http_scope()`
-is the extractor that hands the scope to `fn`.
+A `fallback` is an `HttpEndpoint`, the same type as a route's methods,
+so `handle` builds one from an ordinary handler.
+Here `http_scope()` is the extractor that passes the scope to `spa`.
 
 ## Middleware: router-wide, per-prefix, or per-route
 
-A `Router`'s `middleware` runs on every dispatch. To scope middleware to *part* of
-an app, two composing tools, no new mechanism:
+A `Router`'s `middleware` runs on every dispatch,
+including requests that reach the `fallback` or a `405`.
+To run middleware on only part of an application, pick by the part:
 
-- **A prefix:** hand middleware to `mount(prefix, *middleware)` (see Mounting). It
-  is baked onto every route placed under the mount and nothing outside it. This is
-  the natural home for cross-cutting concerns like auth on `/admin`. See
-  `integration.todos`, whose `admin = mount("/admin", require_authorization)`
-  carries an `Authorization`-header gate. (Mount middleware is state-agnostic
-  `HttpMiddleware[object]`, which auth and logging already are; state-specific
-  middleware goes on a route with `with_middleware`.)
-- **One route:** `with_middleware(endpoint, *middleware)` wraps a single endpoint.
-  An `Endpoint` builds the handler and a `Middleware` is `(T, H, S) -> H`, so this
-  is just composition; the result is a narrower `Endpoint`. Use it per method, e.g.
+- **For a prefix, pass it to `mount(prefix, *middleware)`.**
+  It runs for every route placed under that mount and for nothing else,
+  which suits a concern like authentication on `/admin`.
+  `integration.todos` does this
+  with `admin = mount("/admin", require_authorization)`.
+  Mount middleware has the type `HttpMiddleware[object]`,
+  so it cannot depend on the application's state type.
+- **For one route, use `with_middleware(endpoint, *middleware)`.**
+  It wraps one endpoint and returns another, so it applies per method:
   `route("/admin", get=with_middleware(list_admins, require_auth))`.
+  This middleware can use the state type.
 
-Both reuse the same `Middleware` vocabulary (`stack`, `wrap`, a plain
-`(T, handler, scope) -> handler`) as the router-wide hook, including the ability to
-read connection state and to replace the handler outright (a 401 without calling
-the wrapped endpoint).
+All three take the same `Middleware` type from `without-asgi`,
+a `(handler, state, scope) -> handler` function that `stack` and `wrap` compose.
+A middleware can read the connection state,
+and it can return a different handler,
+such as one that sends a 401 without calling the endpoint.
 
 ## Exception handlers
 
-Exception handling is not a new mechanism: it is a `Middleware`. `catching(recover)`
-wraps an endpoint, watches its outbound stream, and turns a raised exception into a
-`Response`, reusing the existing `stack`/`wrap`/`compose` machinery. There is *no
-registry*: `recover` is the app's policy, an ordinary
-`(Exception) -> Awaitable[Response | None]` function. Write it as `match exc:` and
-each case narrows to its real type (no `assert isinstance`, no cast); return `None`
-to let the exception propagate.
+`catching(recover)` is a middleware that turns an exception into a `Response`.
+It wraps an endpoint and watches its outbound stream.
+You write `recover`,
+an `(Exception) -> Awaitable[Response | None]` function,
+and it returns `None` to let the exception propagate:
 
 ```python
 async def recover(exc: Exception) -> Response | None:
@@ -442,51 +559,71 @@ async def recover(exc: Exception) -> Response | None:
 router = Router(routes=(...), middleware=stack(catching(recover)))
 ```
 
-Because it is plain middleware, the app controls where it sits in the stack (an
-outer `catching` handles what an inner one returns `None` for) and `recover` has
-full control: re-raise, chain, or do async work. `catching_websocket` is the
-sibling that maps to a `WebsocketClose`.
+There is no registry that maps exception types to handlers.
+In a `match`, each case narrows `exc` to its real type,
+where a registry would need a cast.
+`recover` can also re-raise, chain exceptions, or do async work.
 
-Honest limitation: once a `ResponseStart` has been emitted, the status line is
-on the wire and cannot be rewritten, so the mapping applies only to exceptions
-raised *before the first outbound event*. After that the exception re-raises.
+`catching` is ordinary middleware, so you decide where it sits in the stack.
+An outer `catching` handles what an inner one returns `None` for.
+
+`catching` can replace the response only until the handler emits
+its `ResponseStart`.
+After that the status line has been sent, and the exception propagates.
+`EarlyHint` and `ResponseDebug` events come before `ResponseStart`,
+so an exception that follows only those can still be mapped.
+
+`catching_websocket` is the equivalent for WebSocket routes.
+Its `recover` returns a `WebsocketClose`,
+and its cutoff is the `WebsocketAccept` event.
 
 ## OpenAPI: recover a description from structure
 
-`openapi(router, schema_for=...)` is a pure transform of the route table. For
-each route it merges the router's half (path, methods, path-param schemas, which
-it reads from the converters on the segments) with the endpoint's half. The
-endpoint's half is recovered from the *extractors* that parse it: each
-`query_param`/`header_param`/`body` carries its own OpenAPI fragment, so the
-schema is declared in exactly the one place it is parsed, and `handle`/`@get`
-assemble those into a self-describing endpoint.
+`openapi(router, schema_for=...)` turns a route table into an OpenAPI document.
+It is a pure function that merges two halves of each route:
 
-Turning a captured type into JSON Schema is an injected concern, so `without-web`
-stays schema-library agnostic: an extractor or `RouteSpec` may carry an
-already-built JSON Schema mapping, or a type plus a `schema_for: type -> schema`
-function the app supplies (pydantic's `model_json_schema`, or a dataclass
-walker).
+- **The router's half:** the path, the methods, and the path parameters,
+  whose schemas come from the converters in the route's segments.
+- **The endpoint's half:** the query, headers, and body,
+  which `handle` and the method decorators collect from the extractors,
+  and the `summary` and `responses` you pass them.
 
-A request or response body is a `Body(media_type, shape)`. The shape is
-`Single(schema)` for one whole document or `Sequence(item_schema)` for a
-sequential media type (NDJSON, SSE `text/event-stream`, `application/json-seq`,
-...): `Single` renders OpenAPI's `schema`, `Sequence` renders 3.2's `itemSchema`
-(one item's shape), and the document is emitted as `3.2.0`. This is
-*documentation only*: `without-web` is agnostic to the framing on the wire, the
-media type is the app's string, and the handler emits the bytes. For the SSE
-case, [`event_stream`](../without-asgi/sse.md) produces those bytes, and it is a
-`Reply` like any other. A
-streaming-input route has no `body` extractor to recover an inbound schema from,
-so it declares one directly: `@post.stream(..., request_body=Body(
-"application/x-ndjson", Sequence(...)))`.
+Each schema is therefore declared only where the value is parsed.
+A `delegate` contributes nothing, because its routes are not visible.
+Mounted routes keep their endpoint's half (see [Mounting](#mounting)).
+
+`without-web` depends on no schema library.
+An extractor's `schema` is either a finished JSON Schema mapping or a type.
+If you pass types, also pass `schema_for`, a `type -> schema` function
+such as a wrapper around pydantic's `model_json_schema`.
+
+A request or response body is a `Body(media_type, shape)`,
+and there are two shapes:
+
+- `Single(schema)` is one whole document, rendered as OpenAPI's `schema`.
+- `Sequence(item_schema)` is a sequence of items,
+  for a media type such as NDJSON, `text/event-stream`,
+  or `application/json-seq`.
+  It renders as `itemSchema`, which describes one item.
+
+`itemSchema` was added in
+[OpenAPI 3.2](https://spec.openapis.org/oas/v3.2.0.html#media-type-object),
+so the document declares version `3.2.0`.
+
+A `Body` is documentation only.
+The application names the media type and the handler emits the bytes,
+so nothing checks that the two agree.
+For Server-Sent Events, [`event_stream`](../without-asgi/sse.md)
+produces the bytes, and a handler can return it like any other `Reply`.
+
+A streaming-input route has no `body` extractor to take a schema from,
+so declare the body on the decorator:
+`@post.stream(..., request_body=Body("application/x-ndjson", Sequence(...)))`.
 
 ## Reverse routing: `url_for`
 
-`url_for(route, values)` is the inverse of dispatch: given a route and the values
-for its path parameters, it renders the concrete path the route would match at, so
-a handler or template links to a route by its *value* rather than hand-assembling a
-string that drifts when the path changes. It is a **plain function** of the route
-value, no router involved:
+A link built by hand breaks when the route's path changes.
+`url_for(route, values)` builds the path from the route itself:
 
 ```python
 show_user = get(t"/users/{uid}", uid)  # a Route value you hold
@@ -498,55 +635,61 @@ async def create_user(state, new):
     return Response(status=201, headers=((b"location", location.encode()),), body=...)
 ```
 
-The handler references the `show_user` *value* (immutable, like a constant) and
-calls a free function: it names no router, so there is no app-level singleton to
-depend on and no runtime handler→router cycle. This works because a route is a
-**self-contained value**: `mount` bakes any prefix into the route's segments (see
-[Mounting](#mounting)), so the route's own path *is* its full path. Three things
-follow:
+`url_for` is a plain function of the route.
+It needs no router, because a route holds its full path,
+including any prefix that `mount` added.
+That has three consequences:
 
-- **Identity is the value, not a name.** You pass the route you already hold; there
-  is no registry of names to keep in sync (the same stance the trie takes, see
-  [Matching](#matching-a-radix-tree-trie)).
-- **No router, no cross-router footgun.** Because the prefix lives *in the route*,
-  not in a router, reversing needs no router and cannot miss a prefix that some
-  other router knew about. A websocket handler reverses an HTTP `Route` to link to
-  its resource with the same call, since neither is tied to a router.
-- **Values are checked in reverse.** Each value is rendered and fed back through
-  the segment's converter to prove it would parse straight back (parse, don't
-  validate, in reverse): a value the converter would reject, one that does not
-  round-trip, or one that spans multiple segments (a `/` in a single-segment
-  param) raises, as does a missing or unknown parameter. A `catch_all` segment
-  is the one place `/` is allowed. `url_for` reverses a `WebsocketRoute` the same
-  way.
+- **You refer to a route by its value, not by a name.**
+  There is no table of route names to keep in sync.
+- **Any code that holds the route can link to it.**
+  The handler above does not need the router that it is itself part of,
+  so there is no cycle between them.
+  A WebSocket handler can link to an HTTP `Route` with the same call,
+  and `url_for` accepts a `WebsocketRoute` too.
+- **`url_for` checks each value.**
+  It renders the value and parses the result with the segment's converter.
+  It raises if the converter rejects the text
+  or if the parsed value differs from the one you passed.
+  It also raises if a single-segment value contains a `/`,
+  or if a parameter is missing or unknown.
+  Only a `catch_all` value may contain a `/`.
+  It raises for a path that a browser would resolve to somewhere else, too:
+  one that starts with `//`, which names another host,
+  or one with a `.` or `..` segment.
 
-See `integration.todos`: `create_todo`'s `201` body carries the new todo's URL,
-reversed from the `show_todo` route, and the `/todos/session` websocket puts that
-*same* reversed URL in each reply, an HTTP route linked from a websocket handler
-with nothing but the route value.
+The result is percent-encoded, so you can put it straight into a link or a header:
+the value `"a b?c"` appears as `a%20b%3Fc`.
+It starts at the router's own root.
+If the application is served [under a `root_path`](#serving-under-a-root_path),
+put `scope.root_path` in front of it.
+
+`integration.todos` uses this in both directions.
+The `201` response of `create_todo` carries a URL built from `show_todo`,
+and the `/todos/session` WebSocket handler puts the same URL in its replies.
 
 ## WebSocket routing
 
-`WebsocketRouter` reuses the same trie machinery with no method layer (so no
-405): a connection either matches a path or falls to the `fallback`. Its
-`dispatch` is a `WebsocketRouter[T]` for `make_asgi_app(websocket=...)`. Mounting
-mirrors HTTP: `ws_mount(prefix, *middleware)` bakes a prefix into WebSocket routes
-and `ws_delegate(prefix, app)` mounts an opaque WebSocket app as a black box (see
-[Mounting](#mounting)).
+`WebsocketRouter` uses the same trie as `Router`, without the method maps.
+A connection either matches a path or reaches the `fallback`,
+so there is no 405.
+Pass its `dispatch` to `make_asgi_app(websocket=...)`.
+`ws_mount(prefix, *middleware)` and `ws_delegate(prefix, app)`
+work as `mount` and `delegate` do (see [Mounting](#mounting)).
 
-`@ws(pattern, *extractors)` is the websocket sibling of `@get`/`@post`: it ties
-typed `path_param`/`query_param`/`header_param` tokens to the handler's arguments
-and returns a `WebsocketRoute`. Its context is `WebsocketRequestHead`, so a `body`
-(or `http_scope`) token is a static type error: a handshake carries no body, and
-its scope is a `WebsocketScope`, not an `HttpScope`. The handler *is* the frame
-processor,
-exactly as `@post.stream`'s is: it takes the live inbound frames as a trailing
-`Stream[WebsocketInbound]` argument and yields `WebsocketOutbound` directly,
-rather than returning a processor. Because the handler is the processor, a
-websocket connection folds naturally: see `integration.todos`' `/todos/session`,
-which threads a working `TodoList` across its inbound frames (a *scan* over the
-connection), the bidirectional, long-lived sibling of the `POST /todos/import`
-fold.
+`@ws(pattern, *extractors)` is the WebSocket form of `@get`.
+It ties the extractors to the handler's parameters
+and returns a `WebsocketRoute`.
+Its context is `WebsocketRequestHead`,
+so `body` and `http_scope` are type errors:
+a handshake has no body, and its scope is a `WebsocketScope`.
 
-The `integration` package's `todos` example is built entirely
-on this package; see it for a worked HTTP + WebSocket service.
+As with `@post.stream`, the handler takes the live stream
+as its trailing argument, here a `Stream[WebsocketInbound]`,
+and yields `WebsocketOutbound` events.
+State for the length of the connection is a local variable in the handler.
+`/todos/session` in `integration.todos` shows this:
+it carries a working `TodoList` across the frames of one connection.
+
+The `todos` example in the `integration` package is a complete
+HTTP and WebSocket service built on this package.

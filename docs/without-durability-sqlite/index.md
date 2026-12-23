@@ -1,8 +1,9 @@
 # without-durability-sqlite
 
-[`without-durability`](../without-durability/index.md)'s two interfaces over one SQLite
-file. No server, and no third-party dependency: the driver is in the standard
-library.
+This package implements the two interfaces of
+[`without-durability`](../without-durability/index.md) in one SQLite file.
+It needs no server and no third-party driver,
+because Python's standard library includes `sqlite3`.
 
 ```python
 from without_durability_sqlite import SqliteCheckpointer, SqliteDurable, SqliteScheduler, connect, migrate
@@ -14,135 +15,184 @@ durable = SqliteDurable(SqliteCheckpointer(database), SqliteScheduler(database))
 await database.aclose()
 ```
 
-It is the smallest thing that still meets every requirement the interface states,
-which is the clearest way to say what the interface is for: a durable workflow does not need a
-cluster, a database server, or a dependency.
+Use it when every process that runs your workflows is on one machine.
+It meets every requirement that the interfaces state,
+so a durable workflow doesn't need a cluster or a database server.
 
-Close it with `aclose` and never with `connection.close()`. `sqlite3.close()` frees
-the connection under any thread still executing a statement on it, which segfaults the
-process rather than raising, and a cancelled caller leaves exactly such a thread behind
-(see [An effect is synchronous here](#an-effect-is-synchronous-here)). `aclose` waits
-that out.
+Close the database with `aclose`, and never with `connection.close()`.
+If a thread is still running a statement,
+`connection.close()` frees the connection under it.
+That crashes the process with a segmentation fault instead of raising.
+A cancelled caller leaves such a thread behind
+(see [An effect is synchronous here](#an-effect-is-synchronous-here)),
+and `aclose` waits for it to finish.
 
 ## What settles itself here
 
-Two questions the other stores answer carefully do not arise.
+Two questions that the other stores have to answer don't arise.
 
-**There is one writer at a time, by construction.** `BEGIN IMMEDIATE` takes the
-write lock for the whole transaction, so the fence check and the write it guards
-cannot be interleaved with anything. Postgres needs a row lock on the claim row to
-get that, because there readers and writers run concurrently and a statement's
-snapshot can be stale; Redis needs a Lua script. Here the transaction *is* the
-exclusion, and `transact` is a plain sequence of statements inside one. It is also
-why a write can note itself as a sign of life in a second statement where Postgres
-has to fold that into the statement already holding the lock.
+**There is one writer at a time.**
+[`BEGIN IMMEDIATE`](https://www.sqlite.org/lang_transaction.html)
+takes the write lock for the whole transaction,
+so no other write can come between the fence check and the write it guards.
+Redis needs a Lua script for that.
+Postgres needs a row lock on the claim,
+because it runs readers and writers concurrently
+and a statement's snapshot can be stale.
+Here `transact` is a sequence of ordinary statements in one transaction.
 
-**There is nothing to co-locate.** The datastore is a file, so `transact`, `arrive`,
-and `deliver` reach every table an application keeps in it. On Redis that question is a
-hash tag and on sharded Postgres it is a distribution column; here it has one answer
-and it is yes. What that buys is the guarantee DBOS gets from Postgres (a step's own
-business write committing with its checkpoint) for an application that never needed
-Postgres.
+**There is nothing to co-locate.**
+The datastore is one file, so `transact`, `arrive`, and `deliver`
+can commit to any table that your application keeps in it.
+On Redis Cluster an effect's keys need the workflow's hash tag,
+and on sharded Postgres the tables need a shared distribution column.
+A step's own business write therefore commits with its checkpoint,
+which is the guarantee that DBOS gets from its SQL database.
 
-The clock is a third. Redis and Postgres read their *server's* clock because the
-claimant is a different machine, and a lease compared against the caller's own clock
-is only as good as the agreement between the two. SQLite is the caller's machine, so
-that argument does not apply. `unixepoch('now', 'subsec')` stays in the SQL anyway,
-because it costs nothing and keeps the three stores reading the same. That covers the
-`written_at` column `history` reads as well as the leases: it takes its default from
-the same expression, evaluated on insert and left alone by every conflict update, so
-a losing write moves the value, the position, and the time equally not at all.
+The clock matters less here too.
+Redis and Postgres use the server's clock,
+because the claimant is on a different machine whose clock might disagree.
+SQLite runs on the caller's machine, so there is only one clock.
+The statements still read the time in SQL, with `unixepoch('now', 'subsec')`,
+so that the three stores read alike.
+
+`written_at`, the column that `history` reads,
+takes its default from the same expression.
+The default applies when the row is inserted, and no conflict update changes it.
+A write that loses a race therefore leaves the value, the position,
+and the time as they were.
 
 ## The statements
 
-The same shapes as the Postgres store, minus what SQLite makes unnecessary:
+The statements have the same shapes as the Postgres store's,
+without the parts that a single writer makes unnecessary:
 
 | | Postgres | SQLite |
 |---|---|---|
-| Claim | upsert whose `DO UPDATE` carries a `WHERE` | the same |
-| Record under the fence | an `UPDATE ... RETURNING` CTE on the claim row feeding an upsert | the upsert and the sign of life as two statements under `BEGIN IMMEDIATE`; there is one writer |
-| Take the next ready workflow | `FOR UPDATE SKIP LOCKED` | a plain `UPDATE ... RETURNING`; there is no concurrent writer to step over |
+| Claim the workflow | upsert whose `DO UPDATE` carries a `WHERE` | the same |
+| Record under the fence | an `UPDATE ... RETURNING` CTE on the claim row feeding an upsert | the upsert and the sign of life as two statements under `BEGIN IMMEDIATE` |
+| Take the next ready workflow | `FOR UPDATE SKIP LOCKED` | a plain `UPDATE ... RETURNING`, because there is no concurrent writer to skip |
 | Step and checkpoint together | `BEGIN` ... `COMMIT` | `BEGIN IMMEDIATE` ... `COMMIT` |
 
-`IMMEDIATE` rather than the default deferred begin is the one detail worth pointing
-at: a deferred transaction takes the write lock at its first *write*, so a fence read
-before that would be unprotected and could be overtaken. Taking the lock up front is
-what makes the read and the write it guards one step.
+The transactions use `IMMEDIATE` rather than SQLite's default, `DEFERRED`.
+A deferred transaction takes the write lock at its first write.
+The fence is read before that,
+so another process could take the workflow between the read and the write.
 
 ## An effect is synchronous here
 
-`SqliteEffect` is `Callable[[sqlite3.Cursor], object]`, not a coroutine, and that is
-the difference from `SqlEffect` rather than an oversight. The whole transaction runs
-on one worker thread, so an effect is ordinary blocking code there and awaiting
-inside it would be both impossible and pointless.
+`SqliteEffect` is `Callable[[sqlite3.Cursor], object]`, not a coroutine.
+This differs from the Postgres store's `SqlEffect`.
+`transact` runs its whole transaction on one worker thread,
+so an effect is ordinary blocking code and has nothing to await.
 
-`sqlite3` is a blocking API, so every call hops to a thread via `asyncio.to_thread`,
-and that hop is where the concurrency comes from. A single-threaded event loop does
-_not_ serialize these calls, because the whole point of the hop is to get them off
-that thread: twenty passes are twenty pool workers inside one connection at once. One
-`asyncio.Lock` puts them back in a queue.
+Keep effects short, because the transaction holds the write lock:
 
-What the lock is for is narrower than "the connection is not thread-safe", and worth
-being exact about, because SQLite's own answer sounds like it covers the case. The
-library is normally built serialized (`sqlite3.threadsafety == 3`), so sharing a
-connection across threads is already safe from corruption. What serialized mode
-promises is that calls behave "as if they had all been made in the same order from a
-single thread": linearization, not isolation. A transaction is connection state, so a
-caller landing mid-`BEGIN IMMEDIATE` joins that transaction rather than waiting for
-it, and its write succeeds, reads back, and then vanishes when the other caller rolls
-back. That is what the lock removes, and no threading mode removes it.
+- Nothing else in the process can use the store until the effect returns.
+  That includes the worker's renewal of its delivery,
+  so an effect that runs for longer than a `lease` causes a second delivery.
+  The worker that receives it finds the workflow still claimed.
+- Another process can read but not write.
+  Its write waits for `busy_timeout`, five seconds by default,
+  and then raises `sqlite3.OperationalError`.
 
-The lock is also held until the worker *thread* finishes rather than until the calling
-coroutine returns, since a thread cannot be cancelled: a cancelled caller that let go
-of the connection would hand it to the next one mid-statement, which is the same
-failure by another route.
+### Why there is one lock
+
+`sqlite3` is a blocking API,
+so every call runs on another thread through `asyncio.to_thread`.
+Without a lock, twenty passes would be twenty threads
+using one connection at the same time.
+One `asyncio.Lock` makes them take turns.
+
+The lock doesn't protect the connection from corruption,
+because SQLite does that itself.
+The library is normally built in
+[serialized mode](https://www.sqlite.org/threadsafe.html)
+(`sqlite3.threadsafety == 3`),
+where the effect of concurrent calls "is the same as if the API calls had all
+been made in the same order from a single thread".
+
+That orders the calls and doesn't isolate the callers,
+because a transaction belongs to the connection.
+Suppose one caller is inside `BEGIN IMMEDIATE` when a second caller writes.
+The second write joins the first caller's transaction.
+It succeeds, and the caller can read it back,
+and then it disappears if the first caller rolls back.
+No threading mode prevents that, and the lock does.
+
+The lock is held until the worker thread finishes,
+rather than until the calling coroutine returns.
+Cancelling a coroutine doesn't stop its thread.
+If a cancelled caller released the lock at once,
+the next caller would enter the connection in the middle of a statement.
 
 ## Durability is the point, so it is not tuned away
 
-`connect` opens with `journal_mode=WAL` and `synchronous=FULL`. The usual advice
-under WAL is `NORMAL`, and it trades away exactly the property this package exists
-for: a commit can be lost on power loss or an OS crash. Everything `run_durably`
-reasons about assumes the commit held, so this pays the fsync. `busy_timeout` is set
-so a second process finding the write lock taken waits rather than failing, which is
-the ordinary case when two processes share the file. The pragma carries whole
-milliseconds, so `timeout` is a count of
-[`Milliseconds`](../without-async/index.md#durations-that-cross-an-integer-boundary-without_asyncdurations) rather
-than a duration that would be truncated on its way into the statement.
+`connect` sets three pragmas:
+
+- **`journal_mode=WAL`** lets another connection read
+  while this one is writing.
+- **`synchronous=FULL`** writes every commit to disk before it returns.
+  The usual advice under
+  [WAL](https://www.sqlite.org/wal.html) is `NORMAL`,
+  which can lose a commit if the power fails or the operating system crashes.
+  `run_durably` relies on every commit surviving,
+  so this store pays for the `fsync`.
+- **`busy_timeout`** makes a process wait when another one has the write lock,
+  instead of failing.
+  Two processes sharing the file will meet this in ordinary use.
+  SQLite takes the timeout in whole milliseconds,
+  so `connect` takes its `timeout` as a count of
+  [`Milliseconds`](../without-async/index.md#durations-that-cross-an-integer-boundary-without_asyncdurations).
+  A finer duration would be truncated.
 
 ## Gaps
 
-- **One machine.** Every process sharing this store shares a filesystem, so the
-  exclusion holds across the processes on one box and not across a fleet. That is
-  the deployment this is for rather than a defect: a CLI that resumes, a desktop
-  app, an agent on a laptop, a single node that would rather not run Postgres to
-  remember what it was doing. Reach for another store when a second machine appears.
-- **No blocking read, and no way to add one.** `SqliteScheduler` polls, so the poll
-  interval is a floor under how fast anything starts. Unlike the Postgres store there
-  is not even a `LISTEN`/`NOTIFY` left on the table: within one process an
-  `asyncio.Event` would do it, across processes on one machine it would take a
-  filesystem watch, and neither is here.
-- **One connection gives up the half of WAL worth having.** WAL exists so one writer
-  runs alongside many readers, and funnelling everything through a single connection
-  serializes reads too: `load` and `next_ready` queue behind whatever commit is in
-  flight, `synchronous=FULL` fsync included. Buying that back means more connections
-  (a reader pool, or one per thread, against the same file) rather than a cleverer
-  lock, since the lock exists to keep transactions from interleaving on one
-  connection and a second connection has no such problem. That is a larger store than
-  this one, and the reason it has not been paid for is that a single node running one
-  worker rarely notices.
-- **Nothing sweeps.** Rows stay until something deletes them, so a long-running
-  deployment needs a job that calls `delete` for finished workflows (`written_at` is
-  what it reads to find them) and eventually collects the claim rows `delete` leaves
-  behind as fences. Nothing here is that job.
-- **`migrate` is not a migration tool.** It runs the schema under SQLite's own
-  exclusive transaction, which is enough to boot concurrently and nothing like enough
-  to change the shape of these tables later. `user_version` is where SQLite keeps
-  that, and a deployment that needs it should use it.
-- **It needs SQLite 3.42 or newer, and nothing checks.** Every clock read is
-  `unixepoch('now', 'subsec')`, and the `subsec` modifier arrived in 3.42
-  (2023-05-16); without it those reads are whole seconds, so a lease and a
-  visibility can round together and two workers polling within the same second can
-  both find a row visible. `requires-python` cannot express this: Python bundles a
-  recent SQLite on Windows and macOS, but on Linux `sqlite3` links whatever
-  `libsqlite3` the distribution ships. Check `sqlite3.sqlite_version` on the
-  machine that will run it.
+These are in addition to
+[the gaps every store has](../without-durability/index.md#gaps).
+
+- **It runs on one machine.**
+  Every process that shares this store shares a filesystem,
+  so the exclusion holds between processes on one machine and not across a fleet.
+  That suits a CLI that resumes, a desktop app, an agent on a laptop,
+  or a single node that would rather not run Postgres.
+  Use another store when you add a second machine.
+- **There is no blocking read.**
+  `SqliteScheduler` polls, as `RedisSetScheduler` does,
+  so a workflow can wait up to one poll interval before it starts.
+  SQLite has no equivalent of Postgres's `LISTEN` and `NOTIFY`.
+  An `asyncio.Event` would work within one process,
+  and a filesystem watch would work between processes on one machine.
+  This package has neither.
+- **Reads wait for writes.**
+  WAL lets one writer run beside many readers, but only on separate connections.
+  This store uses one connection,
+  so `load` and `next_ready` wait for any commit in progress,
+  including its `fsync`.
+  Avoiding that would take more connections to the same file
+  (a pool of readers, or one per thread) rather than a different lock.
+- **You have to write the sweep.**
+  Rows stay until something deletes them,
+  so a long-running deployment needs a scheduled job
+  that calls `delete` for finished workflows.
+  `written_at` is the column that tells the job how old they are.
+  `delete` keeps the workflow's claim row,
+  because that row is what refuses a pass still in flight,
+  so the job also has to remove old claim rows.
+- **`migrate` is not a migration tool.**
+  It creates each table if it doesn't exist.
+  Several processes can run it at once, because SQLite admits one writer
+  and the others wait or find the tables already there.
+  It can't change the shape of the tables later.
+  SQLite's `user_version` pragma is the place to record a schema version
+  if you need one.
+- **It needs SQLite 3.42 or newer, and nothing checks at startup.**
+  Every statement reads the clock with `unixepoch('now', 'subsec')`,
+  and [3.42 added `subsec`](https://www.sqlite.org/changes.html).
+  An older SQLite returns `NULL` for that expression,
+  so the first claim or recorded value raises `sqlite3.IntegrityError`
+  for a failed `NOT NULL` constraint.
+  `requires-python` can't express this requirement.
+  Python bundles a recent SQLite on Windows and macOS,
+  and on Linux it links whichever `libsqlite3` the distribution ships.
+  Check `sqlite3.sqlite_version` on the machine that will run your workflows.

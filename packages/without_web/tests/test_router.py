@@ -200,27 +200,100 @@ def _echo(state: object, head: HttpScope) -> HttpHandler:
     return handler
 
 
-async def test_an_opaque_delegate_receives_the_prefix_trimmed_scope() -> None:
+async def test_an_opaque_delegate_receives_its_prefix_as_root_path_and_the_whole_path() -> None:
+    # ASGI's `path` includes `root_path`, so the sub-app is told where it is mounted
+    # rather than handed a path that no longer agrees with the request's.
     outer: Router[object] = Router(routes=(delegate("/legacy", _echo),), fallback=_fallback)
     _start, body = await drive(outer.dispatch(object(), _scope("GET", "/legacy/ping")))
-    assert json.loads(body) == {"path": "/ping", "root_path": "/legacy"}
+    assert json.loads(body) == {"path": "/legacy/ping", "root_path": "/legacy"}
+
+
+async def test_a_delegate_extends_the_root_path_the_server_supplied() -> None:
+    outer: Router[object] = Router(routes=(delegate("/legacy", _echo),), fallback=_fallback)
+    _start, body = await drive(outer.dispatch(object(), _scope("GET", "/api/legacy/ping", root_path="/api")))
+    assert json.loads(body) == {"path": "/api/legacy/ping", "root_path": "/api/legacy"}
+
+
+@pytest.mark.parametrize("root_path", ["/api", "/api/"])
+async def test_a_delegate_restores_a_root_path_the_server_removed(root_path: str) -> None:
+    # The sub-app is handed a longer `root_path`, which a path without its first part
+    # would never start with, so nothing below the delegate would match.
+    inner: Router[object] = Router(routes=(route("/ping", get=_ok), delegate("/echo", _echo)), fallback=_fallback)
+    outer: Router[object] = Router(routes=(delegate("/legacy", inner.dispatch),), fallback=_fallback)
+    start, _body = await drive(outer.dispatch(object(), _scope("GET", "/legacy/ping", root_path=root_path)))
+    assert start.status == 200
+    _start, body = await drive(outer.dispatch(object(), _scope("GET", "/legacy/echo/x", root_path=root_path)))
+    assert json.loads(body) == {"path": "/api/legacy/echo/x", "root_path": "/api/legacy/echo"}
+
+
+async def test_a_router_matches_below_the_root_path() -> None:
+    router: Router[object] = Router(routes=(route("/todos", get=_ok),), fallback=_fallback)
+    start, _body = await drive(router.dispatch(object(), _scope("GET", "/api/v1/todos", root_path="/api/v1")))
+    assert start.status == 200
+
+
+async def test_a_router_matches_a_path_that_omits_the_root_path() -> None:
+    # A server that predates the spec's wording, or a test, supplies `root_path` beside
+    # a path that never had it.
+    router: Router[object] = Router(routes=(route("/todos", get=_ok),), fallback=_fallback)
+    start, _body = await drive(router.dispatch(object(), _scope("GET", "/todos", root_path="/api")))
+    assert start.status == 200
+
+
+async def test_a_root_path_is_removed_by_whole_segments() -> None:
+    # `/ap` is a string prefix of `/apis/todos` but not a mount point above it.
+    router: Router[object] = Router(routes=(route("/apis/todos", get=_ok),), fallback=_fallback)
+    start, _body = await drive(router.dispatch(object(), _scope("GET", "/apis/todos", root_path="/ap")))
+    assert start.status == 200
+
+
+async def test_a_root_path_is_removed_only_from_the_front() -> None:
+    router: Router[object] = Router(routes=(route("/api/todos", get=_ok),), fallback=_fallback)
+    start, _body = await drive(router.dispatch(object(), _scope("GET", "/api/api/todos", root_path="/api")))
+    assert start.status == 200
 
 
 async def test_mount_rebases_a_nested_delegate_to_the_full_prefix() -> None:
     app: Router[object] = Router(routes=(mount("/admin")(delegate("/legacy", _echo)),), fallback=_fallback)
     # `mount` prepends its prefix to the delegate, so the opaque app sits at
-    # `/admin/legacy` and its scope is trimmed by that full prefix.
+    # `/admin/legacy` and is told so.
     _start, body = await drive(app.dispatch(object(), _scope("GET", "/admin/legacy/ping")))
-    assert json.loads(body) == {"path": "/ping", "root_path": "/admin/legacy"}
+    assert json.loads(body) == {"path": "/admin/legacy/ping", "root_path": "/admin/legacy"}
 
 
-@pytest.mark.security("a delegate trims the mount prefix by matched segment count, not byte length")
-async def test_a_delegate_trims_by_segment_not_string_length() -> None:
-    # A leading double slash still matches segment-wise; trimming must be by matched
-    # segment count, so the sub-app sees `/ping`, not a byte-sliced `y/ping`.
-    outer: Router[object] = Router(routes=(delegate("/legacy", _echo),), fallback=_fallback)
-    _start, body = await drive(outer.dispatch(object(), _scope("GET", "//legacy/ping")))
-    assert json.loads(body) == {"path": "/ping", "root_path": "/legacy"}
+async def test_a_router_delegated_to_matches_below_its_prefix() -> None:
+    inner: Router[object] = Router(routes=(route(t"/files/{catch_all('rest')}", get=_show_rest),), fallback=_fallback)
+    middle: Router[object] = Router(routes=(delegate("/v1", inner.dispatch),), fallback=_fallback)
+    outer: Router[object] = Router(routes=(delegate("/api", middle.dispatch),), fallback=_fallback)
+    _start, body = await drive(outer.dispatch(object(), _scope("GET", "/api/v1/files/a/b")))
+    assert json.loads(body) == {"rest": "a/b"}
+
+
+@pytest.mark.parametrize("prefix", ["/legacy", "/legacy/", "legacy"])
+async def test_nested_delegates_match_however_their_prefixes_spell_their_slashes(prefix: str) -> None:
+    inner: Router[object] = Router(routes=(route("/ping", get=_ok),), fallback=_fallback)
+    middle: Router[object] = Router(routes=(delegate("v1/", inner.dispatch),), fallback=_fallback)
+    outer: Router[object] = Router(routes=(delegate(prefix, middle.dispatch),), fallback=_fallback)
+    start, _body = await drive(outer.dispatch(object(), _scope("GET", "/legacy/v1/ping")))
+    assert start.status == 200
+
+
+async def test_a_delegate_at_the_root_leaves_the_root_path_empty() -> None:
+    # `root_path` goes in front of a path that starts with `/`, so a bare `/` here would
+    # turn an application's own links into `//host` ones.
+    outer: Router[object] = Router(routes=(delegate("/", _echo),), fallback=_fallback)
+    _start, body = await drive(outer.dispatch(object(), _scope("GET", "/ping")))
+    assert json.loads(body) == {"path": "/ping", "root_path": ""}
+
+
+@pytest.mark.security("a nested router drops the mount prefix by matched segment count, not byte length")
+async def test_a_nested_router_drops_its_prefix_by_segment_not_string_length() -> None:
+    # A leading double slash still matches segment-wise, so the prefix must come off by
+    # segment too: a byte-length slice would leave a corrupted `y/files/a`.
+    inner: Router[object] = Router(routes=(route(t"/files/{catch_all('rest')}", get=_show_rest),), fallback=_fallback)
+    outer: Router[object] = Router(routes=(delegate("/legacy", inner.dispatch),), fallback=_fallback)
+    _start, body = await drive(outer.dispatch(object(), _scope("GET", "//legacy/files/a")))
+    assert json.loads(body) == {"rest": "a"}
 
 
 async def test_an_exception_before_response_start_is_mapped_to_a_response() -> None:
@@ -411,21 +484,16 @@ async def test_mount_middleware_hands_the_state_and_scope_to_a_delegate_and_midd
     admin = mount("/admin", _stamp_state_and_path)
     app: Router[str] = Router(routes=(admin(delegate("/legacy", _opaque_reflect)),), fallback=_fallback)
     start, body = await drive(app.dispatch("tenant-5", _scope("GET", "/admin/legacy/ping")))
-    assert json.loads(body) == {"state": "tenant-5", "path": "/ping"}
+    assert json.loads(body) == {"state": "tenant-5", "path": "/admin/legacy/ping"}
     assert (b"x-mw-state", b"tenant-5") in start.headers
-    assert (b"x-mw-path", b"/ping") in start.headers
+    assert (b"x-mw-path", b"/admin/legacy/ping") in start.headers
 
 
-async def test_a_delegate_at_the_exact_prefix_sees_a_root_only_path() -> None:
-    outer: Router[object] = Router(routes=(delegate("/legacy", _echo),), fallback=_fallback)
-    _start, body = await drive(outer.dispatch(object(), _scope("GET", "/legacy")))
-    assert json.loads(body) == {"path": "/", "root_path": "/legacy"}
-
-
-async def test_a_delegate_trims_a_multi_segment_remainder() -> None:
-    outer: Router[object] = Router(routes=(delegate("/legacy", _echo),), fallback=_fallback)
-    _start, body = await drive(outer.dispatch(object(), _scope("GET", "/legacy/a/b")))
-    assert json.loads(body) == {"path": "/a/b", "root_path": "/legacy"}
+async def test_a_delegate_at_the_exact_prefix_reaches_the_nested_routers_root() -> None:
+    inner: Router[object] = Router(routes=(route("/", get=_ok),), fallback=_fallback)
+    outer: Router[object] = Router(routes=(delegate("/legacy", inner.dispatch),), fallback=_fallback)
+    start, _body = await drive(outer.dispatch(object(), _scope("GET", "/legacy")))
+    assert start.status == 200
 
 
 def test_declaring_one_method_twice_for_a_path_is_a_build_error() -> None:
@@ -433,8 +501,8 @@ def test_declaring_one_method_twice_for_a_path_is_a_build_error() -> None:
         Router(routes=(route("/todos", get=_ok), route("/todos", get=_created)), fallback=_fallback)
 
 
-def _ws_scope(path: str) -> WebsocketScope:
-    return a_websocket_scope(path=path)
+def _ws_scope(path: str, *, root_path: str = "") -> WebsocketScope:
+    return a_websocket_scope(path=path, root_path=root_path)
 
 
 def _ws_says(label: str) -> WebsocketEndpoint[object]:
@@ -493,19 +561,45 @@ async def test_ws_mount_bakes_its_middleware_onto_the_routes_under_it() -> None:
     assert outside == ["fallback"]
 
 
-async def test_an_opaque_ws_delegate_receives_the_prefix_trimmed_scope() -> None:
+async def test_an_opaque_ws_delegate_receives_its_prefix_as_root_path_and_the_whole_path() -> None:
     app: WebsocketRouter[object] = WebsocketRouter(
         routes=(ws_delegate("/legacy", _ws_echo),), fallback=_ws_says("fallback")
     )
-    assert await _ws_texts(app.dispatch(object(), _ws_scope("/legacy/ping"))) == ["/ping|/legacy"]
+    scope = _ws_scope("/api/legacy/ping", root_path="/api")
+    assert await _ws_texts(app.dispatch(object(), scope)) == ["/api/legacy/ping|/api/legacy"]
 
 
-@pytest.mark.security("a WebSocket delegate trims the mount prefix by matched segment count, not byte length")
-async def test_a_ws_delegate_trims_by_segment_not_string_length() -> None:
+async def test_a_ws_delegate_restores_a_root_path_the_server_removed() -> None:
     app: WebsocketRouter[object] = WebsocketRouter(
         routes=(ws_delegate("/legacy", _ws_echo),), fallback=_ws_says("fallback")
     )
-    assert await _ws_texts(app.dispatch(object(), _ws_scope("//legacy/ping"))) == ["/ping|/legacy"]
+    scope = _ws_scope("/legacy/ping", root_path="/api")
+    assert await _ws_texts(app.dispatch(object(), scope)) == ["/api/legacy/ping|/api/legacy"]
+
+
+@pytest.mark.parametrize("prefix", ["/legacy", "/legacy/", "legacy"])
+async def test_nested_ws_delegates_match_however_their_prefixes_spell_their_slashes(prefix: str) -> None:
+    inner: WebsocketRouter[object] = WebsocketRouter(
+        routes=(ws_route("/feed", _ws_says("feed")),), fallback=_ws_says("inner fallback")
+    )
+    middle: WebsocketRouter[object] = WebsocketRouter(
+        routes=(ws_delegate("v1/", inner.dispatch),), fallback=_ws_says("middle fallback")
+    )
+    app: WebsocketRouter[object] = WebsocketRouter(
+        routes=(ws_delegate(prefix, middle.dispatch),), fallback=_ws_says("fallback")
+    )
+    assert await _ws_texts(app.dispatch(object(), _ws_scope("/legacy/v1/feed"))) == ["feed"]
+
+
+@pytest.mark.security("a nested WebSocket router drops the mount prefix by matched segment count, not byte length")
+async def test_a_nested_ws_router_drops_its_prefix_by_segment_not_string_length() -> None:
+    inner: WebsocketRouter[object] = WebsocketRouter(
+        routes=(ws_route("/feed", _ws_says("feed")),), fallback=_ws_says("inner fallback")
+    )
+    app: WebsocketRouter[object] = WebsocketRouter(
+        routes=(ws_delegate("/legacy", inner.dispatch),), fallback=_ws_says("fallback")
+    )
+    assert await _ws_texts(app.dispatch(object(), _ws_scope("//legacy/feed"))) == ["feed"]
 
 
 async def test_ws_mount_wraps_a_nested_delegate_with_its_middleware() -> None:
@@ -514,8 +608,9 @@ async def test_ws_mount_wraps_a_nested_delegate_with_its_middleware() -> None:
         routes=(admin(ws_delegate("/legacy", _ws_echo)),), fallback=_ws_says("fallback")
     )
     # `ws_mount` prepends its prefix to the delegate, so the opaque app sits at
-    # `/admin/legacy` and its scope is trimmed by that full prefix.
-    assert await _ws_texts(app.dispatch(object(), _ws_scope("/admin/legacy/ping"))) == ["zone", "/ping|/admin/legacy"]
+    # `/admin/legacy` and is told so.
+    texts = await _ws_texts(app.dispatch(object(), _ws_scope("/admin/legacy/ping")))
+    assert texts == ["zone", "/admin/legacy/ping|/admin/legacy"]
 
 
 def test_a_ws_mount_without_middleware_leaves_a_delegate_unwrapped() -> None:
@@ -547,4 +642,4 @@ async def test_ws_mount_middleware_hands_state_and_scope_to_a_delegate_and_middl
         routes=(admin(ws_delegate("/legacy", _ws_reflect_state)),), fallback=_ws_says("fallback")
     )
     texts = await _ws_texts(app.dispatch("tenant-3", _ws_scope("/admin/legacy/ping")))
-    assert texts == ["mw:tenant-3:/ping", "tenant-3|/ping"]
+    assert texts == ["mw:tenant-3:/admin/legacy/ping", "tenant-3|/admin/legacy/ping"]

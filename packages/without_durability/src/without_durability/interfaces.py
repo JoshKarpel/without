@@ -295,9 +295,14 @@ class Checkpointer[Effect = Never](Protocol):
       what `load` and `record` hand back is what a later pass will read rather than what
       this one happened to pass in. A store that skips the round trip on the way out is a
       store whose tests pass and whose resumed workflows see something else.
-    - `transact` MUST run the effect at most once across every pass of a workflow,
-      returning the recorded value without re-running when the step is already recorded,
-      and it MUST NOT leave the effect applied without its record or the reverse.
+    - `transact` MUST return the recorded value without running the effect
+      when the step is already recorded, and otherwise MUST run the effect
+      and write its record in one commit, so that a crash leaves both or neither.
+      An effect that *raises* is a separate case, and the store decides it:
+      `transact` MUST leave the step unrecorded, so a later pass runs the effect again,
+      and it SHOULD undo what the effect had written. A store that can't undo it
+      MUST say so on its `Effect` type, because its authors then have to do everything
+      that can fail before the first write.
 
     `transact` is the one that changes the guarantee rather than protecting it. `record`
     is a second round trip after an effect already happened, so a crash in between leaves
@@ -321,7 +326,7 @@ class Checkpointer[Effect = Never](Protocol):
     whose caller has a decision to make, since `run_durably` has already handed a node's
     result to that node's dependents by the time it writes. `supply` is called from
     outside any pass by a client that wants the stored value and nothing else, and
-    `transact` runs at most once by construction, so neither has a race to report.
+    `transact` commits at most once by construction, so neither has a race to report.
 
     `append` is `supply`'s sibling, and the only difference between them is who picks the
     key. `supply` is a value from outside a pass under a key *the caller* names, which is

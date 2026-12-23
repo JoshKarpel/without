@@ -79,7 +79,7 @@ from without_http.ws_wire import ws_events_from_outbound
 _BUFFER = 65536
 
 # The WebSocket handshake target is latin-1 (h11 keeps request bytes as latin-1 text). Naming
-# the codec once keeps mutmut's codec-name mutations on this line rather than the call site
+# the codec at module level keeps mutmut from generating codec-name mutants that no test can kill
 # (see docs/contributing/mutation-testing.md).
 _LATIN1 = "latin-1"
 

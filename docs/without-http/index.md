@@ -1,24 +1,30 @@
 # without-http
 
-A sans-IO-backed ASGI **server** and **HTTP client** for `without`. Where
-[`without-asgi`](../without-asgi/index.md) is the *app* side of the ASGI boundary (it turns
-a server's `receive`/`send` into typed streams), `without-http` is the *server*
-side: it owns the socket and the HTTP wire protocol, and drives any ASGI app via
-`app(scope, receive, send)`. See the
-[`without_http` API reference](../without-http/reference.md) for the full surface.
+`without-http` is an ASGI server and an HTTP client,
+both built on `asyncio`.
+The server owns the socket and the HTTP wire protocol,
+and it drives any ASGI app by calling `app(scope, receive, send)`.
+[`without-asgi`](../without-asgi/index.md) covers the other half of that interface:
+it turns a server's `receive` and `send` into typed streams for an app to use.
+The [`without_http` API reference](../without-http/reference.md)
+documents every name on this page.
 
-The wire-protocol state machines are themselves sans-IO libraries:
-[`h11`](https://h11.readthedocs.io/) for HTTP/1.1,
-[`h2`](https://python-hyper.org/projects/h2/) for HTTP/2, and
-[`wsproto`](https://python-hyper.org/projects/wsproto/) for WebSockets.
-`without-http` reads and writes socket bytes with `asyncio`, feeds them through
-those state machines, and uses `without-asgi`'s server-direction codecs to
-translate between typed events and the ASGI dicts an app expects.
+[Sans-IO](https://sans-io.readthedocs.io/) libraries parse
+and produce the protocol bytes without touching a socket:
 
-For a feature-by-feature register of where the client stands against httpx,
-aiohttp, and niquests (and the server against uvicorn, hypercorn, and granian),
-including which absences are gaps and which are positions, see
-[Alternatives](alternatives.md).
+- [`h11`](https://h11.readthedocs.io/) for HTTP/1.1
+- [`h2`](https://python-hyper.org/projects/h2/) for HTTP/2
+- [`wsproto`](https://python-hyper.org/projects/wsproto/) for WebSockets
+
+`without-http` moves bytes between those libraries and `asyncio` sockets.
+On the server,
+`without-asgi`'s codecs translate between typed events
+and the ASGI dictionaries an app expects.
+
+To compare the client with httpx, aiohttp, and niquests,
+or the server with uvicorn, hypercorn, and granian,
+see [Alternatives](alternatives.md).
+It also says which missing features are gaps and which are deliberate.
 
 ## Server
 
@@ -33,101 +39,172 @@ async with serving(app, host="127.0.0.1", port=8000):
     await sleep_forever()  # run until cancelled
 ```
 
-Because `without-http` speaks plain ASGI to the app, *any* ASGI app runs over it,
-interchangeably with uvicorn: a [`without-web`](../without-web/index.md) router, a bare
-`without-asgi` handler, or a third-party app (Starlette, FastAPI).
+The server speaks plain ASGI, so it runs _any_ ASGI app:
+a [`without-web`](../without-web/index.md) router, a `without-asgi` handler,
+or a third-party app written with Starlette or FastAPI.
+The same app also runs under uvicorn without changes.
 
-`serving(app, ...)` is the entrypoint: an async context manager that drives the
-lifespan cycle, binds the socket (pass `port=0` to let the OS pick), yields a
-`Server`, and shuts down cleanly on exit. There is no separate run-until-cancelled
-wrapper: hold the block open however you like, with `sleep_forever()` for the simple
-case or your own loop (signal handling, several servers under `asyncio.gather`). The
-yielded `Server` exposes the bound address and live metrics:
+`serving(app, ...)` is an async context manager.
+On entry it runs the app's lifespan startup, binds the socket,
+and yields a `Server`.
+Pass `port=0` to let the operating system pick a free port.
+You decide how long the block stays open.
+`sleep_forever()` covers the common case,
+and your own loop can handle signals or run several servers at once.
+
+The `Server` holds the bound address and a live count of open connections:
 
 ```python
 async with serving(app, port=0) as server:
     ...  # hit http://{server.host}:{server.port}; server.in_flight is the live count
 ```
 
-What the server handles:
+When the block exits, the server stops accepting connections,
+cancels the ones still open, and then runs the app's lifespan shutdown.
+It doesn't wait for running requests to finish,
+so a client with a request in flight sees its connection close.
 
-- **Lifespan.** The app is run once with a `lifespan` scope for the server's
-  lifetime: `startup` on entry, `shutdown` on exit. An app that does not support
-  lifespan signals so by raising before it acks startup; the server then serves
-  without a lifespan cycle (the standard ASGI fallback).
-- **TLS.** Pass an `ssl.SSLContext` as `ssl_context` to serve `https`/`wss`
-  directly (the scope's `scheme` becomes `https`/`wss`). `server_ssl_context`
-  builds one for the common case, advertising the protocols the server speaks via
-  ALPN. `ssl_handshake_timeout` and `ssl_shutdown_timeout` bound the TLS handshake
-  and close.
-- **HTTP/2.** Selected by ALPN (`h2`) over TLS, or by *prior knowledge* over
-  cleartext (the h2 connection preface is sniffed off the first bytes, since `h11`
-  would mis-parse `PRI` as an HTTP/1 method). Each request stream drives its own
-  ASGI app invocation, so many run concurrently over one connection; a single lock
-  serializes the shared `h2.Connection` and the writer, and body sends respect
-  per-stream `WINDOW_UPDATE` flow control. The same `without-asgi` server-direction
-  codecs carry over; only the wire mapping (`h2_wire`) is new.
-- **Keep-alive.** Sequential requests on one HTTP/1.1 connection reuse it
-  (`h11`'s `start_next_cycle`). Reuse turns on the request being fully
-  *received*, not on the app having read it: an app that ignores `receive`
-  entirely (as FastAPI does on a body-less `GET`) keeps its connection, because
-  the events it left unread are consumed from `h11`'s buffer once it responds.
-  A connection whose peer is *still sending* when the response goes out (an
-  early response, so the body never fully arrived) is closed *gracefully*
-  instead, with a bounded lingering `FIN` rather than a reset that could
-  discard the response: see
-  [Security](security.md#early-responses-and-connection-close).
-- **WebSockets** over the HTTP/1.1 `Upgrade`: the handshake is handed to `wsproto`,
-  and the connection runs full-duplex (a reader pump feeds inbound frames to the
-  app's `receive` while `send` writes outbound frames). A `websocket.close` sent
-  before `websocket.accept` becomes an HTTP `403`, per the ASGI interface.
-- **Isolation.** A crashing request handler is contained: it becomes a `500` (when
-  no response has started yet) without taking the connection or server down.
-- **Connections.** Served via `asyncio.start_server`, which owns the accept loop
-  (surviving transient accept errors with its built-in retry delay) and binds every
-  address `host` resolves to. `max_pending_connections` is the kernel listen backlog
-  (the queue of accepted-by-the-OS-but-not-yet-served connections; when it fills, the
-  OS drops or refuses further connection attempts). The server does not cap raw
-  connections: the backlog and OS resource limits provide that backpressure, and
-  `Server.in_flight` reports the live connection count for metrics. To bound in-flight
-  *requests* (the right limit once one HTTP/2 connection multiplexes many requests),
-  wrap the app in `limit_concurrent_requests`, which sheds with a `503`.
-- **Resource bounds.** `serving` takes per-connection bounds for a hostile network,
-  off or generous by default and tuned at the composition root (e.g. from a
-  settings value parsed from the environment). `idle_timeout` (a `timedelta`) closes a connection
-  whose peer stalls mid-exchange (slowloris) and bounds an idle WebSocket. Over
-  HTTP/2, `max_concurrent_streams` is advertised and `max_stream_resets` caps how many
-  resets one connection may issue before it is dropped, together defeating the Rapid
-  Reset flood (CVE-2023-44487); a client reset also cancels the stream's app task, and
-  received body is acked only as the app consumes it, so the flow-control window bounds
-  buffered body. `max_websocket_message_bytes` caps a reassembled WebSocket message.
-  The request *head* is bounded per protocol, because the two protocols measure it
-  differently: `max_incomplete_event_bytes` is how much of an unfinished HTTP/1.1
-  event (a request line and its headers, a chunk header) may accumulate before the
-  parse is abandoned with a `431`, and `max_header_list_bytes` is advertised over
-  HTTP/2 as `MAX_HEADER_LIST_SIZE`, bounding an *uncompressed* header list against an
-  hpack bomb. Each defaults to its protocol library's own default, 16 KiB and 64 KiB.
-  `close_timeout` (5 seconds) bounds the far end of a connection's life: how long a
-  closing connection waits for a response it already queued to reach the peer. Asyncio
-  hands the socket back only once that buffer drains, so a peer that stops reading would
-  otherwise hold the descriptor, and hold a shutdown, indefinitely; past the bound the
-  connection is aborted and the peer loses whatever was still in flight.
-  For a body-size cap that works under any transport, wrap the app in
-  `without-asgi`'s `limit_request_body`, which answers `413`.
-- **TLS facts reach the app.** Over TLS, every scope carries the ASGI
-  [`tls` extension](https://asgi.readthedocs.io/en/latest/specs/tls.html), read once
-  per connection off the finished handshake, so an app calls `parse_tls` and gets the
-  negotiated version and the client certificate chain (PEM) with its subject as an
-  RFC 4514 distinguished name. `server_cert` and `cipher_suite` are `None`, which the
-  spec permits: an `ssl.SSLContext` never exposes the certificate it loaded, and
-  `SSLObject.cipher()` reports a suite by name with no IANA identifier. An mTLS
-  deployment configures verification on its own `ssl.SSLContext`, as usual; the
-  extension is how the result reaches the handler.
+### Lifespan
 
-The pure wire cores (`h11_wire`, `h2_wire`, `ws_wire`) are sans-IO and unit-tested:
-they map `h11`/`h2`/`wsproto` events to the typed `without-asgi` vocabulary and
-back, with no sockets. The `asyncio` shell (`server.py`) is the only part that
-touches I/O.
+The server runs the app once with a `lifespan` scope,
+sending `startup` on entry and `shutdown` on exit.
+An app that doesn't support lifespan raises before it acknowledges startup.
+The server then serves it without a lifespan cycle,
+which is the standard ASGI fallback.
+If the app reports that startup or shutdown failed,
+`serving` raises `LifespanError`.
+
+### Protocols
+
+- **HTTP/1.1 keep-alive.**
+  Sequential requests reuse one connection.
+  Reuse depends on whether the request fully _arrived_,
+  not on whether the app read it.
+  FastAPI, for example, never calls `receive` on a `GET` without a body.
+  That connection is still reused, because the server consumes
+  the unread events from `h11`'s buffer after the response.
+  If the peer is still sending when the response goes out,
+  the server closes the connection in a way that protects the response.
+  See [Security](security.md#early-responses-and-connection-close).
+- **HTTP/2.**
+  Over TLS, the client and server select HTTP/2
+  through [ALPN](https://datatracker.ietf.org/doc/html/rfc7301).
+  Over cleartext, the client uses _prior knowledge_:
+  it sends the HTTP/2 connection preface without negotiating.
+  The server checks the first bytes for that preface before `h11` sees them,
+  because `h11` would parse its `PRI` as an HTTP/1 method.
+  Each request stream runs its own invocation of the app,
+  so many requests run at once over one connection.
+  Response bodies respect each stream's flow-control window.
+- **WebSockets.**
+  A WebSocket connection starts from the HTTP/1.1 `Upgrade` header
+  and carries messages in both directions at once.
+  If the app sends `websocket.close` before `websocket.accept`,
+  the server responds with an HTTP `403`, as the ASGI specification requires.
+  WebSockets over HTTP/2 are not supported.
+
+### TLS
+
+Pass an `ssl.SSLContext` as `ssl_context` to serve `https` and `wss` directly.
+`server_ssl_context` builds one for the common case
+and offers HTTP/2 and HTTP/1.1 through ALPN.
+`ssl_handshake_timeout` and `ssl_shutdown_timeout` bound the TLS handshake
+and the TLS close.
+
+Over TLS, every scope carries
+the ASGI [`tls` extension](https://asgi.readthedocs.io/en/latest/specs/tls.html).
+An app calls `parse_tls` to get the negotiated version
+and the client's certificate chain in PEM form,
+with the certificate's subject
+as an [RFC 4514](https://datatracker.ietf.org/doc/html/rfc4514) distinguished name.
+To require client certificates (mTLS),
+configure verification on your own `ssl.SSLContext`.
+
+Two fields of the extension are always `None`, which the specification permits.
+`server_cert` is missing because an `ssl.SSLContext` never exposes
+the certificate it loaded.
+`cipher_suite` is missing because `SSLObject.cipher()` reports a suite by name,
+without its IANA identifier.
+
+### When a handler fails
+
+If a handler raises before it starts a response, the server sends a `500`.
+If the response has already started, the client sees it cut short.
+Either way the failure stays with that request.
+Over HTTP/1.1 the server then closes that one connection.
+Over HTTP/2 only the failed stream ends, and the others continue.
+
+### Connections and load
+
+`asyncio.start_server` runs the accept loop.
+It survives transient accept errors by pausing and retrying,
+and it binds every address that `host` resolves to.
+
+`max_pending_connections` sets the kernel's listen backlog:
+the queue of connections that the operating system has accepted
+and the server has not.
+When the queue is full,
+the operating system drops or refuses further connection attempts.
+
+The server doesn't cap the number of open connections.
+The backlog and the operating system's own limits provide that backpressure,
+and `Server.in_flight` reports the count for metrics.
+
+To limit how many _requests_ run at once,
+wrap your HTTP handler in `without-asgi`'s `limit_concurrent_requests`.
+It responds to the excess with a `503`.
+Prefer it to a connection limit,
+because one HTTP/2 connection can carry many requests.
+
+### Resource bounds
+
+On a public network, a peer can stall, flood,
+or send more than you want to hold in memory.
+`serving` takes a bound for each case.
+Set them where you assemble the app,
+for example from a settings value parsed from the environment.
+
+| Bound | Default | What it limits |
+|---|---|---|
+| `idle_timeout` | off | How long a peer may go without sending data, mid-exchange or on an idle WebSocket. This stops a [slowloris](https://en.wikipedia.org/wiki/Slowloris_(cyber_attack)) attack. |
+| `max_concurrent_streams` | 100 | Open HTTP/2 streams per connection, advertised to the client. |
+| `max_stream_resets` | 200 | HTTP/2 stream resets one connection may issue before the server drops it. |
+| `max_incomplete_event_bytes` | 16 KiB | Bytes of an unfinished HTTP/1.1 event: a request line and its headers, or a chunk header. Past it, the server responds with a `431`. |
+| `max_header_list_bytes` | 64 KiB | The _uncompressed_ size of an HTTP/2 header list, advertised as `MAX_HEADER_LIST_SIZE`. This stops an HPACK bomb: a small compressed header block that expands to a huge one. |
+| `max_websocket_message_bytes` | off | The size of a WebSocket message after its fragments are joined. |
+| `close_timeout` | 5 seconds | How long a closing connection waits for the peer to take a response that is already queued. |
+
+Some of these need more explanation:
+
+- **The two HTTP/2 stream bounds work together.**
+  They stop the Rapid Reset flood
+  ([CVE-2023-44487](https://nvd.nist.gov/vuln/detail/CVE-2023-44487)),
+  where a client opens and resets streams as fast as it can.
+  A reset also cancels the task running the app for that stream.
+- **The two header bounds measure different things,**
+  so each has its own setting.
+  Each default is the protocol library's own.
+- **`close_timeout` protects the file descriptor.**
+  `asyncio` releases a socket only once its write buffer drains.
+  A peer that stops reading could otherwise hold the descriptor,
+  and a shutdown, indefinitely.
+  When the bound passes, the server aborts the connection
+  and the peer loses whatever it hadn't received.
+
+HTTP/2 request bodies need no setting.
+The server acknowledges body data only as the app reads it,
+so the flow-control window limits how much is buffered.
+
+To cap the size of a request body under any server,
+wrap your HTTP handler in `without-asgi`'s `limit_request_body`.
+It responds with a `413`.
+
+### Where the I/O happens
+
+`h11_wire`, `h2_wire`, and `ws_wire` are pure functions
+between each protocol library's events and `without-asgi`'s types.
+Their unit tests open no sockets.
+On the server side, only `server.py` performs I/O.
 
 ## Client
 
@@ -137,11 +214,15 @@ A client is a function from a request to a response:
 type Client = Callable[[ClientRequest], Awaitable[ClientResponse]]
 ```
 
-That is the whole interface. A `ConnectionPool` is one (calling it answers the request
-over the network), middleware maps one to another, and the in-memory clients in
-[Testing](testing.md) are more of them. `request` is the surface you drive any of them
-through: it builds the `ClientRequest`, runs it, and closes the response body on the way
-out.
+That is the whole interface, and several things implement it:
+
+- A `ConnectionPool` sends the request over the network.
+- Middleware wraps one client to make another.
+- The clients in [Testing](testing.md) respond in memory.
+
+You use any of them through `request`.
+It builds the `ClientRequest`, calls the client,
+and closes the response body when the block ends:
 
 ```python
 from without_http import ConnectionPool, request
@@ -152,14 +233,14 @@ async with ConnectionPool() as pool:
         data = await body.read()
 ```
 
-Nothing about the pool is special to `request`, and nothing about `request` is special
-to the pool. That split is what makes a test able to swap the network out from under
-code it does not otherwise change.
+`request` treats every client the same way.
+A test can therefore replace the network by passing a different client,
+with no other change to the code under test.
 
 ### The response: a `(head, body)` split
 
-`request` yields a `ClientResponse`, which is a `NamedTuple`, so take it whole or
-unpack it as you like:
+`request` yields a `ClientResponse`.
+It is a `NamedTuple`, so you can keep it whole or unpack it:
 
 ```python
 async with request(client, "GET", url) as response:  # response.head, response.body
@@ -168,44 +249,28 @@ async with request(client, "GET", url) as (head, body):  # unpacked, types prese
     ...
 ```
 
-`head` is a `ResponseHead` (status + headers), a value you branch on immediately;
-`body` is a `ResponseBody`, a live stream you consume separately. This mirrors how the
-server *consumes* a request (a `scope` value plus a body stream): the structured head
-is pulled out as a value so you can decide what to do before touching the body.
+`head` is a `ResponseHead`: a value with the status and the headers.
+`body` is a `ResponseBody`: a live stream that you consume separately.
+The split lets you decide what to do from the status before you read the body.
+A server handler sees a request the same way,
+as a `scope` value and a stream of body events.
 
-`head` is without-http's own inbound type, deliberately *not* without-asgi's outbound
-`ResponseStart` even though the fields match: a type the parser fills from the wire
-has no defaults (so a missing field fails loudly), while an outbound type an app
-builds carries them for ergonomics. Same split as without-asgi's `RequestBody`
-(inbound) versus `ResponseBody` (outbound).
+`ResponseHead` has the same fields as `without-asgi`'s `ResponseStart`,
+and it is a separate type on purpose.
+`ResponseHead` is filled by a parser, so it has no defaults,
+and a field the parser forgot fails loudly.
+`ResponseStart` is built by an app, so it has defaults for convenience.
 
 ### Buffered and streaming, both directions
 
-Request and response bodies each cover the full buffered/streaming matrix, the
-client mirror of `without-web`'s server handlers. The request body is `body=`
-on `request`: pass `bytes` to buffer it, or a `Stream[bytes]` (any async
-iterable of chunks) to stream it. The response `body` is a live stream: iterate it
-chunk by chunk, or `await body.read()` to buffer the whole thing.
+Request and response bodies can each be buffered or streamed.
 
-When you hold a *value* rather than bytes, pass a
-[`Content`](../without-asgi/index.md#content-a-body-and-what-it-is) and the encoding
-travels with the `content-type` describing it, which is the same value a handler answers
-with:
-
-```python
-from without_asgi import json_content
-
-async with request(client, "POST", url, body=json_content(order)) as (head, body):
-    ...
-```
-
-An explicit `headers=` wins over what the content described, so overriding the
-`content-type` does not mean rebuilding the body. `form_content` (URL-encoded
-forms, the shape OAuth2 token endpoints take) is the other buffered producer, and
-`multipart_content` (RFC 7578 file uploads) produces the streaming sibling
-`StreamingContent`, whose chunks ride `body=` with their describing headers the
-same way; `await ...buffered()` collapses one into a `Content` when a replayable
-body with a `content-length` matters more than streaming.
+- **Request.**
+  Pass `bytes` as `body=` to send a buffered body.
+  Pass a `Stream[bytes]`, which is any async iterable of chunks, to stream it.
+- **Response.**
+  Iterate over `body` to process chunks as they arrive,
+  or call `await body.read()` to get all of it.
 
 ```python
 async def upload() -> AsyncIterator[bytes]:
@@ -218,40 +283,80 @@ async with request(pool, "POST", url, body=upload()) as (head, body):
         sink.write(chunk)
 ```
 
-The connection is released when the body is finished: an HTTP/1.1 connection is
-returned to the pool only if its body was read to the end (a partial read closes
-it, since unread bytes remain on the wire), and an HTTP/2 stream is reset if
-abandoned early. `request` closes the body on block exit, so a body you never
-read still releases its connection rather than stranding it.
+When you have a _value_ to send rather than bytes, pass
+a [`Content`](../without-asgi/index.md#content-a-body-and-what-it-is).
+It carries the encoded body together with the `content-type` that describes it.
+A server handler responds with the same type:
+
+```python
+from without_asgi import json_content
+
+async with request(client, "POST", url, body=json_content(order)) as (head, body):
+    ...
+```
+
+`without-asgi` has three functions that build one:
+
+- `json_content` encodes JSON.
+- `form_content` encodes a URL-encoded form,
+  which is what OAuth2 token endpoints take.
+- `multipart_content` encodes a file upload
+  ([RFC 7578](https://datatracker.ietf.org/doc/html/rfc7578)).
+  It returns a `StreamingContent`, so large files are streamed.
+  If you need a body you can send twice, or a `content-length`,
+  `await ...buffered()` turns it into a `Content`.
+
+An explicit `headers=` wins over the headers in the content,
+so you can override the `content-type` without rebuilding the body.
+
+A connection is released when its response body is finished.
+An HTTP/1.1 connection returns to the pool only if the body was read to the end.
+After a partial read the pool closes it,
+because unread bytes remain on the wire.
+An HTTP/2 stream that you abandon early is reset.
+`request` closes the body when its block exits,
+so a body you never read still releases its connection.
 
 ### Trailers
 
-A response can carry trailing headers after its body (gRPC's `grpc-status` is the
-common case). The default path drops them: `async for chunk in body` and
-`await body.read()` yield only `bytes`. When you know (out of band, by the
-endpoint's interface) that trailers matter, opt in:
+A response can carry headers after its body.
+gRPC's `grpc-status` is the common case.
+By default the client drops these **trailers**:
+`async for chunk in body` and `await body.read()` yield only `bytes`.
+A server can therefore add a trailer
+without breaking a client that doesn't ask for it.
+
+When you know that an endpoint uses trailers, ask for them:
 
 ```python
 data, trailers = await body.read_with_trailers()  # trailers: tuple[ResponseTrailers, ...]
 # or, while streaming: async for item in body.events():  # bytes | ResponseTrailers
 ```
 
-`read_with_trailers` returns *all* trailer blocks (an empty tuple if none), so a
-consumer that requires them enforces that itself rather than the framework imposing
-a failure on every response. Dropping trailers on the default path is a deliberate,
-valid choice, not a swallowed error, so a server adding a trailer never breaks a
-client that does not ask for it.
+`read_with_trailers` returns every trailer block, or an empty tuple.
+If you require a trailer, check for it yourself.
 
 ### Connection pooling
 
-`ConnectionPool` keys connections by origin. HTTP/2 requests to one origin
-multiplex over a single pooled connection; HTTP/1.1 connections are kept alive and
-reused serially (an idle one is checked out per request and returned once its
-response body is read). h2 is negotiated by ALPN over TLS
-(`ConnectionPool(allow_http2=True)`, the default; pass a custom `ssl_context_factory` for a
-private CA), or over cleartext by *prior knowledge* with `ConnectionPool(force_http2_cleartext=True)`
-(no negotiation, so the caller is asserting the server speaks h2c); otherwise the
-origin speaks HTTP/1.1.
+`ConnectionPool` groups connections by origin (scheme, host, and port).
+How it uses them depends on the protocol:
+
+- **HTTP/2** requests to one origin share a single connection.
+- **HTTP/1.1** connections carry one request at a time.
+  The pool lends an idle connection to a request
+  and takes it back once the response body is read.
+
+The origin and two settings decide the protocol:
+
+- Over TLS, the pool offers HTTP/2 through ALPN
+  and falls back to HTTP/1.1 if the server doesn't support it.
+  `allow_http2=False` turns the offer off.
+- Over cleartext, the pool uses HTTP/1.1.
+  `force_http2_cleartext=True` makes it use HTTP/2 instead.
+  Cleartext has no negotiation,
+  so set it only when you know that the server supports HTTP/2.
+
+To trust a private certificate authority, pass your own `ssl_context_factory`.
 
 ```python
 async with ConnectionPool(allow_http2=True, ssl_context_factory=make_ctx) as pool:
@@ -259,56 +364,73 @@ async with ConnectionPool(allow_http2=True, ssl_context_factory=make_ctx) as poo
     bodies = await asyncio.gather(*(fetch(pool, n) for n in range(8)))
 ```
 
-Open the pool as an async context manager so its connections are closed on exit; a
-directly-constructed `ConnectionPool()` works for short-lived use but does not manage
-the long-lived connections keep-alive retains.
+Open the pool with `async with`, so that its connections are closed on exit.
+A pool you construct without it still works for short-lived use,
+but nothing closes the connections it keeps alive.
 
-`max_connections_per_host` bounds the concurrent HTTP/1.1 connections to one origin:
-at the bound a checkout *waits* for one to be returned rather than opening another
-(the wait a `pool` timeout guards). It is unbounded by default, mirroring the
-server's choice to let OS backpressure cap connections rather than an in-process
-limit; opt into a bound when you want explicit per-host backpressure. The h2 side has
-an intrinsic sibling: stream issuance is gated against the server's advertised
-`SETTINGS_MAX_CONCURRENT_STREAMS`, so a burst never over-issues streams on the one
-multiplexed connection.
+#### Limit connections per origin
 
-`max_keepalive_per_host` bounds a different axis: how many *idle* HTTP/1.1
-connections are retained per origin once a burst subsides. Where the peak cap governs
-how high the pool climbs under concurrent load, the idle cap governs how much it holds
-onto when quiet: at the cap a returned connection is closed instead of pooled, so the
-pool ramps up to `max_connections_per_host` under load but settles back down to
-`max_keepalive_per_host` afterward rather than leaving every socket open. It is
-unbounded by default (every reusable connection is kept); a value above
-`max_connections_per_host` is never reached, since idle connections cannot outnumber
-concurrent checkouts. Both knobs, when set, must be `>= 1`.
+Two settings limit HTTP/1.1 connections to one origin.
+Both are unbounded by default, and both must be at least 1 when set.
 
-How the pool reaches an origin is itself injected: `connect` is a `Connect`, the one
-step that touches the network. The default resolves with `getaddrinfo` and then
-connects with [aiohappyeyeballs](https://github.com/aio-libs/aiohappyeyeballs) (the
-CPython-extracted implementation aiohttp uses), racing address families per
-[RFC 8305](https://datatracker.ietf.org/doc/html/rfc8305) with 250 ms between
-attempts, so a dual-stack host with a black-holed IPv6 route costs one delay rather
-than a full connect timeout; the race drives plain `loop.sock_connect`, so it behaves
-the same on any event loop. Both steps are knobs on `tcp_connect`, the producer
-behind the default: `happy_eyeballs_delay` tunes or disables the race, and `resolve`
-injects the resolution step itself, a `(host, port) -> addr_infos` function, so a
-DNS cache, DNS over HTTPS, or a test's canned addresses swap in without touching how
-the winning address is connected. A cache's staleness bound stays the caller's
-policy: `getaddrinfo` hides record TTLs, so no honest default exists. The same
-`connect` slot is where a proxy or unix-socket connector would plug in.
+- `max_connections_per_host` limits connections in use at once.
+  At the limit, a request _waits_ for a connection to be returned.
+  A `pool` [timeout](#timeouts) bounds that wait.
+- `max_keepalive_per_host` limits _idle_ connections.
+  At the limit, a returned connection is closed instead of kept.
+  The pool can grow during a burst and shrink again afterward.
+  A value above `max_connections_per_host` has no effect,
+  because idle connections can't outnumber the ones that were in use.
+
+The default leaves the limit to the operating system, as the server's does.
+
+HTTP/2 needs no such setting.
+The pool never opens more streams than the server allows
+through `SETTINGS_MAX_CONCURRENT_STREAMS`, and further requests wait.
+
+#### Change how the pool connects
+
+`connect` is the only part of the pool that opens a network connection,
+and you can replace it.
+A proxy or Unix socket connector would go here.
+
+The default is `tcp_connect()`.
+It resolves the host with `getaddrinfo`
+and then connects with
+[aiohappyeyeballs](https://github.com/aio-libs/aiohappyeyeballs),
+the implementation that aiohttp uses.
+That library follows
+[RFC 8305](https://datatracker.ietf.org/doc/html/rfc8305) (Happy Eyeballs):
+if one address hasn't connected after 250 ms, it starts trying the next.
+If a host has both IPv4 and IPv6 addresses and its IPv6 route is broken,
+a connection costs that short delay rather than a full connect timeout.
+
+`tcp_connect` takes two settings:
+
+- `happy_eyeballs_delay` changes the delay.
+  `None` tries the addresses strictly in turn.
+- `resolve` replaces name resolution with your own function
+  from a host and port to addresses.
+  Use it for a DNS cache, for DNS over HTTPS,
+  or to supply fixed addresses in a test.
+
+No DNS cache ships, because `getaddrinfo` doesn't report how long a record is valid.
+How stale an address may be is for you to decide.
 
 ### Duplex and bidirectional streaming
 
-The request body and the response are handled **concurrently**: the body is sent by
-a background task while the response head and body are read, so a server can answer
-before the request body is fully sent. This is what lets a client survive the classic
-large-upload deadlock, where a server rejects a big upload early (a `413`, a redirect)
-and stops reading: the early response is read even though the request-body write is
-still backed up on the wire.
+The client sends the request body in a background task
+while it reads the response.
+A server can therefore respond before the whole body has been sent.
 
-Because the request body is a lazy `Stream[bytes]`, this extends to genuine
-bidirectional streaming: hand `request` a queue-backed generator and feed it
-*in reaction to* the response you are reading (the gRPC ping-pong shape).
+This matters when a server rejects a large upload with a `413` or a redirect
+and stops reading.
+A client that sends everything first would block on its write
+and never read the response.
+This client reads it.
+
+Because the request body is a stream, you can also feed it
+_in reaction to_ the response, as a gRPC bidirectional call does:
 
 ```python
 outbound: asyncio.Queue[bytes | None] = asyncio.Queue()
@@ -325,33 +447,32 @@ async with request(pool, "POST", url, body=request_body()) as (head, body):
         await outbound.put(reply_to(message))  # or None to end the request
 ```
 
-The framework provides the *mechanism* (a concurrent duplex transport); you own the
-*policy* (the interleaving protocol, and the knowledge of the server's interface that
-keeps it from deadlocking). It deliberately does not buffer or force the body to
-finish first, since that would defeat the pattern. A `write`/`read` timeout (below) is
-the opt-in safety net that turns a mis-designed interleaving from an eternal hang into
-a typed error you chose to arm.
+You own the order of messages,
+and an order that leaves both sides waiting deadlocks.
+The client doesn't prevent that by buffering the body or finishing it first,
+because either would make this pattern impossible.
+Set a `read` or `write` [timeout](#timeouts)
+to turn such a deadlock into an error.
 
-This is genuinely correct over **HTTP/2**, whose independent per-direction flow
-control is what bidi is built on. The request head is sent immediately, before the
-first body chunk is produced, so both a *client-speaks-first* duplex (send an opening
-chunk, then feed more in reaction to the response) and a *server-speaks-first* one (let
-the server respond before any body chunk is ready) work over one request. Over
-**HTTP/1.1** the same code runs, but real duplex is limited by server and proxy support
-in the wild; there the concurrency buys the deadlock fix rather than a promise of robust
-bidi.
+How well this works depends on the protocol:
 
-Answering early and closing safely has a security dimension on both sides (the
-client stops sending on the peer's half-close; the server closes with a bounded
-lingering `FIN` rather than an `RST` that could discard its own response). See
-[Security](security.md#early-responses-and-connection-close).
+- **Over HTTP/2** it works fully,
+  because each direction has its own flow control.
+  The client sends the request head before the first body chunk is ready,
+  so either side can speak first.
+- **Over HTTP/1.1** the same code runs,
+  but many servers and proxies don't support full duplex.
+  Rely on it there for early responses, not for conversations.
+
+Early responses also affect how each side may safely close a connection.
+See [Security](security.md#early-responses-and-connection-close).
 
 ### Server-Sent Events
 
-The event stream *format* lives in `without-asgi`, because it is two pure
-transforms that touch no socket: see
-[Server-Sent Events](../without-asgi/sse.md). One connection needs nothing from
-this package beyond the byte stream a response body already is:
+`without-asgi` parses and produces the
+[Server-Sent Events](../without-asgi/sse.md) format,
+since that needs no network.
+To read a single stream, parse the response body:
 
 ```python
 from without_asgi import parse_events
@@ -361,13 +482,12 @@ async with request(client, "GET", url) as (head, body):
         ...
 ```
 
-What does need a transport is the loop that keeps the stream up. `subscribe`
-opens a connection, parses the body, and when the stream ends waits and opens
-another one carrying `Last-Event-ID`, so the producer resumes where the consumer
-stopped. That resumption point moves on an event carrying an `id:` *and* on a
-`Checkpoint`, an id-only frame a producer sends after skipping work you asked not
-to see; acting on only the first replays from before the skip. A caller sees one
-uninterrupted stream of events across however many connections it took:
+Event streams drop, and a client is expected to reconnect.
+`subscribe` does that.
+When a stream ends it waits,
+then opens another connection that carries `Last-Event-ID`,
+so the producer can resume where the consumer stopped.
+You see one continuous stream of events:
 
 ```python
 from without_http import subscribe
@@ -379,55 +499,72 @@ async for event in events:
 await events.aclose()  # releases the connection there and then
 ```
 
-What `subscribe` takes is a *function* that opens one connection, not a
-`ClientRequest`. A request is not replayable: its body is a `Stream[bytes]`,
-which the interface allows to be iterated exactly once, so re-sending one request
-value would put a full body on the wire for the first attempt and an empty one
-for every attempt after it. Building the request inside the function makes that
-unrepresentable, and it is what lets an event stream ride a `POST` (the shape
-MCP's Streamable HTTP uses) rather than only the bodyless `GET` a reused request
-survives. The headers handed to it are `accept: text/event-stream` and, once the
-stream has a resumption point, `last-event-id`; `merge` them with your own to
-decide which side wins on a name you also set.
+The resumption point moves on an event with an `id:`,
+and also on a `Checkpoint`.
+A `Checkpoint` is a frame with only an id,
+which a producer sends after skipping events you didn't ask for.
+If `subscribe` ignored it, a reconnect would replay from before the skip.
 
-**This is the only retry loop `without-http` ships**, and the
-[position against a `retry()` middleware](alternatives.md#the-client) is why it
-can be. That position rejects *policy* the library would have to invent: how
-many attempts, which statuses, what backoff. Here there is none to invent. The
-backoff arrives on the wire as `retry:`, the resumption token arrives as `id:`,
-and the terminal condition is written into the protocol. What the settings below
-decide is how far to trust the peer that supplies them.
+#### Why `subscribe` takes a function
 
-What it does and does not retry:
+You pass `subscribe` a _function_ that opens one connection,
+not a `ClientRequest`.
+A request body is a stream that can be read only once.
+If `subscribe` sent the same request again,
+every attempt after the first would have an empty body.
+Building the request inside the function avoids that.
+It also lets an event stream use `POST`,
+as MCP's Streamable HTTP transport does.
 
-- A non-`200` status, or a content type other than `text/event-stream`, raises
-  `NotAnEventStream` and never reconnects. An endpoint answering `404` or
-  `text/html` is not a stream that dropped, it is one that was never there.
-- The **first** connection's errors propagate, so a caller that cannot reach the
-  endpoint at all learns immediately rather than watching a silent loop.
-- Once a stream has been established, a connection error or timeout, on the
-  stream or on any later attempt, reconnects. A stream a proxy reaps every 60
-  seconds is the ordinary case, which is why the protocol has a resumption token
-  at all.
+`subscribe` passes the function the headers it needs:
+`accept: text/event-stream`, and `last-event-id` once there is one.
+Use `merge` to combine them with your own
+and to choose which side wins when both set a header.
 
-The wait is `reconnect` (three seconds) until the producer names one, after which
-it is clamped to between `minimum_reconnect` (100ms) and `maximum_reconnect`
-(five minutes). Both ends guard the same thing, a `retry:` that is hostile or
-merely wrong: at zero it would spin a consumer into a hot reconnect loop, and a
-few orders of magnitude too large it would park one on a subscription that goes
-silent forever with nothing raised to notice. Widen either end for a producer you
-trust to name its own backoff, narrow them to hold a peer to a window you chose.
-A window that runs backwards
-raises, and raises at the call rather than at the first `anext`, since by then a
-request has already gone out. `sleep` is injected, so a test drives the loop
-without waiting and a caller can add jitter.
+#### What it retries
+
+- **Not an event stream.**
+  A status other than `200`, or a content type other than `text/event-stream`,
+  raises `NotAnEventStream` and ends the subscription.
+- **The first connection.**
+  Its errors propagate, so you learn at once that an endpoint is unreachable.
+- **An established stream.**
+  The end of the stream, an `OSError`, or a timeout leads to a reconnect,
+  whether it happens on the stream or on a later attempt.
+  This is routine: a proxy might close every stream after 60 seconds.
+  A server that closes the connection partway through a response counts too,
+  because the client raises `ConnectionError` for it, which is an `OSError`.
+
+This is the only retry loop in `without-http`.
+A general `retry()` would have to invent a policy,
+which is why [none ships](alternatives.md#what-stays-absent).
+Here the protocol supplies the policy:
+`retry:` gives the wait, `id:` gives the resumption point,
+and the specification says when to stop.
+
+#### How long it waits
+
+`subscribe` waits for `reconnect` (3 seconds)
+until the producer sends a `retry:` value, and then uses that value.
+It keeps the value between `minimum_reconnect` (100 ms)
+and `maximum_reconnect` (5 minutes),
+because a producer's value can be hostile or wrong.
+A zero would make the client reconnect in a tight loop.
+A huge value would leave the subscription silent, with no error to notice.
+Widen the range for a producer you trust, or narrow it for one you don't.
+
+If the minimum is greater than the maximum,
+`subscribe` raises a `ValueError` when you call it,
+before it sends any request.
+`sleep` is an argument too,
+so a test can run without waiting and you can add jitter.
 
 ### Timeouts
 
-By default a request has **no timeouts**: a hung connect or a stalled server blocks
-until you cancel it. A timeout is a *policy* keyed to your time budget ("fail rather
-than make slow progress, so my caller can react"), which the transport cannot know,
-so you opt in per phase with a `Timeout` value on the request:
+By default a request has no timeouts.
+If a connection hangs or a server stalls, the request waits until you cancel it.
+How long is too long depends on your caller's time budget,
+which the client can't know, so you set each timeout yourself:
 
 ```python
 from datetime import timedelta
@@ -441,64 +578,76 @@ async with request(pool, "GET", url, timeout=Timeout(read=timedelta(seconds=5)))
 budgeted = deadline(Timeout(connect=timedelta(seconds=10), read=timedelta(seconds=30)))(pool)
 ```
 
-The budget rides on the `ClientRequest`, not on the pool, because it belongs to the
-caller rather than to the connection: one pool serves callers with different budgets,
-and middleware (a retry shortening each attempt) can rewrite it like any other field.
-`deadline` fills it in for a request that states none, and leaves a request that states
-its own alone.
+The timeout is part of the `ClientRequest`, not of the pool.
+Callers with different budgets can share one pool,
+and middleware can change the timeout like any other field.
+A retry might shorten it for each attempt, for example.
+`deadline` applies a default to requests that set no timeout,
+and leaves the others alone.
 
-Each axis is a `timedelta`, so the unit is explicit rather than an ambiguous bare
-number, and an *inactivity* bound (it re-arms on progress), not a total deadline:
-`read`/`write` bound the gap between chunks, so a slow-but-progressing transfer is
-not killed. Every field defaults to `None` (that axis disabled), and there is no
-shared-default scalar, since one duration across four unrelated phases carries no
-meaning. For an overall wall-clock cap, compose one on the substrate:
-`async with asyncio.timeout(t): request(...)`.
+Each field is a `timedelta`, or `None` to turn it off.
+There is no single value that sets all four,
+because one duration means little across four different phases.
 
-**What each axis bounds** (what is actually happening on the wire; the thing most
-clients leave you to guess at):
+Each timeout bounds _inactivity_, not the total.
+It starts again whenever there is progress,
+so a slow transfer that keeps moving is never stopped.
+To cap the total time,
+put the whole request inside `async with asyncio.timeout(t)`.
 
-| Axis | Phase it bounds | On the network |
+#### What each timeout bounds
+
+| Field | Phase | On the network |
 |---|---|---|
-| `connect` | DNS + TCP connect, and (over TLS) the handshake | one `open_connection` await; ALPN is negotiated here |
-| `write` | making progress sending a request-body chunk | a socket write + `drain`; over h2, waiting for the flow-control window |
-| `read` | waiting for the next response chunk (head, body, trailers) | a socket read; over h2, the next `DATA` for this stream |
-| `pool` | acquiring a connection slot | *nothing on the wire*: the per-host bound or the h2 stream gate |
+| `connect` | Opening a connection | DNS resolution, the TCP connect, and over TLS the handshake with its ALPN negotiation |
+| `write` | Sending the next chunk of the request body | A socket write; over HTTP/2, also waiting for the flow-control window to open |
+| `read` | Waiting for the next piece of the response: its head, a body chunk, or trailers | A socket read; over HTTP/2, the next frame for this stream |
+| `pool` | Waiting for a free connection | Nothing: the request is waiting for the per-host limit, or for a free HTTP/2 stream |
 
-Over HTTP/2 the read/write axes measure *per-stream* progress, not socket progress:
-a `read` timeout means "no `DATA` for **my** stream in N seconds" even while the
-socket is busy with other streams.
+Over HTTP/2, `read` and `write` measure progress on _your_ stream.
+A `read` timeout can fire while the connection is busy with other streams.
 
-**What to do when one fires.** Each axis raises a typed error under `HTTPTimeout`
-(itself a `TimeoutError`), so a coarse `except TimeoutError` catches any while the
-specific type tells you *how far the request got*, which is what determines the safe
-recovery:
+!!! warning "A long upload can trip `read`"
+    The client starts waiting for the response
+    as soon as it has sent the request head, while the body is still being sent.
+    If the server sends nothing until the upload ends,
+    set `read` longer than the upload takes.
 
-| Fired | Request got as far as | Safe to retry? |
+#### What to do when one fires
+
+Each timeout raises its own error.
+All of them derive from `HTTPTimeout`, which is a `TimeoutError`,
+so `except TimeoutError` catches any of them.
+The specific type says how far the request got,
+which decides whether a retry is safe:
+
+| Error | How far the request got | Safe to retry? |
 |---|---|---|
-| `PoolTimeout` | never left the process | **always**; usually the real fix is local backpressure, not retrying the peer |
-| `ConnectTimeout` | no connection established | **always**, even a non-idempotent request, or fail over to another origin |
-| `WriteTimeout` | mid-sending the request | idempotent: yes; otherwise ambiguous. The connection is discarded, so a retry gets a fresh one |
-| `ReadTimeout` | request fully sent, awaiting the response | only if idempotent (the server may already have processed it); if mid-body, decide keep-vs-discard the partial |
+| `PoolTimeout` | It was never sent. | Always. The fix is often to send less at once. |
+| `ConnectTimeout` | No connection was established. | Always, even if the request isn't idempotent. You can also try another origin. |
+| `WriteTimeout` | It was partly sent. | Only if it is idempotent. The client discards the connection (over HTTP/2, the stream). |
+| `ReadTimeout` | The head was sent, and possibly the whole body. | Only if it is idempotent, because the server may have processed it. If the response had started, decide whether to keep the part you have. |
 
 ### TCP keepalive
 
-Pooled connections outlive the request that opened them, so a kept-alive socket can
-sit idle for a long time between uses. Two things can end it while it waits, and they
-need different handling:
+A pooled connection can sit idle for a long time between requests,
+and its peer can go away while it waits.
+There are two cases:
 
-- A server *cleanly* closing its end of an idle keep-alive connection sends a
-  `TCP FIN`, which asyncio surfaces on the event loop. The pool notices it before
-  reuse (the checkout skips a connection that is closing or at EOF) and opens a fresh
-  one, so this common case needs nothing from you.
-- A peer that *silently* vanishes (a crashed server, a network partition, a NAT or
-  firewall dropping the flow) sends no `FIN`. Nothing surfaces on the event loop, so
-  the dead socket looks reusable until a request stalls on it. With no request
-  timeouts armed (the default), that stall has nothing to bound it.
+- **The server closes the connection.**
+  It sends a TCP `FIN`, which `asyncio` reports.
+  The pool checks for that before it reuses a connection,
+  and opens a new one if needed.
+- **The server vanishes.**
+  It crashes, the network splits, or a firewall drops the flow.
+  No `FIN` arrives, so the connection looks usable
+  until a request stalls on it.
+  With no timeouts set, that request waits forever.
 
-TCP keepalive closes that second gap: the kernel probes an otherwise-idle connection
-and tears it down when the peer stops answering, independent of any request. It is
-**on by default**, as one entry in the pool's `socket_options`:
+TCP keepalive handles the second case.
+The kernel probes an idle connection
+and closes it when the peer stops responding.
+The pool turns it on by default, through `socket_options`:
 
 ```python
 from without_async import Seconds
@@ -514,20 +663,21 @@ async with ConnectionPool(socket_options=tcp_keepalive(idle=Seconds(30), interva
 ```
 
 `idle` and `interval` are counts of
-[`Seconds`](../without-async/index.md#durations-that-cross-an-integer-boundary-without_asyncdurations), because the
-underlying options carry only integer seconds: a finer duration is not something either
-can be built from, so none is silently truncated on the way to the socket. `count` is a
-plain probe count. `SO_KEEPALIVE` is
-enabled portably; the per-probe tuning maps to the Linux
-`TCP_KEEPIDLE`/`TCP_KEEPINTVL`/`TCP_KEEPCNT` socket options, and a platform that lacks
-one of those knobs keeps its own default for that axis.
+[`Seconds`](../without-async/index.md#durations-that-cross-an-integer-boundary-without_asyncdurations),
+because the kernel accepts only whole seconds.
+A finer duration would have to be truncated, so the type rules it out.
+`count` is a number of probes.
+
+`SO_KEEPALIVE` works on every platform.
+The timing settings use the platform's own options,
+which on Linux are `TCP_KEEPIDLE`, `TCP_KEEPINTVL`, and `TCP_KEEPCNT`.
+Where a platform lacks one, that setting stays at the system default.
 
 ### Socket options
 
-`tcp_keepalive` is not special: it is one of several **pure producers** of
-`(level, option, value)` triples, and they compose the way headers do. Each describes a
-single concern and knows nothing about the others, so combining them is plain
-concatenation rather than a merge that has to understand what any of them mean:
+`tcp_keepalive` returns a tuple of `(level, option, value)` triples,
+and so do `send_buffer_size` and `receive_buffer_size`.
+Add the tuples together to combine them:
 
 ```python
 from without_http import ConnectionPool, receive_buffer_size, send_buffer_size, serving, tcp_keepalive
@@ -540,34 +690,36 @@ async with serving(app, socket_options=receive_buffer_size(1 << 16)) as server:
     ...
 ```
 
-The order is the order they are applied in, and passing `()` sets nothing at all. Note
-that keepalive is the pool's *default*, so a `socket_options` that should keep probing
-has to say so: include `tcp_keepalive()` in the combined set rather than replacing it.
+Options are applied in order, and `()` applies none.
+Passing `socket_options` to a pool _replaces_ its default,
+so include `tcp_keepalive()` if you want to keep it.
 
-`send_buffer_size` and `receive_buffer_size` pin `SO_SNDBUF`/`SO_RCVBUF`, which is how
-you make a socket's buffer a *known* size: left alone, Linux autotunes each up to the
-`max` of `net.ipv4.tcp_wmem`/`tcp_rmem`, and
-[its documentation](https://docs.kernel.org/networking/ip-sysctl.html) is the guarantee
-being relied on ("Calling `setsockopt()` with `SO_SNDBUF` disables automatic tuning of
-that socket's send buffer size"). Both are bounds rather than exact reservations: per
-[`socket(7)`](https://man7.org/linux/man-pages/man7/socket.7.html) the value is capped
-by `net.core.wmem_max`/`rmem_max`, and the kernel stores (and returns) double what you
-set, for bookkeeping.
+`send_buffer_size` and `receive_buffer_size` set `SO_SNDBUF` and `SO_RCVBUF`.
+Use them when you need a buffer of a known size.
+Otherwise Linux tunes each buffer automatically,
+up to the maximum in `net.ipv4.tcp_wmem` or `tcp_rmem`.
+[The kernel's documentation](https://docs.kernel.org/networking/ip-sysctl.html)
+says that setting the option turns this off:
+"Calling `setsockopt()` with `SO_SNDBUF` disables automatic tuning of
+that socket's send buffer size".
 
-A listening socket hands its buffer sizes down to every connection accepted on it, so
-`receive_buffer_size` on `serving` bounds what the server will buffer from a peer whose
-body it has not read yet. Options that are meaningful only per-connection have nothing
-to act on at bind time; `TCP_NODELAY` is the notable one, and asyncio already sets it on
-every TCP transport it creates, in both directions, so there is nothing to configure.
+The value is a bound rather than an exact size.
+Per [`socket(7)`](https://man7.org/linux/man-pages/man7/socket.7.html),
+Linux caps it at `net.core.wmem_max` or `rmem_max`,
+then stores and reports double what you set, to leave room for bookkeeping.
+
+A connection inherits its buffer sizes from the listening socket.
+`receive_buffer_size` on `serving` therefore bounds
+how much the kernel buffers from a peer whose body the server hasn't read.
+Options that apply only to a single connection have no effect there.
+`TCP_NODELAY` is the notable one,
+and `asyncio` already sets it on every TCP connection.
 
 ### Client middleware
 
-A `Client` is the dual of a server handler, and a `ClientMiddleware` wraps one into
-another: `Client -> Client`. That is the zero-context case of the **same** `stack` that
-composes server middleware (a server middleware is `(handler, state, scope) -> handler`;
-a client one needs no context because the request *is* the value it transforms), so the
-one `stack` serves both. A decorated client is just another client, so you build the one
-you want and pass it to `request`:
+A `ClientMiddleware` is a function from a `Client` to a `Client`.
+Combine several with `stack`, apply the result to a pool,
+and pass the client you get to `request`:
 
 ```python
 from without_http import ConnectionPool, CookieJar, bearer_auth, cookies, follow_redirects, request, stack
@@ -579,21 +731,23 @@ async with ConnectionPool() as pool:
         ...
 ```
 
-The pool holds no middleware of its own, which is what keeps decoration and connection
-reuse independent: the order is visible where you compose it, and the same pool can back
-several differently-decorated clients (one authorized, one not) without any of them
-reaching into it.
+`stack` is the same function that combines server middleware.
+A server middleware also receives a state and a scope.
+A client middleware needs neither, because the request is the value it changes.
 
-Because the whole request is the value a client transforms (not a fixed scope),
-middleware can rewrite it on the way out (inject headers, change the URL on redirect,
-attach cookies, set a deadline) and wrap the response on the way back.
+The pool has no middleware of its own.
+The order is visible where you write it,
+and several clients can share one pool,
+such as one that sends credentials and one that doesn't.
 
-For the simple independent case, `wrap(request=, response=)` builds a middleware from a
-request transform and/or a response transform, the client counterpart to
-without-asgi's `wrap` (which wraps a handler's inbound/outbound streams). `add_headers`
-is a one-liner over it: `wrap(request=lambda r: replace(r, headers=...))`. Reach for it
-when the two sides are independent; a middleware whose sides share state (`cookies`) or
-that loops (`follow_redirects`) is written directly as a `Client` wrapper.
+Middleware can change the whole request on the way out:
+its headers, URL, body, or timeout.
+It can also wrap the response on the way back.
+
+#### Write your own
+
+If your middleware changes the request and the response independently,
+build it with `wrap`:
 
 ```python
 from without_http import ClientResponse, wrap
@@ -601,127 +755,152 @@ from without_http import ClientResponse, wrap
 byte_counter = wrap(response=lambda r: ClientResponse(r.head, counting(r.body)))
 ```
 
-Auth is the canonical fixed-header case, so the two challenge-free schemes ship
-as named middleware: `basic_auth(username, password)` sends RFC 7617 `Basic`
-credentials (UTF-8, base64), and `bearer_auth(token)` sends
-`authorization: Bearer <token>`. The scheme prefix is the part real APIs
-disagree on, so it is injectable: `bearer_auth(token, scheme="Token")` for the
-peers that spell it differently, or `scheme=""` to send the bare token.
-Digest, which answers a challenge, would be a looping middleware like
-`follow_redirects` and is not written.
+If the two sides share state, as in `cookies`,
+or the middleware sends more than one request, as in `follow_redirects`,
+write it as a function that takes a `Client` and returns one.
 
-Both set a default rather than a policy: `authorization` is a singleton field
-under RFC 9110, so a request carrying its own keeps it and the middleware adds
-nothing. That is what makes a composed client usable for the odd call that
-authenticates as someone else, where `add_headers` would prepend a second
-`authorization` and leave the peer to pick.
+#### Add headers
 
-That split is the whole difference between the two header middlewares, and it
-follows the field rather than the caller's taste. `add_headers` copies its
-headers onto every request whatever it already carries, which is what a field
-that may repeat (`accept`, `via`, a trace header) wants. `default_headers`
-adds each header only to a request that omits it, which is what a field RFC 9110
-allows once (`authorization`, `user-agent`, an API key) wants, and it decides
-each header separately, so a request stating one default and not another gets
-exactly the one it left out. The auth and user-agent middlewares are
-`default_headers` underneath. Neither imposes: a caller that must not be
-overridden composes its own client instead of handing out one that can be, the
-same position `deadline` takes on a time budget.
+Two middlewares add headers, and the header decides which one you need:
 
-The other fixed header peers commonly gate on is the user-agent, which this
-client never sends unbidden, and which some peers (the GitHub API) refuse to
-see absent. `user_agent()` is the opt-in: with no arguments it sends
-`USER_AGENT`, the library's own `without-http/<version>` identity read from the
-installed distribution, which is the same default every other client sends
-without asking; passing segments sends them joined with spaces, the separator
-RFC 9110 puts between product tokens, so `user_agent("myapp/1.0", USER_AGENT)`
-sends both identities and `user_agent("myapp/1.0")` sends exactly yours.
-`USER_AGENT` is public precisely so a caller can join it into their own value
-rather than choose between theirs and the library's. `user-agent` is a
-singleton field too, so this is a default in the same sense as the auth
-middlewares: a request carrying its own keeps it.
+- `add_headers` adds its headers to every request,
+  even if the request already has them.
+  Use it for a header that may repeat,
+  such as `accept`, `via`, or a trace header.
+- `default_headers` adds each header only if the request doesn't have it.
+  Use it for a header
+  that [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110) allows only once,
+  such as `authorization` or `user-agent`, and for an API key.
+  With `add_headers`, such a request would carry two copies
+  and the server would have to pick one.
 
-Content codings are middleware too, one per direction. `decompress()` offers
-`accept-encoding: br, gzip, zstd` (a request carrying its own offer keeps it) and
-decodes an encoded response body through an incremental decoder as it streams,
-dropping the `content-encoding` and `content-length` that described the encoded bytes
-so the response stays self-consistent; an encoding it cannot decode passes through
-whole. Both gzip and zstd define a body as a *series* of streams, so a decoder that
-reaches the end of one hands its leftover bytes to a fresh one: a concatenated body
-(a `cat a.gz b.gz` asset, bgzip output, a proxy that joins two responses) decodes
-whole rather than silently stopping at the first member, and the truncation check
-then covers the last stream as well as the first. It is composition rather than pool behavior, so the transport never silently
-rewrites bytes. `gzip_compress()`, `zstd_compress()`, and `brotli_compress()` encode
-request bodies the same streaming way; requests have no `accept-encoding`
-negotiation, so all are opt-in for the clients whose upstreams are known to decode
-them. The opt-in scope is wherever the composition happens: decorate once at assembly
-for a whole client, or inline at one call site
-(`request(gzip_compress()(client), ...)`) for a single request, since decorating a
-client is a stateless function wrap.
+Three more middlewares are built on `default_headers`.
+A request that sets the header itself keeps its own value:
 
-gzip and zstd decode via the stdlib; brotli via
-[Google's own bindings](https://github.com/google/brotli), a dependency rather than
-an extra because it makes no choice for anyone (the stdlib has no brotli and there
-is exactly one library, so see
-[the philosophy on dependencies](../philosophy.md#a-dependency-is-a-choice-so-take-only-the-ones-that-arent)),
-which is what lets `decompress()` just work against the codings the web actually
-serves. The codings are table
-entries, not a property of the library: `decompress` takes a mapping from coding to
-`Decompressor` factory, defaulting to `DEFAULT_DECOMPRESSORS` and deriving its offer
-from the keys so what is advertised and what is decoded cannot disagree; and
-`compressing(coding, make_compressor)` is the public mechanism behind the shipped
-compressors. A codec this package does not ship plugs into either direction with a
-factory whose product satisfies the small `Compressor` / `Decompressor` protocols,
-inheriting the framing rewrite, streaming, and truncation check instead of
-reimplementing them.
+- `basic_auth(username, password)` sends
+  [RFC 7617](https://datatracker.ietf.org/doc/html/rfc7617) `Basic` credentials.
+- `bearer_auth(token)` sends `authorization: Bearer <token>`.
+  APIs disagree on the prefix, so you can change it with `scheme="Token"`,
+  or send the bare token with `scheme=""`.
+- `user_agent(...)` sends a `user-agent`.
+  The client sends none by default, and some APIs (GitHub's) refuse that.
+  With no arguments it sends `USER_AGENT`,
+  which is `without-http/<version>` for the installed version.
+  Arguments are joined with spaces:
+  `user_agent("myapp/1.0", USER_AGENT)` sends both names,
+  and `user_agent("myapp/1.0")` sends only yours.
 
-For the encoding direction that protocol has a second rung, because streaming a body
-is a demand on the codec rather than only on the loop around it. What a `compress`
-call returns is the codec's choice: fed a chunk at a time, zlib and zstd return almost
-nothing until the stream ends, so a body wrapped in one of them raw would sit whole
-inside the codec while every line of code around it looked like it streamed. A
-`StreamingCompressor` is a `Compressor` that can also end a block without ending the
-stream, which is what releases each chunk, and `gzip_compressor`, `zstd_compressor`,
-and `brotli_compressor` are the shipped factories that produce one (all three live in
-`without-asgi` and are re-exported here). Reach for those rather than
-`zlib.compressobj` or `zstd.ZstdCompressor` directly, since the raw objects satisfy
-`Compressor` and not the second rung. A plain `Compressor` still encodes correctly and
-still holds the body to the end: a coding the caller named has no unencoded answer to
-fall back on the way a negotiated response does. A body that arrives whole is one
-chunk and encodes to identical bytes under either.
+These are defaults, so a caller can override them for one request.
+If a header must not be overridden,
+keep the composed client private instead of handing it out.
 
-The server counterpart is
-[`compress()`](../without-asgi/index.md#negotiated-response-compression), an ASGI
-middleware in `without-asgi`: it reads the `accept-encoding` that `decompress()`
-sends and encodes the response body the client will decode. The two `Compressor`
-protocols and the three codec factories behind `gzip_compress`, `zstd_compress`, and
-`brotli_compress` all live in `without-asgi`, the lower of the two packages, and are
-re-exported here, so one codec serves a coding in both directions and the same three
-codings are decoded inbound and produced outbound.
-`brotli_compress` keeps the bindings' own quality of 11 while the server table
-defaults lower: a client compressing an upload it holds whole is the case that
-ratio is worth paying for, and a response encoded per request is not.
-Each helper takes its factory's arguments, which are the codec's own (see
-[the server guide](../without-asgi/index.md#how-far-back-a-stream-can-reach)), and
-builds one compressor up front, so an argument the codec or HTTP refuses fails when
-the middleware is built rather than on the first request. A request is also where
-`zstd_compress`'s `zstd_dict` fits: the `zstd` coding cannot say which dictionary it
-used, so only an upstream known to hold the same one can decode it.
+Digest authentication isn't implemented.
+It responds to a challenge from the server,
+so it would send more than one request, as `follow_redirects` does.
 
-State a middleware carries lives in a value you own, not in the transport. A `CookieJar`
-is the canonical case: you construct the jar and hand it to `cookies(jar)`, so cookie
-scope (application identity) stays independent of connection reuse (transport). Two
-requests share cookies exactly when they share a jar. See [Cookies](cookies.md) for the
-jar's matching rules, the origin guards it enforces on untrusted `Set-Cookie` responses,
-and its expiry model.
+#### Decompress responses
+
+`decompress()` offers `accept-encoding: br, gzip, zstd`
+and decodes the response body as it streams.
+A request that sets its own `accept-encoding` keeps it.
+
+The middleware removes the `content-encoding` and `content-length` headers,
+which described the encoded bytes.
+A response in an encoding it doesn't know passes through unchanged.
+If a compressed body ends early,
+reading it raises `ConnectionError` instead of returning part of the data.
+
+A gzip or zstd body can be several compressed streams in a row.
+Joining two `.gz` files makes one, and so does `bgzip`.
+`decompress` decodes all of them, not only the first.
+
+Decompression is middleware so that the pool never changes bytes on its own.
+Call the undecorated client to get the encoded body.
+
+#### Compress requests
+
+`gzip_compress()`, `zstd_compress()`, and `brotli_compress()`
+compress request bodies as they stream.
+A client can't ask which encodings a server accepts before it sends,
+so use these only with a server that you know decodes the encoding.
+You can compress everything one client sends,
+or a single request with `request(gzip_compress()(client), ...)`.
+
+Each function takes the codec's own arguments.
+It builds one compressor immediately,
+so a bad argument fails when you create the middleware,
+not on the first request.
+Two arguments differ from what you might expect:
+
+- `brotli_compress` defaults to quality 11, the maximum.
+  The server's default is lower.
+  A client often compresses a body it already holds,
+  where the better ratio is worth the time.
+  A server compresses every response.
+- `zstd_compress` accepts a `zstd_dict`.
+  The `zstd` encoding has no way to name the dictionary,
+  so the server must already have the same one.
+
+The server's counterpart is `without-asgi`'s
+[`compress()`](../without-asgi/index.md#negotiated-response-compression).
+It reads the `accept-encoding` that `decompress()` sends.
+`without-asgi` also defines the compressors,
+and its guide explains
+[their arguments](../without-asgi/index.md#how-far-back-a-stream-can-reach).
+
+#### Add an encoding
+
+gzip and zstd come from the standard library.
+Brotli comes from [Google's bindings](https://github.com/google/brotli),
+which `without-http` installs because no real alternative exists
+(see [the philosophy on dependencies](../philosophy.md#a-dependency-is-a-choice-so-take-only-the-ones-that-arent)).
+
+You can add others in either direction:
+
+- `decompress` takes a mapping from an encoding's name
+  to a function that makes a `Decompressor`.
+  It defaults to `DEFAULT_DECOMPRESSORS`.
+  The `accept-encoding` offer comes from the mapping's keys,
+  so the client never offers an encoding it can't decode.
+- `compressing(coding, make_compressor)` makes a request middleware
+  from a function that makes a `Compressor`.
+  The three built-in ones use it.
+
+To stream a request body, a codec must do more than compress.
+Given one chunk at a time, zlib and zstd return almost nothing
+until the stream ends, so the codec would hold the whole body in memory.
+A `StreamingCompressor` can also end a block,
+which releases each chunk as it is written.
+
+`gzip_compressor`, `zstd_compressor`, and `brotli_compressor` make one.
+Use them rather than `zlib.compressobj` or `zstd.ZstdCompressor`,
+which are plain `Compressor`s.
+A plain `Compressor` still produces a correct body,
+but it holds the data until the end.
+A body that arrives in one piece encodes to the same bytes either way.
+
+#### Keep state in a value you own
+
+When middleware needs state, you create the state and pass it in.
+A `CookieJar` is the main example.
+You pass the jar to `cookies(jar)`,
+so which requests share cookies doesn't depend on
+which requests share connections.
+Two requests share cookies exactly when they share a jar.
+See [Cookies](cookies.md) for how a jar matches cookies,
+which ones it refuses, and when they expire.
 
 ### In-memory clients
 
-`without_http.testing` holds three more clients: `mock_client` answers from a function,
-`asgi_client` drives an ASGI app with no wire under it, and `loopback_client` runs the
-real wire protocols over no socket at all. They are ordinary `Client`s, so a test above
-them is the same code that runs against the network, and swapping one in is the only
-edit. Underneath them, `pipe()` and `served_pipe(app)` hand over the raw endpoints for a
-test that writes frames rather than requests. See [Testing](testing.md) for how much of
-the stack each one covers, what none of them can reproduce, and how they interoperate
-with `httpx` and starlette's `TestClient`.
+`without_http.testing` has three more clients:
+
+- `mock_client` responds from a function you write.
+- `asgi_client` calls an ASGI app directly, with no wire protocol.
+- `loopback_client` runs the real wire protocols without a socket.
+
+Each is an ordinary `Client`,
+so the code under test is the same code that uses the network.
+For a test that writes raw bytes instead of requests,
+`pipe()` and `served_pipe(app)` provide the two ends of a connection.
+See [Testing](testing.md) for how much each one covers
+and what none of them can reproduce.

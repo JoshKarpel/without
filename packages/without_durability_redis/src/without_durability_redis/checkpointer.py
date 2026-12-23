@@ -402,6 +402,12 @@ class LuaEffect:
     built with, and it is unavoidable, because the encoding happens in the server where
     the Python codec cannot reach.
 
+    Do everything that can fail before the first write.
+    Redis runs a script without interruption, but it never rolls one back:
+    if the script raises partway, the writes it already made stay, nothing is recorded,
+    and the next pass runs the whole effect again on top of them.
+    So check types, parse arguments, and encode the result first, and write last.
+
     Its `keys` MUST hash to the workflow's own slot, which on a single node is free and
     on a cluster means carrying the same `{id}` tag. That is not a quirk of the wrapper:
     it is what "the same datastore" reduces to once the datastore is partitioned, and a
@@ -654,7 +660,11 @@ class RedisCheckpointer:
 
     async def transact(self, holder: Pass, key: str, effect: LuaEffect) -> object:
         """
-        Run `effect` and record it as `key`, in one script, so the step happens once.
+        Run `effect` and record it as `key`, in one script, so a crash can't separate them.
+
+        A script that raises is the exception. Redis keeps what it had written and nothing
+        is recorded, so a later pass repeats those writes (see `LuaEffect` for how to
+        write one that can't).
 
         Whatever the effect returns becomes the step's encoding, so it has to already be in
         the shape this store's codec reads back (JSON text by default). The encoding happens

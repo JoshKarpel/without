@@ -1,120 +1,129 @@
 # Releasing
 
-How the `without` workspace is versioned and published. The mechanics live in
-[`.github/workflows/publish.yml`](https://github.com/JoshKarpel/without/blob/main/.github/workflows/publish.yml) and
-[`scripts/prepare_release.py`](https://github.com/JoshKarpel/without/blob/main/scripts/prepare_release.py); this document is the
-rationale and the runbook.
+How the packages in this workspace are versioned and published,
+how to make a release, and how to set up a new package on PyPI.
+The release itself runs in
+[`publish.yml`](https://github.com/JoshKarpel/without/blob/1322eff96ae575c02ba0f057bba4edc4e7b0674d/.github/workflows/publish.yml),
+which calls
+[`prepare_release.py`](https://github.com/JoshKarpel/without/blob/1322eff96ae575c02ba0f057bba4edc4e7b0674d/scripts/prepare_release.py).
 
 ## Versioning: lockstep
 
-The whole workspace ships at **one shared version**, taken from the release tag.
-Every `without*` distribution bumps together and depends on its siblings at that
-exact version. The packages are a tightly coupled substrate (a core interface
-plus plugins that speak it), so a single version is simpler to reason about than
-independent cadences, and it matches the single workspace-wide
-[`CHANGELOG.md`](https://github.com/JoshKarpel/without/blob/main/CHANGELOG.md).
+Every `without*` package ships at one shared version, taken from the release tag.
+Each one depends on its siblings at exactly that version.
 
-The tradeoff accepted: a plugin with no real changes still gets a version bump
-on every release. That is cheap; drifting, individually-versioned intra-workspace
-bounds are not.
+The packages are tightly coupled, because most of them are written
+against the same few interfaces.
+One version is simpler to reason about than a separate version per package,
+and it matches the single [changelog](../changelog.md).
+The cost is that a package with no changes still gets a new version
+on every release.
+That is cheaper than maintaining version bounds between the packages.
 
 ## Distribution names
 
-The publishable set is exactly the `packages/without*` workspace members. That
-glob is the single source of truth (the publish workflow, the release stamper,
-and the bootstrap script all derive it), so this document does not enumerate the
-packages.
+The workflow publishes exactly the `packages/without*` directories.
+`publish.yml` and `prepare_release.py` both use that glob,
+so no list of packages has to be maintained.
 
-- Every `without*` member's distribution name matches its import name (with
-  `-`/`_` normalization), so no member needs a `[tool.uv.build-backend]
-  module-name` override. No distribution claims the bare `without` name: it is
-  the project, not a package.
-- **`integration`** is never published: its name sits outside the `without*`
-  family the glob selects, and its `Private :: Do Not Upload` classifier makes
-  PyPI reject an upload if it ever slips through.
+- A package's distribution name matches its import name,
+  apart from `-` and `_`.
+  No package needs a `module-name` override for the build backend.
+- No distribution is named `without`.
+  That is the name of the project.
+- `integration` and `benchmarks` are never published.
+  The glob doesn't select them,
+  and their `Private :: Do Not Upload` classifier makes PyPI reject an upload.
 
 ## Intra-workspace dependencies are pinned at build
 
-A built wheel strips `[tool.uv.sources]`, so a sibling dependency declared as a
-bare name (`without-streams`) would ship with **no version bound** and could resolve
-against an incompatible release. Before building,
-[`scripts/prepare_release.py`](https://github.com/JoshKarpel/without/blob/main/scripts/prepare_release.py) rewrites each
-publishable member's own version and pins its sibling dependencies to
-`== <version>`, so every wheel requires exactly the siblings it was built
-against. That includes the siblings an extra adds (`without-site[dev]` adds
-`without-http`), which ship unpinned as surely as required ones would. A pin keeps the
-rest of the requirement, so a sibling required with an extra or an environment marker
-(`without-site[dev]; python_version < "3.16"`) still installs that extra under that
-marker. These edits are made only in the workflow's ephemeral checkout; they are
-never committed, so the dev workspace keeps resolving siblings through the
-workspace sources.
+In the workspace, a package names its sibling without a version,
+as in `without-streams`, and `[tool.uv.sources]` points at the local copy.
+A built wheel doesn't contain `[tool.uv.sources]`.
+If nothing changed the dependency,
+the wheel would accept any version of its sibling,
+including an incompatible one.
+
+So before the workflow builds anything, `prepare_release.py` edits
+each package's `pyproject.toml`.
+It sets the package's own version,
+and pins every sibling dependency to `== <version>`.
+This covers siblings that an extra adds, such as `without-http`
+in `without-site[dev]`.
+A pin keeps any extra or environment marker that the requirement has.
+
+These edits exist only in the workflow's checkout, and are never committed.
+The development workspace keeps using the local copies.
 
 ## The release process
 
-1. Move the `## Unreleased` section of [`CHANGELOG.md`](https://github.com/JoshKarpel/without/blob/main/CHANGELOG.md) under a new
-   `## <version>` heading and commit it.
-2. Create a **GitHub Release** with tag `v<version>` (for example `v0.1.0`).
-3. That fires [`publish.yml`](https://github.com/JoshKarpel/without/blob/main/.github/workflows/publish.yml), which derives the
-   version from the tag, stamps and pins with `prepare_release.py`, builds every
-   `without*` member, and uploads them with `uv publish` via trusted publishing.
+1. In [`CHANGELOG.md`](../changelog.md),
+   move the `## Unreleased` section under a new `## <version>` heading,
+   and commit it.
+2. Create a GitHub Release with the tag `v<version>`, such as `v0.1.0`.
 
-No API token is stored anywhere: the workflow authenticates to PyPI over OIDC
-(see below).
+Publishing the release starts `publish.yml`.
+It derives the version from the tag, runs `prepare_release.py`,
+builds every `without*` package, and uploads them with `uv publish`.
+The workflow authenticates to PyPI over OIDC, so no API token is stored.
 
 ## Trusted publishing setup (one-time, per project)
 
-PyPI trusted publishing is **many-to-many**: one workflow file can publish
-multiple projects, and each project can trust multiple workflows. Configure the
-**same** trusted publisher on **each** `without*` project on PyPI:
+PyPI's [trusted publishing](https://docs.pypi.org/trusted-publishers/)
+lets a workflow upload to a project that trusts it.
+One workflow can publish many projects.
+On PyPI, add the same trusted publisher to each `without*` project:
 
 - Owner: `JoshKarpel`
 - Repository: `without`
 - Workflow filename: `publish.yml`
 - Environment: `pypi`
 
-At publish time PyPI mints one short-lived token scoped to every project whose
-trusted publisher matches, so the single `uv publish` run uploads the whole
-family. A **normal** trusted publisher (attached to a project that already
-exists) freely shares that tuple across projects, so steady-state releases need
-no further setup.
+When the workflow runs, PyPI issues one short-lived token
+that covers every project with a matching publisher.
+A single `uv publish` therefore uploads the whole family.
 
-Caveats: the workflow referenced by a trusted publisher **cannot** be a reusable
-workflow, and there is no per-organization publisher yet, so the registration
-above is repeated once per project.
+Two limits apply:
+
+- The workflow that a trusted publisher names can't be a reusable workflow.
+- PyPI has no publisher for a whole organization,
+  so each project needs its own registration.
 
 ### First-time bootstrap
 
-A project must **exist** before a normal trusted publisher can be attached to it,
-and the pending-publisher shortcut does not scale to this monorepo: pending
-publishers must be unique on `(owner, repo, workflow, environment)`, so the
-`without*` projects sharing one workflow cannot all be pre-registered
+You can only attach a trusted publisher to a project that exists.
+PyPI does have pending publishers, for projects that don't exist yet.
+Each one must be unique on its owner, repository, workflow, and environment,
+though, and all of our packages share those four values
 ([warehouse#16920](https://github.com/pypi/warehouse/issues/16920)).
 
-So bootstrap the projects into existence first with the `just bootstrap-pypi`
-recipe, then attach the trusted publisher above to each:
+So create each project first, by uploading an empty `0.0.0` release:
 
-1. Create a short-lived **account-scoped** PyPI API token (Account settings →
-   API tokens), and export it: `export UV_PUBLISH_TOKEN=pypi-...`.
-2. Reserve the publishable `without*` members, naming each explicitly (the
-   recipe confirms first, since it uploads to the real index). PyPI caps
-   new-project creation at a few per day, so reserve them in batches over a few
-   days rather than all at once:
+1. Create a short-lived, account-scoped PyPI API token
+   (Account settings → API tokens), and export it:
+
+   ```bash
+   export UV_PUBLISH_TOKEN=pypi-...
+   ```
+
+2. Name the packages to create.
+   The recipe asks for confirmation first, because it uploads to the real index.
 
    ```bash
    just bootstrap-pypi without-streams without-asgi
    ```
 
-   It uploads an empty `0.0.0` placeholder for each named project that does not
-   yet exist, skipping any already registered, so re-running to pick up where a
-   batch left off is safe. To rehearse without uploading, call the script
-   directly: `uv run --script scripts/bootstrap_pypi.py --test <names...>`
-   (TestPyPI) or `--dry-run` (build only).
-3. On each freshly created project, add the trusted publisher (owner
-   `JoshKarpel`, repo `without`, workflow `publish.yml`, environment `pypi`).
-4. Delete the account-scoped token. From here on, releases authenticate over
-   OIDC with no stored secret; the first real release (`v0.1.0`+) supersedes the
-   `0.0.0` placeholders.
+   PyPI limits you to a few new projects a day,
+   so a large set takes several days.
+   The script skips a project that already exists, so you can safely rerun it.
 
-The script is idempotent, so introducing a new package later is the same two
-steps: `just bootstrap-pypi without-newthing` to reserve just that name, then
-attach its trusted publisher.
+   To rehearse, call the script directly:
+   `uv run --script scripts/bootstrap_pypi.py --test <names...>`
+   uploads to TestPyPI, and `--dry-run` only builds.
+
+3. On each new project, add the trusted publisher described above.
+4. Delete the account-scoped token.
+
+The first real release supersedes the `0.0.0` placeholder.
+
+To add a package later, follow the same steps with that one name.

@@ -1,415 +1,504 @@
 # The Philosophy of `without`
 
-One idea, the vocabulary that makes it work, and what follows from both.
+What should a Python ecosystem look like
+if you could adopt any one piece of it, and replace any other?
+This document gives our answer, the vocabulary the answer depends on,
+and what both of them ask of new work.
 
-The idea is that a Python ecosystem should be built out of **thin layers with
-narrow interfaces between them**, so that a user meets only the altitude they
-need, descends when they need more, and can replace any one layer without
-rewriting the others.
+The answer is **thin layers with narrow interfaces between them**.
+A **layer** here is a package, or a part of one,
+that other code is written against.
+You use only the layer you need.
+When you need more control, you go down one layer.
+You can replace any one layer without rewriting the others.
 
-Stated that way it is a virtue every library claims, so here is the version that
-can be wrong. **Every boundary between two layers is a value you can hold**, so
-descending one layer costs exactly that layer and nothing above or below it. A
-route is a value carrying its own segments, so it reverses into a URL with no
-router present, moves between applications, and ships from a package that does
-not know where it will be mounted. Wherever that fails (a piece you cannot lift
-out of the assembly that produced it, a descent that forces edits above and
-below) the claim is false there, and it is a defect to fix rather than a nuance
-to explain. The sections below are what holding to it demands.
+Every library claims that, so here is a version that can be shown to be wrong:
+**every boundary between two layers is a value you can hold.**
+Going down one layer therefore costs that layer,
+and nothing above or below it changes.
+A route, for example, is a value that carries its own path segments.
+You can turn it back into a URL with no router present,
+move it between applications,
+or ship it from a package that doesn't know where it will be mounted.
+The claim is false wherever a piece can't be lifted out of the assembly
+that produced it, or going down a layer forces edits above and below.
+We treat each such case as a defect to fix.
 
-Layers that thin need a shared vocabulary, or every pair of them meets through
-an adapter and the interfaces stop being narrow. The vocabulary is the
-**stateful stream processor**: a shape general enough that a web handler, a
-database replica, a log pipeline, a config reloader, and a durable workflow are
-all the same thing with different lifetimes. It is the highest-leverage piece of
-the design and it is deliberately not the point of it. `without-html` speaks
-none of it and is a full member of the family; `without-async` sits below it
-entirely. A layer earns its place by being replaceable, not by being a stream.
+Thin layers also need a shared vocabulary.
+Without one, every pair of layers meets through an adapter,
+and the interfaces stop being narrow.
+Our vocabulary is the **stateful stream processor**.
+A web handler, a database replica, a log pipeline, a config reloader,
+and a durable workflow all fit that shape, and differ in how long they live.
 
-Everything else here is downstream of the idea and its vocabulary. The craft
-principles the code leans on (values over places, parse don't validate,
-functional core and imperative shell) are the tools that make them work in
-Python; they get their own section near the end, and they are not the philosophy.
+The vocabulary serves the layering, and is not the point of it.
+`without-html` uses none of it and is a full member of the family.
+`without-async` sits below it.
+A layer earns its place by being replaceable, whether or not it is a stream.
 
-This is the standard new work is measured against, not a tour of what exists:
-each package's own guide carries its design narrative, and where a guide and this
-document disagree about what the code *does*, the guide is closer to the code.
-Some of what follows is ahead of the code, and those gaps are marked in the main
-text rather than left to be discovered.
+The craft principles the code relies on
+(values over places, parse don't validate,
+functional core and imperative shell)
+are how we make this work in Python.
+They have [their own section](#the-tools-we-build-it-with),
+and they are not the philosophy.
+
+This is the standard we measure new work against,
+and it isn't a tour of what exists.
+Each package's guide describes that package.
+Where a guide and this document disagree about what the code _does_,
+trust the guide.
+Some of what follows is ahead of the code, and the text says so where it is.
 
 ## Layers you can descend, remix, and replace
 
-Python's frameworks are mostly all-or-nothing. Adopting one means adopting its
-router, its serializer, its dependency injection, its testing client, and its
-opinion about where your state lives, and reaching past any one of them puts you
-outside the supported path. The alternative is not a smaller framework, it is a
-stack of thin layers where each is separately useful, separately replaceable, and
-narrow enough to describe in a paragraph.
+Adopting a Python web framework usually means adopting its router,
+its serializer, its dependency injection, its test client,
+and its opinion about where your state lives.
+If you replace any one of them, you leave the supported path.
+A smaller framework has the same problem.
+We want a stack of thin layers instead:
+each one useful on its own, replaceable on its own,
+and small enough to describe in a paragraph.
 
 ### Progressive disclosure of complexity
 
-The top layer should answer the common case in a line. The layer beneath it
-should be a *supported interface* rather than an escape hatch you are punished
-for reaching, and descending to it should cost only the layer you replaced, never
-the ones above and below.
+The top layer should handle the common case in a line.
+The layer beneath it should be a _supported_ interface,
+so that reaching for it isn't an escape hatch with a penalty.
+Going down should cost only the layer you replaced.
 
-The shape this takes in practice: the unopinionated boundary ships no router at
-all, and the opinionated router is a separate package whose dispatch function
-simply *is* the type the boundary already accepts, so bring-your-own or none
-stays first class. The graph executor ships scheduling and leaves graph
-definition to a typed frontend, so a different frontend could sit on the same
-interface without either side learning about the other. Durable workflows ship
-the interfaces and leave the stores to their own packages. A logging pipeline
-ships the record, the composition, and *optional* renderers, so a formatter is
-never on the path everyone crosses.
+Four packages show what this looks like in practice:
 
-The test for an interface: could the layer above be replaced wholesale without
-the layer below noticing? If not, the interface is in the wrong place, or it does
-not exist and you have one layer wearing two names.
+- `without-asgi`, which adapts ASGI, ships no router.
+  `without-web` is a separate package,
+  and its dispatch function has the type `without-asgi` already accepts.
+  You can bring your own router, or use none.
+- `without-dag` ships the scheduling,
+  and leaves the definition of the graph to a typed builder.
+  A different builder could use the same scheduler,
+  and neither would have to know about the other.
+- `without-durability` ships the store interfaces,
+  and each store is its own package.
+- `without-logging` ships the record and the composition.
+  Its renderers are _optional_,
+  so no formatter sits on the path every record takes.
+
+To test an interface, ask whether the layer above could be replaced
+without the layer below noticing.
+If it couldn't, the interface is in the wrong place,
+or there is only one layer and it has two names.
 
 ### Components travel, because they are self-contained values
 
-Remixing only works if a piece can be lifted out of the assembly that produced it.
-So there is no registry to register into, no singleton to reach for, and no
-ambient application object: you hold the thing itself, and identity is the value
-rather than a name in a table something else keeps in sync.
+You can only remix pieces
+that you can lift out of the assembly that produced them.
+So we have no registry to register into, no singleton to reach for,
+and no ambient application object.
+You hold the thing itself, and the value is its own identity.
 
-A route that carries its own prefix in its own segments can be reversed into a
-URL with no router present, moved between applications, and shipped by a package
-that does not know where it will be mounted. A route that is a name in a
-registry can do none of that without the registry coming along.
+Compare a route that is a name in a registry.
+It can't be reversed, moved, or shipped on its own,
+because the registry has to come along.
 
 ### A layer must not decide for the layer above
 
-Produce the typed value and leave the boundary encoding to whoever owns it. No
-mandatory serializer, no content type, no exception-to-status registry, no
-formatter baked into the common path. Push the decision out, or make it
-injectable with a sane default.
+A layer should produce the typed value,
+and leave its encoding to whoever owns the next boundary.
+That rules out a mandatory serializer, an assumed content type,
+a registry that maps exceptions to statuses,
+and a formatter on the common path.
+Hand the decision to the caller,
+or take it as an argument with a sensible default.
 
-The test for a proposed helper: does it bake in a decision the application should
-own? A layer that answers a question the layer above should answer has to be
-worked around exactly when their answers differ, which is exactly when it
-matters. One value with two renderings, both chosen by the caller, is the shape
-to aim for.
+To test a proposed helper,
+ask whether it makes a decision the application should own.
+If it does, the application has to work around it whenever their answers differ,
+which is when the decision matters most.
+A good shape is one value with two renderings,
+where the caller picks the rendering.
 
-Overflow, backpressure, and degradation are boundary decisions too. A bounded
-queue with a caller-chosen capacity and a visible drop count is policy made
-observable; an unbounded queue chosen silently on the caller's behalf is a
-decision taken from them.
+Overflow, backpressure, and degradation are decisions of this kind too.
+A bounded queue whose caller chose the capacity, and whose drops are counted,
+makes the policy visible.
+An unbounded queue that a library chose silently takes the decision away.
 
 ### A dependency is a choice, so take only the ones that aren't
 
-The same test governs what we install, because a dependency in a library's
-metadata is a decision imposed on everyone downstream. The question is not "how
-few dependencies can we have"; it is *how few choices do we make on the user's
-behalf*. Those come apart, and reading the first for the second produces a
-library that reimplements a protocol badly to keep a number low.
+A dependency in a library's metadata is a decision
+imposed on everyone who installs that library.
+So we ask how few _choices_ we can make on the user's behalf,
+which is a different question from how few dependencies we can have.
+A library that confuses the two reimplements a protocol badly
+to keep a number low.
 
-So the criterion is whether a real choice exists. Where a capability has one
-obvious implementation and no live alternatives with different trade-offs, taking
-the dependency decides nothing: nobody was going to pick differently, and
-declining it means shipping a worse copy of the same thing, or pushing an
-assembly step onto every user to no end. Brotli is that case (the stdlib has no
-brotli and Google's bindings are the implementation), and so are
-`aiohappyeyeballs` for dual-stack connection ordering and `h11` / `h2` /
-`wsproto` for sans-IO protocol state machines. We take those, and they belong in
-the layer that needs them rather than the layer that happens to already have
-them, so `br` is in the server's default coding table and works without ceremony.
+The criterion is whether a real choice exists.
 
-Where the alternatives are real, the choice is the user's and a default that
-picks one is the layer deciding above itself. JSON encoding is the clearest
-example: the stdlib, `orjson`, `msgspec`, and the rest trade speed against type
-coverage against strictness, and which trade is right is a property of the
-application. So `json_content` takes a `dumps` argument, defaults to the stdlib
-because a default must add no dependency, and the fast encoder is one argument
-away for whoever wants it. The same shape recurs everywhere the layers meet: a
-coding table, a serializer, a resolver, a schema generator.
+**Take the dependency when it makes no choice for anyone.**
+Some capabilities have one obvious implementation,
+and no live alternative with different tradeoffs.
+Nobody was going to pick differently.
+Declining the dependency would mean shipping a worse copy,
+or making every user assemble the pieces.
+Brotli is that case: the standard library has no brotli,
+and Google's bindings are the implementation.
+So are [`aiohappyeyeballs`](https://github.com/aio-libs/aiohappyeyeballs)
+for ordering dual-stack connection attempts,
+and [`h11`](https://h11.readthedocs.io/),
+[`h2`](https://python-hyper.org/projects/h2/),
+and [`wsproto`](https://python-hyper.org/projects/wsproto/)
+for protocol state machines that do no I/O.
+Each belongs in the layer that needs it.
+That is why `br` is in the server's default coding table
+and works with no setup.
 
-The two halves of the test are worth stating together, since only the second is
-about counting. Take the dependency when it makes no choice for anyone; make it
-an argument when it does.
+**Make it an argument when it does.**
+Where the alternatives are real, the choice is the user's.
+JSON encoding is the clearest example.
+The standard library, [`orjson`](https://github.com/ijl/orjson),
+and [`msgspec`](https://github.com/msgspec/msgspec)
+trade speed, type coverage, and strictness against each other,
+and the right trade depends on the application.
+So `json_content` takes a `dumps` argument.
+It defaults to the standard library, because a default must add no dependency,
+and a faster encoder is one argument away.
+A coding table, a serializer, a resolver, and a schema generator
+all follow the same pattern.
 
 ### Each layer describes itself, and the whole is a merge
 
-Whichever layer parses or produces a value is the single source of truth for that
-value's schema. A combined description, an API document, a diagram, a dependency
-graph, is then *recovered* from the parts rather than maintained beside them. A
-description kept in parallel with the thing it describes is denormalized state,
-and it drifts; derive it and it cannot.
+Whichever layer parses or produces a value is the only source of truth
+for that value's schema.
+An API document, a diagram, or a dependency graph is then _derived_
+from the layers' own descriptions.
+A description maintained by hand beside the thing it describes
+will drift from it.
+A derived one can't.
 
-Keeping enough structure around to make that derivation possible is part of the
-design rather than an afterthought.
+This asks something of the design:
+each layer has to keep enough structure around
+for the derivation to be possible.
 
 ### Narrow interfaces need restraint
 
-Layers stay swappable only while the interfaces between them stay small, so new
-surface arrives on evidence: a need a shipped package actually has, not one that
-can be imagined. Duplication is cheaper than the wrong abstraction, and a cut
-point is found rather than planned.
+Layers stay swappable only while the interfaces between them stay small.
+So we add to an interface on evidence,
+meaning a need that a shipped package has rather than one we can imagine.
+Duplication is cheaper than the wrong abstraction,
+and we find the places to cut by looking at code that exists.
 
-Two habits keep the interfaces thin. Prefer a new *composition* of the existing
-vocabulary to a new mechanism, so exception handling is ordinary middleware and
-mounting is a transform over route values rather than a wrapper the router has to
-know about. And weigh what an addition carries: a builder that introduces no
-machinery is nearly free, while one that brings a queue and a background task is
-where complexity actually lives.
+Two habits keep the interfaces thin:
 
-The counterpart is knowing which coupling is *essential*. Decompose until only
-the genuinely inseparable remains bundled, then say plainly why it is
-inseparable: a size-based rotation threshold is a function of the bytes written,
-so it has to live in the write path, and once size is there the joint size-and-time
-decision has to be too. Everything a monolithic version fuses together *besides*
-that still composes out.
+- **Prefer a new _composition_ of the existing vocabulary to a new mechanism.**
+  Exception handling is ordinary middleware.
+  Mounting is a function over route values,
+  so the router doesn't have to know about it.
+- **Weigh what an addition carries.**
+  A builder that introduces no machinery is nearly free.
+  One that brings a queue and a background task is where the complexity lives.
 
-What restraint costs is real: a genuine need waits, and someone writes by hand
-what a connector would have given them. That is the trade, taken deliberately.
+Some coupling is _essential_, and we have to recognize it.
+Decompose until only the inseparable parts remain together,
+then say why they are inseparable.
+A log file's size threshold depends on the bytes written,
+so it has to live in the write path.
+Once size is there,
+a decision that combines size and time has to be there too.
+Everything else that a monolithic log handler fuses together
+can be composed instead.
 
-The gap today: fan-out to several terminal branches ships, but fan-in over a
-*changing* set of sources does not, and more than one package has now wanted it.
+Restraint has a cost.
+A real need waits,
+and someone writes by hand what a connector would have given them.
+We accept that trade.
+
+One gap exists today.
+A stream can fan out to several terminal branches,
+but nothing merges a _changing_ set of sources into one stream.
+More than one package has wanted that.
 
 ### A package is named for its contents, never for its position
 
-A layer nobody can describe without pointing at the graph is a layer whose
-boundary was never decided. So a package's name says what is *in* it, and a name
-that instead says where it sits (`core`, `base`, `common`, `utils`) is the signal
-that the contents were never chosen: nothing can be excluded from a package whose
-name admits anything, and a package that admits anything is the one place things
-land because it is already there.
+A package's name says what is _in_ it.
+A name that says where the package sits (`core`, `base`, `common`, `utils`)
+is a sign that nobody chose the contents.
+Nothing can be excluded from a package whose name admits anything,
+so it collects whatever has no other home.
 
-The rule has teeth in both directions. `core` had to go because no layer here is
-privileged and `without-html` already depends on none of it. Having renamed the
-package for its contents, the contents then have to match: the asyncio primitives
-under it named no stream in any signature, so they became `without-async` rather
-than staying under a word that no longer described them. Splitting them out is
-also what let `without-durability-sqlite` stop depending on the whole substrate to
-reach a millisecond count.
+The rule works in both directions:
 
-The saving throw against the grab bag is a membership rule specific enough that a
-symbol can be argued *out* of the package. `without-async` takes a symbol when its
-signature mentions only standard library types, which is decidable by reading one
-line. That is the property that matters, and "utilities" is the counterexample: a
-name admitting anything gives a reviewer nothing to point at, so the pressure to
-dump something always wins.
+- **No package is called `core`,** because no layer here is privileged.
+  `without-html` depends on none of the others.
+- **The contents have to match the name.**
+  No stream appears in any signature of the asyncio primitives,
+  so they are `without-async` rather than part of `without-streams`.
+  That separation also lets `without-durability-sqlite` use a millisecond count
+  without depending on the stream interfaces to get it.
 
-Two limits, both live rather than hypothetical. The rule is a convention held by
-review, not a check: nothing fails when it stops being true. And it is about the
-layering rather than the name, so `Seconds` and `Milliseconds` satisfy it while
-not being asyncio at all, and `without-async` over-reaches by those two symbols.
-They stay because every duration they carry is one something waits out, which is
-the subject `timeout` already has, and because the alternative was a ninety-line
-distribution. That is a judgment about where the line falls, and the thing to
-preserve is that it was made out loud: a name that stretches once, on a stated
-reason, is a different failure from a name that admits anything.
+What keeps a package from becoming a grab bag is a membership rule
+specific enough to argue a symbol _out_.
+`without-async` takes a symbol when its signature mentions
+only standard library types,
+which a reviewer can decide by reading one line.
+"Utilities" gives a reviewer nothing to point at,
+so the pressure to add one more thing always wins.
+
+The rule has two limits:
+
+- **Reviewers hold it, and no check does.**
+  Nothing fails when it stops being true.
+- **It doesn't guarantee a perfect name.**
+  `Seconds` and `Milliseconds` satisfy the rule and are not asyncio.
+  They stay in `without-async` because the alternative was a ninety-line package,
+  and because every duration they carry is one that something waits out,
+  which is also what `timeout` is about.
+  A name that stretches once, for a stated reason,
+  is a different failure from a name that admits anything.
 
 ## The vocabulary: a stateful stream processor
 
-Thin layers only stay thin if they share a vocabulary. Otherwise every pair of
-them meets through an adapter, and the adapters are where the coupling goes to
-hide. So one shape is named precisely enough to write down as types, and the
-layers speak it to each other.
+Layers that share no vocabulary meet through adapters,
+and adapters are where coupling hides.
+So we name one shape precisely enough to write it down as types,
+and every layer that has to compose with another uses it.
 
 ### Why its emptiness is the point
 
-Python has many frameworks with similar but incompatible shapes: ASGI apps,
-Click commands, Kafka consumers, asyncio protocols, task queues, DAG operators.
-They do not compose, because none of them names the layer they share. The wager
-is that if you name that layer precisely enough, pieces written independently
-snap together. That makes the shared layer a **narrow waist** in the sense the
-internet protocol stack means it, a thin universal layer that everything above
-and below is written against, and so an interface rather than a framework.
+ASGI apps, Click commands, Kafka consumers, asyncio protocols, task queues,
+and DAG operators have similar shapes, and they don't compose.
+None of them names the layer they share.
+We are betting that if you name that layer precisely enough,
+pieces written independently will fit together.
+The shared layer is then
+a [**narrow waist**](https://en.wikipedia.org/wiki/Hourglass_model),
+in the sense that IP is one for the internet:
+a thin universal interface
+that everything above and below is written against.
 
-The shape is a processor that consumes a stream of inputs, carries state across
-them, and produces a stream of outputs. Taken as a claim about the world, that is
-nearly vacuous, in the way "everything is a file" and "everything is a Turing
-machine" are vacuous. The emptiness is what makes it work. A universal modeling
-method earns its keep not by describing any one system especially well but by
-describing *all* of them the same way, so that two systems written by people who
-never met can be wired together without an adapter.
+The shape is a processor that consumes a stream of inputs,
+carries state across them, and produces a stream of outputs.
+As a claim about the world that is nearly vacuous,
+in the way that "everything is a file" is vacuous.
+The emptiness is what makes it work.
+A universal model doesn't have to describe any one system especially well.
+It has to describe _all_ of them the same way,
+so that two systems written by people who never met
+can be connected without an adapter.
 
-So the success metric is not expressiveness. It is composition. Can a
-configuration source and a network connection, written independently and ignorant
-of each other, be plugged together? If yes, the vocabulary is doing its job.
-Everything else is a plugin, and a plugin is also how an interface gets tested:
-one with a single implementation has not been shown to be an interface at all.
+So we judge the vocabulary by composition, and not by how much it can express.
+Can a configuration source and a network connection, written independently,
+be plugged together?
+If they can, the vocabulary is doing its job.
+Everything else is a plugin.
+Plugins also test the interface:
+an interface with a single implementation hasn't been shown to be one.
 
-Being the vocabulary is not the same as being the point. A layer earns its place
-by being replaceable, not by speaking streams: `without-html` speaks none of this
-and is a full member of the family, and `without-async` sits below it entirely. A
-package that reaches for the shape where it has nothing to compose across has
-paid for a boundary it does not have.
+A package that uses the shape where it has nothing to compose with
+has paid for an interface it doesn't need.
 
 ### Lifespan is a variable, not a category
 
-The sharpest form of the claim: an HTTP request handler and a long-lived database
-replica are the *same shape* with different state lifespans. One holds state for
-milliseconds, the other for weeks. Nothing else about them differs at this layer.
+An HTTP request handler and a long-lived database replica are the _same_ shape.
+One holds its state for milliseconds and the other for weeks.
+At this level, nothing else about them differs.
 
-Frameworks usually treat those as separate kinds of thing with separate
-vocabularies, which is why moving logic between them means rewriting it. Naming
-the shared shape names a *what* independent of any *how*, and the lifespan
-becomes a parameter rather than a category you are stuck inside.
+Frameworks usually treat those as separate kinds of thing
+with separate vocabularies,
+so moving logic from one to the other means rewriting it.
+When the shared shape has a name, the lifespan becomes a parameter.
 
-The practical payoff is that lifecycle bookkeeping disappears. A connection's
-lifecycle simply *is* its stream's lifecycle: end of stream is end of connection,
-so a pile of "is this finished yet" state never needs to exist.
+One practical result is that lifecycle bookkeeping disappears.
+A connection's lifecycle is its stream's lifecycle.
+The end of the stream is the end of the connection,
+so no separate "is this finished yet" state has to exist.
 
 ### The model nests, and you choose how far
 
-The shape holds at every zoom level, which is what makes it worth calling
-universal:
+The shape holds at every zoom level:
 
-- A server is a stream of connections. A connection is a stream of requests. A
-  request is a stream of events. Same shape three times, at three lifetimes.
-- Inside a single step, one input value can drive a whole concurrent graph of
-  sub-computations that recombines into one output. That is value-level fan-out
-  living *within* a processor, distinct from splitting the stream itself.
-- A durable workflow's pass is a stream of completed steps folded into a
-  checkpoint, which is why adding durability needed a store and a queue rather
-  than an engine.
+- A server is a stream of connections, a connection is a stream of requests,
+  and a request is a stream of events.
+  That is the same shape three times, with three lifetimes.
+- Inside a single step, one input can drive a whole concurrent graph
+  of sub-computations that recombine into one output.
+  That fan-out is over a _value_, and happens within a processor.
+  Splitting the stream itself is a different operation.
+- One pass of a durable workflow is a stream of completed steps
+  folded into a checkpoint.
+  That is why adding durability took a store and a queue, and no engine.
 
-Available at every level is not the same as mandatory at every level, and the
-difference matters more than it first appears. Reaching for the shape is how you
-make two things snap together, so it earns its place at the boundaries you
-actually have to compose across. Below those, ordinary code is ordinary code, and
-decomposing further because the model would permit it buys nothing.
+The shape is available at every level, and required at none.
+You use it to make two things fit together,
+so it earns its place at the boundaries you have to compose across.
+Below those, write ordinary code.
+Decomposing further because the model permits it buys nothing.
 
-So one problem admits several honest zoom choices. A workflow can be a set of
-services exchanging messages over queues, which puts the processor boundary at
-every step; or it can be straight-line code with a stream of runs moving behind
-it, which puts the boundary around the whole workflow and leaves its interior as
-plain Python. People build both, and this is meant to *help* build either rather
-than to insist on one. The question a new problem raises is which zoom level pays,
-not whether the model needs an escape hatch.
+One problem can therefore have several good zoom levels.
+A workflow can be a set of services exchanging messages over queues,
+which puts a processor boundary at every step.
+It can also be straight-line code with a stream of runs behind it,
+which puts one boundary around the whole workflow
+and leaves its interior as plain Python.
+People build both, and we want to help with either.
+For a new problem, ask which zoom level pays.
 
 ### The model has two halves: events and behaviors
 
-A stream alone cannot express held state without smuggling in a mutable place, so
-the model has a second half, borrowed from Conal Elliott's
-[functional reactive programming](http://conal.net/papers/icfp97/): *events*,
-where every occurrence matters and a consumer sees all of them, and *behaviors*,
-where only the latest value matters and a reader samples it without blocking.
+A stream alone can't express state that is held,
+unless a mutable place is smuggled in.
+So the model has a second half, borrowed from Conal Elliott's
+[functional reactive programming](http://conal.net/papers/icfp97/):
 
-This is what stops long-lived state from being a special kind of object. Config,
-a connection pool, a sampling rate: none is a different category, each is another
-processor's output that a reader samples instead of consumes. The question "is
-this state, or is it a process?" dissolves, because "behavior" names how a reader
-connects to something rather than what that thing is.
+- **Events** are for when every occurrence matters.
+  A consumer sees all of them.
+- **Behaviors** are for when only the latest value matters.
+  A reader samples it without blocking.
 
-The duality then recurs at every layer that has both reads. A graph executor
-yields each result the instant it lands *and* offers the single-value read that
-keeps only the output. A new interface should be able to say which half it
-offers, and one that is secretly both is an interface to split.
+This is why long-lived state isn't a special kind of object.
+Config, a connection pool, and a sampling rate are each
+some other processor's output, which a reader samples instead of consuming.
+The question "is this state, or is it a process?" stops mattering,
+because "behavior" describes how a reader connects to something,
+and not what that thing is.
+
+The same pair appears wherever a layer offers both kinds of read.
+A graph executor yields each result as it lands,
+_and_ offers a single-value read that keeps only the output.
+A new interface should be able to say which half it offers.
+If it is secretly both, split it.
 
 ### State threads through; it does not sit somewhere
 
-Where state lives is decided by its scope, not by taste:
+The scope of a piece of state decides where it lives:
 
-- Thread it *down* when it is scoped to that level. A per-connection counter
-  belongs to that connection.
-- Funnel it *up* to a single serial owner when it is shared. A serial consumer
-  pulls its next event only after the current one is fully handled, so its
-  read-modify-write is serialized without a lock even across suspension points.
+- **Thread it _down_ when it belongs to one level.**
+  A per-connection counter belongs to that connection.
+- **Funnel it _up_ to a single serial owner when it is shared.**
+  A serial consumer takes its next event
+  only after it has fully handled the current one.
+  Its read-modify-write is therefore serialized with no lock,
+  even across suspension points.
 
-That dissolves what looks like a forced choice between one serialized owner and
-many concurrent workers over shared mutable state. You can have the concurrent,
-fractally per-request shape *and* keep shared state out of any place, by
-funneling it into one serial owner the concurrent parts message.
+This removes what looks like a forced choice between one serialized owner
+and many concurrent workers over shared mutable state.
+Requests can run concurrently
+_and_ send their changes to one serial owner, which holds the shared state.
 
-This is also where the model parts ways with the actor model it superficially
-resembles. Both serialize mutation through one queue, which is why they rhyme.
-They differ on whether the serial owner is a place you address or a value you
-compose. Borrow the mailbox, not the identity.
+The [actor model](https://en.wikipedia.org/wiki/Actor_model) looks similar,
+because it also serializes mutation through a queue.
+The difference is that an actor is a place you address,
+and a serial owner here is a value you compose.
+Borrow the mailbox, and leave the identity.
 
 ### There is no privileged executor
 
-Something has to supply impure source streams and run the loops, but it is a thin
-interpreter of the wiring rather than a concept a user models with, so it gets no
-type and no peer status beside the substrate's own.
+Something has to supply the impure source streams and run the loops.
+That code is a thin interpreter of the wiring.
+You don't model anything with it,
+so it gets no type of its own
+beside the stream, the processor, and the context.
 
-Homogeneity of *interface* is the goal, and homogeneity of *implementation* is
-explicitly not: if every node were free to do I/O, the testability that makes the
-model worth having would be gone.
+We want every node to have the same _interface_,
+and we don't want every node to have the same implementation.
+If every node were free to do I/O,
+we would lose the testability that makes the model worth having.
 
 ## The tools we build it with
 
-None of what follows is this project's idea, and none of it is the philosophy.
-These are the practices that make the layering work in Python, and each earns its
-place by supporting it. They are listed so that a contributor knows which
-discipline is load-bearing here and why, not to argue for them again.
+None of the practices below is this project's idea.
+They make the layering work in Python, and each is here because it supports it.
+We list them so a contributor knows which ones matter here and why.
 
 **[Values over places](https://www.infoq.com/presentations/Value-Values/)**
-(Rich Hickey) is what makes a boundary something you can hold. An immutable value
-travels out of the assembly that produced it, and can be handed to every branch of
-a fan-out with no lock and no defensive copy, which is why a route reverses with no
-router present, why splitting a stream is free, why a checkpoint is just a mapping,
-and why a serial owner's state is safe across suspension points. Two habits follow:
-when something arrives as a place, turn it into a value at the edge while it is
-still live; and watch for values that are secretly places, since a frozen container
-can hold a mutable interior.
+(Rich Hickey) is what makes a boundary something you can hold.
+An immutable value can leave the assembly that produced it,
+and every branch of a fan-out can read it with no lock and no defensive copy.
+That is why a route reverses with no router present,
+why splitting a stream needs no copying, why a checkpoint is a mapping,
+and why a serial owner's state is safe across suspension points.
+Two habits follow.
+When something arrives as a place, turn it into a value at the edge,
+while it is still live.
+And watch for values that are secretly places,
+since a frozen container can hold a mutable interior.
 
 **[Functional core, imperative shell](https://www.destroyallsoftware.com/screencasts/catalog/functional-core-imperative-shell)**
-(Gary Bernhardt) is what makes a layer swappable. A core that does not know which
-shell runs it can be run by a second one, and that is a property you can check
-rather than a virtue you can claim: if swapping the shell forces an edit to the
-core, the split was nominal. I/O is decoupled, not forbidden, so a step may await
-it as long as the effect completes within the step and never escapes. Where
-purity is genuinely impossible, name the edge and contain it: a foreign system
-met this way is a source, strictly upstream, never a callback partner.
+(Gary Bernhardt) is what makes a layer swappable.
+A core that doesn't know which shell runs it can be run by a second one.
+You can check that property:
+if swapping the shell forces an edit to the core, the split was nominal.
+I/O is decoupled rather than forbidden.
+A step may await it, as long as the effect completes within the step.
+Where purity is impossible, name the edge and contain it.
+A foreign system met this way is a source, strictly upstream,
+and never something that calls back in.
 
 **[Parse, don't validate](https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/)**
-(Alexis King) is what makes an interface real. A layer that hands typed values
-across does not need the layer above to re-check them, so the boundary carries a
-proof rather than a convention. A rejection at that boundary should be an ordinary
-outcome the surrounding structure absorbs, not an error escaping to somewhere
-with less context. Defaults follow role: a type filled from outside input carries
-none, so a forgotten field fails loudly, while a type the application constructs
-carries them for ergonomics.
+(Alexis King) is what lets a layer trust its input.
+When a layer hands over typed values, the layer above doesn't re-check them.
+A rejected input should be an ordinary outcome
+that the surrounding code handles,
+and not an error that escapes to somewhere with less context.
+Defaults follow the type's role.
+A type filled from outside input has none, so a forgotten field fails loudly.
+A type the application constructs has them, for convenience.
 
-**Types as the guardrail** are what make remixing safe. Wiring the wrong layer to
-the wrong one should be a static error, not a runtime surprise: a cycle
-unrepresentable through a builder API, a request-body read on a route that has no
-body rejected at the call site. Prefer, in order, a structure that cannot express
-the mistake, a static error, a loud failure at the boundary, and only then a
-runtime guard.
+**Types as the guardrail** are what make remixing safe.
+Connecting the wrong two layers should be a static error.
+A builder API can make a cycle impossible to write.
+A type checker can reject a request-body read on a route that has no body.
+Prefer, in order: a structure that can't express the mistake,
+a static error, a loud failure at the boundary, and then a runtime guard.
 
-**[Simple, not easy](https://github.com/matthiasn/talk-transcripts/blob/master/Hickey_Rich/SimpleMadeEasy.md)**
-(Hickey again) decides what shape a layer presents, and the specific trap is
-mistaking symmetry for simplicity. The recurring instance is who holds the
-continuation: where the library calls inward, the user writes a node and the
-shape is the substrate's; where the user holds the continuation and the code
-after the call is theirs, they are at the rim writing a script, and the honest
-shape there is imperative. A client request is at the rim. Contorting a rim API
-into a node to make the library look uniform buys nothing and costs the caller.
+**[Simple, not easy](https://github.com/matthiasn/talk-transcripts/blob/773d2992d72d5b7e8c5d06264c498b7a3c8f604e/Hickey_Rich/SimpleMadeEasy.md)**
+(Rich Hickey) decides what shape a layer presents.
+The trap is mistaking symmetry for simplicity,
+and the usual case is who holds the continuation.
+Where the library calls your code, you write a node,
+and the shape is a processor.
+Where you call the library and the code after the call is yours,
+you are writing a script, and the right shape is imperative.
+A client request is the second kind.
+Bending it into a node would make the library look uniform
+and make every caller's code worse.
 
-**Strictness follows authorship** settles how to react to an unexpected value,
-and the question is who wrote it. A value the application author produced is
-under their control, so an unexpected one is a bug in code they own: fail loud,
-where it can be seen and fixed. A value from a remote peer is controlled by
-nobody here, so hard-failing would let any peer take the system down: log enough
-for an operator and degrade. A third case is neither, since a peer adding a field
-or an event kind must not break a consumer that never asked for it; ignoring it
-is a deliberate choice rather than a swallowed error.
+**Strictness follows authorship** settles how to react to an unexpected value.
+Ask who wrote it:
 
-**Dependencies are arguments.** Injection is what turns "replace a layer" into a
-call-site change rather than an edit, and it is what lets the whole stack be
-tested without mocks, since injecting a different value is the entire technique.
+- **The application author wrote it.**
+  An unexpected value is a bug in code they own.
+  Fail loudly, where they can see it and fix it.
+- **A remote peer wrote it.**
+  Nobody here controls it,
+  and failing hard would let any peer take the system down.
+  Log enough for an operator, and degrade.
+- **A peer added an optional field or a new event kind.**
+  A consumer that never asked for it must not break.
+  Ignore it, as a deliberate choice.
+
+**Dependencies are arguments.**
+Injection turns "replace a layer" into a change at the call site.
+It also lets the whole stack be tested without mocks,
+because a test passes a different value.
 
 ## What is open
 
-The project inherits the hard problems of dataflow and chooses to face them
-rather than discover them. Backpressure is handled where it arises rather than
-bolted on, and where a path deliberately has none, that is stated as a property.
-Glitches on diamond dependencies, feedback cycles, and teardown ordering are
-open, and are tracked as open.
+We inherit the hard problems of dataflow,
+and would rather face them than discover them.
+Backpressure is handled where it arises.
+Where a path deliberately has none, its documentation says so.
+Glitches on diamond dependencies, feedback cycles,
+and teardown ordering are unsolved here, and tracked as open.
 
-One gap in the vocabulary is named above: a missing fan-in over a changing set of
-sources. Two smaller ones sit in the craft: a derived-name convention that is
-documented rather than enforced, and a workflow-authoring rule that nothing
-checks.
+The vocabulary has one gap, described above:
+merging a changing set of sources.
+The craft has two smaller ones.
+A derived-name convention is documented and not enforced,
+and nothing checks the rule that workflow authors have to follow.
 
-The same honesty applies to what a package does not do. A guide that ends with
-what is deliberately absent, and why, does more for a reader than one that ends
-at the feature list, because silence about a limit reads as a claim that there is
-none. At runtime the same rule holds: a system that sheds load or serves
-something degraded must make that visible, since a silent drop reads exactly like
-having handled everything.
+Packages have to be as open about their limits.
+A guide should end with what is deliberately absent, and why.
+Silence about a limit reads as a claim that there is none.
+The same holds at runtime.
+A system that sheds load or serves something degraded has to make that visible,
+because a silent drop looks the same as having handled everything.

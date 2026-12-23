@@ -22,7 +22,7 @@ H2_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 _HOP_BY_HOP = frozenset({b"connection", b"keep-alive", b"proxy-connection", b"transfer-encoding", b"upgrade", b"te"})
 
 # The wire is ASCII: the request/response pseudo-headers decode/encode with it. Naming the
-# codec once keeps mutmut's codec-name mutations on this line rather than every call site
+# codec at module level keeps mutmut from generating codec-name mutants that no test can kill
 # (see docs/contributing/mutation-testing.md and without_http.h11_wire._ASCII).
 _ASCII = "ascii"
 

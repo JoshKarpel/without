@@ -1,145 +1,193 @@
 # Against the alternatives
 
-The interesting comparison is not the feature list, which is one-sided, but where each
-system puts the same three concerns: what the durable state *is*, what identifies a
-step across a replay, and who guarantees one writer.
+If you are choosing a durable workflow engine, compare features first.
+Temporal, DBOS, LangGraph, and Restate all have features
+that `without-durability` lacks, and [Gaps](index.md#gaps) lists the main ones.
+
+This page compares the designs instead.
+Each system has to decide what its durable state _is_,
+what identifies a step across a replay,
+and what guarantees that only one writer runs at a time.
 
 | | Closest piece here | What it has that this does not |
 |---|---|---|
-| **Temporal** | `stepwise` | An event history replayed in order, a versioning API for changing in-flight code, retries and timeouts, visibility and search, a determinism sandbox |
-| **DBOS** | `stepwise` over `PostgresCheckpointer`, almost exactly: a library plus a database, no server of its own | Recovery of pending workflows at startup, queues with concurrency and rate limits, workflow and step status tables, decorators that make all of it invisible, a real migration story |
-| **LangGraph** | `stepwise` | Per-superstep state snapshots over a statically declared graph that may be traversed cyclically, plus time travel and a platform for scheduling |
-| **Restate** | the API-plus-worker pair | Also a single binary rather than a cluster, with exclusion structural in keyed virtual objects rather than leased |
+| **[Temporal](https://docs.temporal.io/workflows)** | `stepwise` | An event history replayed in order, a versioning API for changing in-flight code, retries and timeouts, visibility and search, a determinism sandbox |
+| **[DBOS](https://github.com/dbos-inc/dbos-transact-py)** | `stepwise` over `PostgresCheckpointer`: a library plus a database, with no server of its own | Recovery of pending workflows at startup, queues with concurrency and rate limits, workflow and step status tables, decorators that make all of it invisible, a real migration story |
+| **[LangGraph](https://docs.langchain.com/oss/python/langgraph/persistence)** | `stepwise` | Per-superstep state snapshots over a statically declared graph that may be traversed cyclically, plus time travel and a platform for scheduling |
+| **[Restate](https://docs.restate.dev/foundations/services)** | the API-plus-worker pair | Exclusion built into keyed virtual objects rather than leased; like this package, it needs no cluster, and runs as a single binary |
 
-LangGraph's row is the one that is easy to get wrong. "Graph plus checkpointer" reads
-like `run_durably` over `without-dag`, and the structures are not the same kind of
-thing. A LangGraph graph is declared up front, as a `CompiledGraph` is, but its edges
-may be conditional and its paths may loop: a node can be reached again on the next turn
-of a cycle. `without-dag` is acyclic by construction, and deliberately so, since that
-is what lets a plan be topologically sorted once and each node run exactly once. So the
-piece here that expresses a LangGraph-shaped workflow is `stepwise`, whose control flow
-is ordinary Python and may therefore loop; what it gives up in exchange is the eager
-check over a structure known before the run.
+`stepwise` is the module behind `resume` and `Run`,
+which make an ordinary async function durable.
 
-Restate is the one that most tests the premise, because it accepts the same starting
-position (a durable workflow should not need a cluster) and still concludes it needs a
-log and a leader per key. What it gets for that is exclusion that does not expire: a
-budget has to be guessed at, and a partition leader does not. Splitting the claim's
-liveness window off from that budget narrows the guess without closing it, since the
-window is renewed rather than guessed and the budget is still a claim about how long a
-step can honestly take. Temporal draws the same line, pairing a start-to-close timeout
-with a heartbeat timeout, which is evidence the shape is right rather than that the
-guess went away.
+## Why LangGraph is closer to `stepwise` than to the graph
+
+"Graph plus checkpointer" sounds like `run_durably` over `without-dag`,
+but the two kinds of graph differ.
+Both are declared up front.
+A LangGraph graph may have conditional edges and loops,
+so a node can run again on the next turn of a cycle.
+`without-dag` is acyclic by construction.
+That is what lets it sort a plan once and run each node exactly once.
+
+`stepwise` can express a LangGraph-shaped workflow,
+because its control flow is ordinary Python and may loop.
+In exchange, it gives up the check over a structure known before the run.
+
+## What Restate gets from a log and a leader per key
+
+Restate starts from the same position:
+a durable workflow shouldn't need a cluster.
+It still concludes that it needs a log, and a leader for each key.
+
+In return, its exclusion doesn't expire.
+Here, a claim has a budget, and somebody has to estimate it.
+The budget says how long a step can honestly take.
+Splitting off the liveness window, which the worker renews,
+narrows that estimate and doesn't remove it.
+Temporal makes a similar split between
+[a start-to-close timeout and a heartbeat timeout](https://docs.temporal.io/encyclopedia/detecting-activity-failures).
 
 ## Credit, and how this sits next to DBOS
 
-[DBOS Transact](https://github.com/dbos-inc/dbos-transact-py) is the direct inspiration
-for the SQL stores, and two of its findings are load-bearing here. The first is that a
-library plus a database is enough, so the exclusion a durable workflow needs does not
-require a server to be built for it. The second is sharper and is the whole reason
-`transact` exists: a step's own business write and its checkpoint, committed together,
-is what moves that step from at-least-once to exactly-once, and no amount of care in
-user code reproduces it. Both are theirs, and this repo would not have looked for
-either. What is borrowed is those ideas and nothing else: the three tables here were
-designed for this toy's own two protocols and look nothing like theirs.
+[DBOS Transact](https://github.com/dbos-inc/dbos-transact-py)
+directly inspired the SQL stores.
+Two of its ideas are the basis for them:
 
-Where this differs is worth stating plainly, because it is a different position rather
-than a smaller version of the same one:
+- A library plus a database is enough.
+  The exclusion that a durable workflow needs doesn't require a server.
+- A step's own business write and its checkpoint can commit together.
+  That moves the step from at-least-once to exactly-once,
+  which no care in user code can reproduce.
+  `transact` exists for this reason.
 
-- **The guarantee lives in the interface, not in the database.** DBOS requires Postgres, and
-  that requirement is what lets it supply the semantics. Here `Checkpointer` states the
-  requirements and Postgres is one implementation that meets them, alongside Redis and
-  SQLite, which meet them too. What DBOS gets for its choice is that it can assume the
-  semantics everywhere; what this gets is that a deployment brings whatever it already
-  runs.
-- **Steps are named at the call site, not declared by a decorator.**
-  `await run.step("charged", ..., as_text)` puts what is durable, under what key, and
-  how it comes back, all in the line that does it. A decorator makes the ordinary case
-  shorter and moves the key off the call. That is the usual locality trade, taken
-  deliberately in the other direction, and DBOS's version is far nicer to use.
-- **This is a validation artifact and that is not a modest disclaimer.** No recovery of
-  pending workflows at startup, no status tables, no queues with concurrency or rate
-  limits, no retries, no observability. The [gaps](index.md#gaps) are the specific
-  list. DBOS is a product built to run production workflows; this exists to find out
-  what the substrate makes cheap.
+Only the ideas are borrowed.
+The tables here were designed for this package's own two protocols,
+and don't resemble the DBOS schema.
+
+The designs differ in three ways:
+
+- **The guarantee is in the interface, not in the database.**
+  DBOS supplies the semantics by requiring a SQL database:
+  [SQLite by default, with Postgres recommended for production](https://docs.dbos.dev/python/reference/configuration).
+  It can then assume those semantics everywhere.
+  Here, `Checkpointer` states the requirements,
+  and Postgres, Redis, and SQLite each meet them.
+  A deployment can use whichever it already runs.
+- **You name a step where you call it, not in a decorator.**
+  `await run.step("charged", ..., as_text)` shows what is durable,
+  under what key, and how it comes back.
+  A decorator is shorter in the ordinary case and moves the key off the call.
+  DBOS's version is far nicer to use.
+- **This package tests an idea, and DBOS is a product.**
+  DBOS is built to run production workflows.
+  This package exists to find out what the rest of `without` makes cheap.
+  It has no recovery of pending workflows at startup, no status tables,
+  no queues with concurrency or rate limits,
+  no retry policy, and no observability.
 
 ## Two choices that differ from all of them
 
-Each is worth naming with what it costs.
+### Steps are keyed by name, not by position
 
-- **Steps are keyed by name, not by position.** Temporal replays a workflow against an
-  ordered history, which is why changing workflow code with executions in flight needs
-  an explicit versioning API. Keying by name makes inserting and reordering steps free,
-  and makes nondeterminism degrade rather than raise. It costs the detection: nothing
-  notices that a workflow's code changed, or that a recorded value's shape did.
-  `Run.claim` catches two steps sharing a name within one pass, which is the sharpest
-  version of the failure, but only within a pass.
-- **A durable timer and an external signal are the same thing.** `Sleeping` and
-  `Blocked` differ only in whether anyone schedules the wakeup, and both are
-  satisfied by an entry in the same mapping, which is also why starting a workflow and
-  signalling one are the same call in the API. Temporal and DBOS have separate machinery
-  for each. What that buys is a smaller vocabulary; what it costs is that the store
-  cannot tell an awaited value from a recorded result, so an approval written for a
-  workflow that never asked for one simply sits there unread.
+Temporal replays a workflow against an ordered history,
+so changing the code while executions are in flight
+needs an explicit versioning API.
+Keyed by name, steps can be inserted and reordered freely,
+and a nondeterministic workflow degrades rather than raising an error.
 
-  A _stream_ of signals is the same mapping again, and it is the one place the
-  vocabulary had to grow: a key holds one value forever, so a workflow reading a
-  sequence needs keys it did not name in advance, and only the store can hand those out
-  without two callers racing for the same one. `Blocked.listening` is `Blocked.waiting`
-  over that stream. The [inbox section below](#the-inbox-and-why-two-engines-get-it-for-free)
-  is where that sits next to the engines that already have it.
+The cost is detection.
+Nothing notices that a workflow's code changed,
+or that the shape of a recorded value did.
+`Run.claim` rejects two steps that share a name within one pass,
+which is the worst version of the problem, and it checks only within a pass.
 
-  What Temporal does offer that this does not is `Workflow.await` over a condition, and
-  more generally a race between two waits. Here both branches suspend, so the pass stops
-  on both; a `Blocked` names them all, and any one write advances the workflow, but the
-  workflow cannot proceed on whichever arrives first. That is a real restriction rather
-  than an omission: a race would let a replay take the branch that lost the first time.
+### A timer and an external signal are the same thing
+
+`Sleeping` and `Blocked` differ only in whether anyone schedules a wakeup.
+An entry in the checkpoint ends either wait.
+For the same reason, the API starts a workflow
+and signals one with the same call.
+Temporal and DBOS have separate machinery for each.
+
+This gives you fewer concepts to learn.
+The cost is that the store can't tell an awaited value from a recorded result.
+If somebody writes an approval for a workflow that never asked for one,
+it stays there unread.
+
+A _stream_ of signals needed one addition.
+A key holds one value forever, so a workflow that reads a sequence
+needs keys that it didn't name in advance.
+Only the store can hand those out without two callers racing for one.
+`Blocked.listening` reports a wait on that stream,
+as `Blocked.waiting` reports a wait on a named key.
+[The inbox](#the-inbox-and-why-two-engines-get-it-for-free)
+is the section on it.
+
+Temporal also offers `Workflow.await` over a condition,
+and more generally a race between two waits.
+Here, both branches suspend, so the pass stops on both.
+`Blocked` names them all, and any one write starts another pass,
+but the workflow can't proceed on whichever arrives first.
+The restriction is deliberate:
+with a race, a replay could take the branch that lost the first time.
 
 ## The inbox, and why two engines get it for free
 
-The inbox is not a new idea, and it is worth saying which existing one it is.
-[Temporal's Signals](https://docs.temporal.io/workflows) are this concept essentially
-verbatim: a signal is appended to the workflow's
-[Event History](https://docs.temporal.io/encyclopedia/event-history), "a complete and
-durable log of everything that has happened in the lifecycle of a Workflow Execution".
-Non-destructive, ordered, inspectable, replayed in order rather than re-polled, and
-persisted across a reset, where signals can be copied into the new history whether they
-fall after the reset point or not. Everything the inbox claims, Temporal already does, so
-the semantics here have a reference implementation to be argued against rather than being
-invented.
+A workflow sometimes has to read a sequence of messages
+that it couldn't name in advance.
+Temporal and DBOS both support this, in opposite ways.
 
-[DBOS](https://docs.dbos.dev/golang/tutorials/workflow-communication) has the same
-primitive built the other way. `send`/`recv` is durable and database-backed, optionally
-per-topic, and each `recv` waits for and **consumes** the next message, dequeued FIFO.
-Their docs frame the trade from the opposite side of the same choice: consuming from a
-queue avoids accumulating a log that has to be re-read, at the price of the inspectable
-audit trail.
+[Temporal's Signals](https://docs.temporal.io/sending-messages)
+are the same concept as the inbox here.
+A signal is appended to the workflow's
+[Event History](https://docs.temporal.io/encyclopedia/event-history),
+"a complete and durable log of everything
+that has happened in the lifecycle of a Workflow Execution".
+Reading a signal doesn't remove it.
+Signals are ordered, can be inspected, and are replayed in order.
+They can also survive a
+[reset](https://docs.temporal.io/workflow-execution/event):
+the history up to the reset point is copied,
+and later signals
+[can be reapplied](https://docs.temporal.io/cli/command-reference/workflow).
+The inbox's semantics follow this existing design.
 
-The split is not a matter of taste. It falls out of what each engine's durable record
-*is*:
+[DBOS](https://docs.dbos.dev/python/tutorials/workflow-communication)
+stores messages durably too, with an optional topic,
+but each `recv` waits for and _consumes_ the next one.
+It [takes the oldest first](https://github.com/dbos-inc/dbos-transact-py/blob/92efdb3172cfb81fc9c83e313e062642dda1b11a/dbos/_sys_db.py#L4929-L4986).
+Consuming a message avoids a growing log that has to be read again.
+In exchange, the queue doesn't show everything that the workflow was sent.
+
+### The durable record explains the difference
 
 | The record is | Engines | Input as a stream |
 |---|---|---|
 | An append-only **event history** | Temporal, Cadence | Free: a signal is one more event |
-| A **memo table** keyed by step name | DBOS, `without-durability` | Absent: no order, and no room for two values under one name |
+| A **memo table** keyed by step | DBOS (by position), `without-durability` (by name) | Absent: one key holds one value, and an input has no step to be keyed by |
 
-That is the whole explanation for the gap. This repo chose keyed memoization over an event
-log, which is the simpler design and the reason a replay here is a dict lookup rather than
-a command-sequence validation, and a missing input stream is exactly what that choice
-costs. DBOS is in the same camp and bolted a queue onto it; this bolts on a log.
+This package keys its records by step name rather than keeping an event log.
+That is the simpler design, and it makes a replay a dict lookup
+rather than a check of a command sequence.
+A missing input stream is what that choice costs.
+DBOS adds a queue to its memo table, and this package adds a log.
 
-Which lands somewhere neither of them is, and the mechanism that makes it a third position
-rather than a copy is worth being explicit about. **Nothing here replays from the log.**
-Steps are looked up by key in a mapping loaded once, so an inbox entry that is never read
-again costs a row and some load bandwidth and *does not participate in replay* the way
-every Temporal history event does. That is Temporal's inspectability at something much
-nearer DBOS's replay cost.
+The result differs from both, because **nothing here replays from the log**.
+A pass looks steps up by key in a mapping that it loaded once.
+An entry that is never read again costs a row and some load bandwidth,
+and takes no part in replay, as every Temporal history event does.
+You can inspect the input as in Temporal,
+while a replay stays a lookup as in DBOS.
 
-The price is the one Temporal pays too, arriving by a different route. There, signal
-volume is replay cost, which is why the guidance for a workflow used as a streaming sink
-is batching and Continue-As-New. Here it is storage and read bandwidth: the checkpoint
-grows without bound, and `load` reads all of it on every pass. Those are one cost with two
-symptoms rather than two costs, and the bound for both is the same unbuilt thing, a read
-scoped to a key prefix so a pass can take the tail of an inbox without the whole of it.
-Until that exists, a long-lived workflow pays the full read every pass, which is the
-[gap](index.md#gaps) to weigh before using one as a sink.
+### What the inbox costs
+
+The checkpoint grows without bound, and `load` reads all of it on every pass.
+Temporal pays for signal volume too, but in replay.
+A Temporal workflow used as a streaming sink is therefore advised to batch,
+and to [Continue-As-New](https://docs.temporal.io/workflow-execution/continue-as-new).
+
+Here, the bound would be a read limited to a key prefix,
+so that a pass could take the end of an inbox without the rest.
+No store has one.
+Until one does, a long-lived workflow pays for the full read on every pass.
+Weigh that [gap](index.md#gaps) before you use a workflow as a sink.

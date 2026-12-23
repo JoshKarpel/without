@@ -1,18 +1,8 @@
 # without-http
 
-A sans-IO-backed ASGI **server** and **HTTP client** for `without`. Where
-[`without-asgi`](../without_asgi) is the *app* side of the ASGI boundary (it turns
-a server's `receive`/`send` into typed streams), `without-http` is the *server*
-side: it owns the socket and the HTTP wire protocol, and drives any ASGI app via
-`app(scope, receive, send)`.
-
-The wire-protocol state machines are themselves sans-IO libraries:
-[`h11`](https://h11.readthedocs.io/) for HTTP/1.1,
-[`h2`](https://python-hyper.org/projects/h2/) for HTTP/2, and
-[`wsproto`](https://python-hyper.org/projects/wsproto/) for WebSockets.
-`without-http` reads and writes socket bytes with `asyncio`, feeds them through
-those state machines, and uses `without-asgi`'s server-direction codecs to
-translate between typed events and the ASGI dicts an app expects.
+`without-http` is an ASGI server and an HTTP client, both built on `asyncio`.
+The server owns the socket and the HTTP wire protocol, and it runs any ASGI app.
+[`without-asgi`](../without_asgi) covers the app's side of that interface.
 
 ```python
 from without_async import sleep_forever
@@ -30,24 +20,26 @@ async with ConnectionPool() as pool:
         data = await body.read()
 ```
 
-Because `without-http` speaks plain ASGI to the app, *any* ASGI app runs over it,
-interchangeably with uvicorn. The server handles TLS, HTTP/2 (by ALPN or prior
-knowledge), keep-alive, WebSockets over the HTTP/1.1 upgrade, per-handler
-isolation, and flow control. A client is a function from a request to a response, and
-a `ConnectionPool` is the one that answers over the network: a `(head, body)` response
-split, buffered and streaming bodies in both directions, opt-in trailers, HTTP/2
-multiplexing, per-host connection bounds, per-phase request timeouts, consumer-driven
-duplex (with bidirectional streaming over HTTP/2), and `stack`-composed middleware.
+The server supports HTTP/1.1, HTTP/2, WebSockets over HTTP/1.1, and TLS.
+[`h11`](https://h11.readthedocs.io/),
+[`h2`](https://python-hyper.org/projects/h2/),
+and [`wsproto`](https://python-hyper.org/projects/wsproto/)
+handle the protocols, and `without-http` handles the I/O.
 
-`without_http.testing` carries the same interface into a test: a mock client that answers
-from a function, an ASGI client that drives an app in memory, and a loopback client that
-runs the real wire protocols over no socket at all, plus the raw in-memory endpoints
-those are built from, for a test that writes frames rather than requests.
+A client is a function from a request to a response.
+`ConnectionPool` is the client that uses the network.
+It pools connections, sends concurrent HTTP/2 requests over one connection,
+and streams bodies in both directions.
+Redirects, cookies, authentication, and compression are middleware
+that you combine with `stack`.
 
-See the
-[`without-http` guide](https://without.help/without-http/)
-(with the [API reference](https://without.help/reference/without_http/))
-for the full surface, and
-[Alternatives](https://without.help/without-http/alternatives/) for where the
-client and server stand against httpx, aiohttp, niquests, and the ASGI servers,
-including which absences are gaps and which are positions.
+`without_http.testing` has clients that work without a socket.
+One responds from a function, one calls an ASGI app directly,
+and one runs the real wire protocols in memory.
+
+- The [guide](https://without.help/without-http/) covers the server and the client.
+- The [API reference](https://without.help/without-http/reference/)
+  documents every name.
+- [Alternatives](https://without.help/without-http/alternatives/)
+  compares the client with httpx, aiohttp, and niquests,
+  and the server with other ASGI servers.

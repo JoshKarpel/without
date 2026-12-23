@@ -220,11 +220,13 @@ class MemoryCheckpointer:
 
         Having no suspension point is only half a transaction, and the other half is the
         rollback. An effect that raises partway, or one whose result the codec refuses,
-        would otherwise leave `data` moved and nothing recorded, which is the state the
-        protocol forbids outright and the state a replay then compounds by running the
+        would otherwise leave `data` moved and nothing recorded, which is a state
+        that a replay then compounds by running the
         effect again over data it already moved. So the mapping is snapshotted first and
         put back on any exception, which is what `transacted` gets from `ROLLBACK` in the
-        SQLite store and a script gets from Redis running it to completion or not at all.
+        SQLite store. Redis has no rollback, so an effect that fails partway behaves
+        better here than it would there (see `LuaEffect`), and a test against this store
+        can't show that difference.
 
         The snapshot is shallow, which bounds what this double can stand in for: an
         effect that reaches *inside* a value in `data` (appending to a list it holds)

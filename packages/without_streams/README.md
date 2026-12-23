@@ -1,22 +1,22 @@
 # without-streams
 
-The narrow waist of the project: the interfaces every plugin speaks, plus the
-stream connectors and a `with`-scoped background task helper.
+The interfaces that every other `without` package is written against,
+and the functions that connect them.
 
-Three types carry the whole model (`without_streams.interfaces`):
+Three types carry the whole model:
 
-- A `Stream[T]` is an asynchronous sequence of values: the one shape every
-  connection takes, whoever does the I/O.
-- A `Processor[In, Out]` transforms a stream of inputs into a stream of outputs:
-  the only node type, and the only thing a user writes.
-- A `Context[T]` is a stream viewed as its latest sampled value: `current()`
-  reads the latest and never blocks.
+- A `Stream[T]` is an asynchronous sequence of values, whoever does the I/O.
+- A `Processor[In, Out]` turns a stream of inputs into a stream of outputs.
+  It is the only kind of node, and the only thing you write.
+- A `Context[T]` is a stream viewed as its latest value.
+  `current()` returns that value and never blocks.
 
-Processors are built, not subclassed, from a 2×2 of builders (`from_map`,
-`from_scan`, `from_sink`, `from_fold`) and connected with a small wiring
-vocabulary (`compose`, `sample`, and the source/terminal adapters).
+You build a processor from a function that handles one event,
+with `from_map`, `from_scan`, `from_sink`, or `from_fold`.
+You connect processors with functions such as `compose`, `tee`, and `sample`.
 
-See [`PHILOSOPHY.md`](../../PHILOSOPHY.md) for why the model is shaped this way,
-and the [`without-streams` guide](https://without.help/without-streams/)
-(with the [API reference](https://without.help/without-streams/reference/))
-for the full surface.
+The [guide](https://without.help/without-streams/) covers both,
+and the [API reference](https://without.help/without-streams/reference/)
+lists every symbol.
+[The philosophy](https://without.help/philosophy/)
+explains why the model has this shape.

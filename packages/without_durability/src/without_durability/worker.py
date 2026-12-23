@@ -112,10 +112,12 @@ def passes(
     generator that turns a delivery into a pass is only advanced when a slot frees, so
     the queue is never read past what this worker can start.
 
-    The acknowledgement comes last, on every path this process saw through: a completed
-    pass, a suspended one, a failed one, and a contended one are all answers. Only
-    cancellation skips it, which is why it is not in a `finally`, since a half-run pass
-    should be reclaimed rather than forgotten. Releasing the claim *is* attempted on
+    The acknowledgement comes last, and only a pass with nothing left to retry gets one:
+    a completed pass, a suspended one, and a contended one. A pass that raises is left
+    unanswered, so its delivery comes back when the lease expires, and the workflow is
+    retried once per lease for as long as it keeps failing. Cancellation leaves it
+    unanswered too, which is why the acknowledgement is not in a `finally`: a half-run
+    pass should be reclaimed rather than forgotten. Releasing the claim *is* attempted on
     every path including cancellation, because a shutting-down worker that keeps its
     claim makes every other worker wait out the lease for nothing. On that path the
     release is best effort: its `await` is a suspension point inside a task already being

@@ -1,10 +1,12 @@
 # without-markdown
 
-Markdown into [`without-html`](../without_html) trees. The converter parses with
-[markdown-it-py](https://github.com/executablebooks/markdown-it-py) and hands each node
-to a function you can replace, so a heading anchor, a cross-reference, or a mermaid
-block becomes the right HTML at the moment it is parsed, and nothing has to find it
-again in the output afterwards.
+`without-markdown` converts markdown into [`without-html`](../without_html) trees.
+It parses with
+[markdown-it-py](https://github.com/executablebooks/markdown-it-py),
+then calls one function for each node to produce that node's HTML.
+You can replace any of those functions,
+so you decide how a heading anchor, a cross-reference,
+or a mermaid block renders without searching the output for it afterwards.
 
 ```python
 from without_html import pre, render, table
@@ -32,13 +34,13 @@ document.front_matter  # the raw text between the `---` fences, for you to parse
 render(document.body)
 ```
 
-The output is a tree, not a string, so a page can place it, a search index can read
-it, and a link checker can walk it. Raw HTML is escaped unless a converter is built
-with `RAW_HTML`, so which markdown is trusted is decided by which converter a call site
-uses.
+The output is a tree rather than a string.
+A page can place it, a search index can read it, and a link checker can walk it.
 
-See the
-[`without-markdown` guide](https://without.help/without-markdown/)
-(with the [API reference](https://without.help/without-markdown/reference/))
-for the renderer contract, the parser it uses by default, and what it deliberately
-does not do.
+Raw HTML is escaped unless you build a converter with `RAW_HTML`.
+Build one converter for markdown you trust and another for markdown you don't.
+
+The [`without-markdown` guide](https://without.help/without-markdown/)
+covers writing a renderer, the default parser, and what the package leaves out.
+The [API reference](https://without.help/without-markdown/reference/)
+lists every function and type.

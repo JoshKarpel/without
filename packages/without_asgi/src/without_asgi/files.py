@@ -56,9 +56,9 @@ _ETAG = b"etag"
 _LAST_MODIFIED = b"last-modified"
 _VARY = b"vary"
 _BYTES = b"bytes"
-# Header codecs, named once: the content type is latin-1 (byte-transparent), the length ASCII
-# digits. Hoisting the codec names keeps mutmut's codec-name mutations on these lines rather
-# than the call site (see docs/contributing/mutation-testing.md).
+# Header codecs: the content type is latin-1 (byte-transparent), the length ASCII digits.
+# Naming them at module level keeps mutmut from generating codec-name mutants that no test
+# can kill (see docs/contributing/mutation-testing.md).
 _LATIN1 = "latin-1"
 _ASCII = "ascii"
 

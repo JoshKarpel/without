@@ -73,11 +73,10 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _NO_TIMEOUT = Timeout()  # a shared immutable "no timeouts" value, safe as a default
 _DEFAULT_SOCKET_OPTIONS = tcp_keepalive()  # likewise: a shared immutable "keepalive on" default
 
-# Wire codecs, named once. Request/response tokens are ASCII; Set-Cookie / Cookie header text
-# is latin-1 (the byte-transparent superset h11 uses). Hoisting the codec names keeps mutmut's
-# codec-name mutations on these two lines rather than every call site: an invalid `"XXasciiXX"`
-# crashes and is killed, a case-swapped `"ASCII"` is an equivalent alias documented once (see
-# docs/contributing/mutation-testing.md).
+# Wire codecs. Request/response tokens are ASCII; Set-Cookie / Cookie header text
+# is latin-1 (the byte-transparent superset h11 uses). Naming them at module level keeps
+# mutmut from generating codec-name mutants that no test can kill
+# (see docs/contributing/mutation-testing.md).
 _ASCII = "ascii"
 _LATIN1 = "latin-1"
 
@@ -519,15 +518,11 @@ class _Http11Connection:
 
         Draining per chunk gives ordinary write backpressure, and `timeout.writing()`
         bounds each drain: it bounds write *progress*, not the whole send, so a lazily-fed
-        body that pauses between chunks does not trip it. An `OSError` means the peer
-        stopped reading (the early-response half-close): the response is still valid, so
-        swallow it and let `finish` decide the connection is not reusable. A
-        `CancelledError` (the exchange abandoned the still-running send) propagates so the
-        release path can tear down. A `WriteTimeout`, or the caller's body generator
-        raising, is recorded and the connection closed to unblock a concurrent `read_head`
+        body that pauses between chunks does not trip it. A `CancelledError` (the exchange
+        abandoned the still-running send) propagates so the release path can tear down.
+        A `WriteTimeout`, or the caller's body generator raising, is recorded and the connection closed to unblock a concurrent `read_head`
         on EOF, so `release` can surface it to the caller. It is recorded rather than
-        re-raised so the teardown that awaits this task never has to catch it. `WriteTimeout`
-        is handled before `OSError` because it is itself an `OSError` subclass.
+        re-raised so the teardown that awaits this task never has to catch it.
 
         The send also stops the moment the peer half-closes (`reader.at_eof()`), the
         duplex-safe "connection is closing" signal: an early response or connection close
@@ -543,52 +538,75 @@ class _Http11Connection:
             async for chunk in request.body:
                 if self._reader.at_eof():
                     return
-                if chunk:
-                    self._writer.write(self._conn.send(h11.Data(data=chunk)))
-                    async with timeout.writing():
-                        await self._writer.drain()
+                if chunk and not await self._write_event(h11.Data(data=chunk), timeout):
+                    return  # pragma: no cover - see `_write_event`
             if self._reader.at_eof():
                 return
-            self._writer.write(self._conn.send(h11.EndOfMessage()))
-            async with timeout.writing():
-                await self._writer.drain()
+            await self._write_event(h11.EndOfMessage(), timeout)
         except asyncio.CancelledError:
             raise
-        except WriteTimeout as exc:
-            self.send_error = exc
-            self.close()
-        except OSError:  # pragma: no cover - defensive: the early-response half-close usually cancels this send first
-            pass
-        except Exception as exc:  # noqa: BLE001 - capture any caller body-generator error to surface it via the read side
+        except Exception as exc:  # noqa: BLE001 - a WriteTimeout or the caller's body error, surfaced via the read side
             self.send_error = exc
             self.close()
 
+    async def _write_event(self, event: h11.Data | h11.EndOfMessage, timeout: Timeout) -> bool:
+        """
+        Write one piece of the request body, or return `False` if the peer stopped reading.
+
+        An `OSError` here is the early-response half-close: the response is still valid,
+        so the send ends quietly and `finish` decides that the connection is not reusable.
+        It is caught here, around the socket alone, because the caller's body can raise one
+        too (another response cut short, a file that can't be read), and that one has to
+        reach the caller: the server would otherwise wait for a body that never ends.
+        """
+        try:
+            self._writer.write(self._conn.send(event))
+            async with timeout.writing():
+                await self._writer.drain()
+        except WriteTimeout:  # itself an `OSError`, and a failure to report
+            raise
+        except OSError:  # pragma: no cover - defensive: the early-response half-close usually cancels this send first
+            return False
+        return True
+
+    async def _next_event(self, timeout: Timeout) -> object:
+        """
+        The next event of the response, reading from the socket until there is one.
+
+        A server that closes partway through a response is a dropped connection,
+        so it raises `ConnectionError` as it does over HTTP/2,
+        and a caller that reconnects needs one `except` for both.
+        h11 raises the same `RemoteProtocolError` for that as for a malformed response,
+        and what separates them is whether the end of the stream is what provoked it.
+        """
+        while (event := self._conn.next_event()) is h11.NEED_DATA:
+            async with timeout.reading():
+                data = await self._reader.read(_BUFFER)
+            self._conn.receive_data(data)
+            if data:
+                continue
+            try:
+                return self._conn.next_event()
+            except h11.RemoteProtocolError as exc:
+                raise ConnectionError("the server closed the connection before its response was complete") from exc
+        return event
+
     async def read_head(self, timeout: Timeout = _NO_TIMEOUT) -> tuple[int, RawHeaders]:
         while True:
-            event = self._conn.next_event()
-            if event is h11.NEED_DATA:
-                async with timeout.reading():
-                    data = await self._reader.read(_BUFFER)
-                self._conn.receive_data(data)
-                continue
+            event = await self._next_event(timeout)
             if isinstance(event, h11.InformationalResponse):
                 continue
             if isinstance(event, h11.Response):
                 return event.status_code, tuple((bytes(name), bytes(value)) for name, value in event.headers)
-            # Unreachable: while a response is pending, h11 yields NEED_DATA, an
-            # InformationalResponse, or a Response, and raises (rather than returning a
+            # Unreachable: while a response is pending, h11 yields an
+            # InformationalResponse or a Response, and raises (rather than returning a
             # ConnectionClosed event) if the peer closes first. The guard stays as a
             # defensive backstop against an unexpected h11 event.
             raise ConnectionError("the server closed the connection before sending a response")  # pragma: no cover
 
     async def iter_body(self, timeout: Timeout = _NO_TIMEOUT) -> AsyncGenerator[bytes | ResponseTrailers]:
         while True:
-            event = self._conn.next_event()
-            if event is h11.NEED_DATA:
-                async with timeout.reading():
-                    data = await self._reader.read(_BUFFER)
-                self._conn.receive_data(data)
-                continue
+            event = await self._next_event(timeout)
             if isinstance(event, h11.Data):
                 # h11 annotates `data` as `bytes`, but every body reader hands each chunk
                 # over as a fresh `bytearray` sliced off its receive buffer, which nothing
@@ -600,8 +618,8 @@ class _Http11Connection:
                     yield ResponseTrailers(tuple((bytes(name), bytes(value)) for name, value in event.headers))
                 return
             else:
-                # Unreachable: the body phase yields only Data, EndOfMessage, or
-                # NEED_DATA; any other state (a truncated length-framed body) makes h11
+                # Unreachable: the body phase yields only Data or EndOfMessage;
+                # any other state (a truncated length-framed body) makes h11
                 # raise instead. The guard stays as a defensive backstop.
                 logger.warning(f"Truncating response body on an unexpected h11 event: {event!r}")  # pragma: no cover
                 return  # pragma: no cover
@@ -774,22 +792,30 @@ class _Http2Connection:
     ) -> None:
         try:
             async for chunk in body:
-                if chunk:
-                    await self._send_data(stream_id, stream, chunk, end=False, timeout=timeout)
-            await self._send_data(stream_id, stream, b"", end=True, timeout=timeout)
+                if chunk and not await self._send_piece(stream_id, stream, chunk, end=False, timeout=timeout):
+                    return  # pragma: no cover - see `_send_piece`
+            await self._send_piece(stream_id, stream, b"", end=True, timeout=timeout)
         except asyncio.CancelledError:
             raise
-        except (
-            ConnectionError
-        ):  # pragma: no cover - defensive: the read loop surfaces the close first and cancels this send
-            # The connection/stream went away mid-send; the read side already surfaces
-            # the error to the consumer, so nothing more to do here.
-            pass
         except Exception as exc:  # noqa: BLE001 - a WriteTimeout or the caller's body error, surfaced via the read side
             # Fail the stream so a waiting head or body read unblocks and surfaces `exc`,
             # rather than hanging for a body that will never finish. Recorded (not
             # re-raised) so the release path that awaits this task never has to catch it.
             await self._fail_stream(stream_id, stream, exc)
+
+    async def _send_piece(self, stream_id: int, stream: _Stream, data: bytes, *, end: bool, timeout: Timeout) -> bool:
+        """
+        Send one piece of the request body, or return `False` if the connection went away.
+
+        The read side already surfaces a lost connection to the consumer. It is caught
+        here, around the send alone, because the caller's body can raise a
+        `ConnectionError` of its own (another response cut short), which nothing else reports.
+        """
+        try:
+            await self._send_data(stream_id, stream, data, end=end, timeout=timeout)
+        except ConnectionError:  # pragma: no cover - defensive: the read loop surfaces the close first
+            return False
+        return True
 
     async def _fail_stream(self, stream_id: int, stream: _Stream, exc: BaseException) -> None:
         stream.error = exc
