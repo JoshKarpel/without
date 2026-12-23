@@ -25,7 +25,7 @@ from wsproto.events import TextMessage
 from without_http.h11_wire import ASGI
 
 # The handshake is ASCII: subprotocol tokens and the request line decode with it. Naming the
-# codec once keeps mutmut's codec-name mutations on this line rather than every call site
+# codec at module level keeps mutmut from generating codec-name mutants that no test can kill
 # (see docs/contributing/mutation-testing.md and without_http.h11_wire._ASCII).
 _ASCII = "ascii"
 

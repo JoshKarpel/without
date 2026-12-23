@@ -32,9 +32,9 @@ _EARLY_HINT = "http.response.early_hint"
 HTTP_EXTENSIONS: Mapping[str, Mapping[str, object]] = frozendict({_EARLY_HINT: {}})
 
 # The wire is ASCII: request/response tokens (method, path, version) decode with it.
-# Naming the codec once keeps mutmut's codec-name mutations (an invalid `"XXasciiXX"`
-# crashes; a case-swapped `"ASCII"` is an equivalent alias) on this single line rather
-# than every call site. See docs/contributing/mutation-testing.md.
+# Naming the codec at module level keeps mutmut from generating a mutant that no test can
+# kill at every call site: the case-swapped `"ASCII"` names the same codec.
+# See docs/contributing/mutation-testing.md.
 _ASCII = "ascii"
 
 

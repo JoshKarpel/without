@@ -73,11 +73,10 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _NO_TIMEOUT = Timeout()  # a shared immutable "no timeouts" value, safe as a default
 _DEFAULT_SOCKET_OPTIONS = tcp_keepalive()  # likewise: a shared immutable "keepalive on" default
 
-# Wire codecs, named once. Request/response tokens are ASCII; Set-Cookie / Cookie header text
-# is latin-1 (the byte-transparent superset h11 uses). Hoisting the codec names keeps mutmut's
-# codec-name mutations on these two lines rather than every call site: an invalid `"XXasciiXX"`
-# crashes and is killed, a case-swapped `"ASCII"` is an equivalent alias documented once (see
-# docs/contributing/mutation-testing.md).
+# Wire codecs. Request/response tokens are ASCII; Set-Cookie / Cookie header text
+# is latin-1 (the byte-transparent superset h11 uses). Naming them at module level keeps
+# mutmut from generating codec-name mutants that no test can kill
+# (see docs/contributing/mutation-testing.md).
 _ASCII = "ascii"
 _LATIN1 = "latin-1"
 
