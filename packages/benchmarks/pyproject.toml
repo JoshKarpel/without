@@ -26,6 +26,7 @@ dependencies = [
     "without-dag",
     "without-logging",
     "without-html",
+    "without-subprocess",
     # The peer stack: FastAPI over the *same* core, served by uvicorn as deployed
     # (uvloop + httptools), so the delta is framework + server, not domain logic.
     "fastapi>=0.141.1",
@@ -69,3 +70,4 @@ without-streams = { workspace = true }
 without-dag = { workspace = true }
 without-logging = { workspace = true }
 without-html = { workspace = true }
+without-subprocess = { workspace = true }

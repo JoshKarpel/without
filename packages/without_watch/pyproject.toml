@@ -1,0 +1,49 @@
+[build-system]
+requires = ["uv_build>=0.12.3,<0.13"]
+build-backend = "uv_build"
+
+[project]
+name = "without-watch"
+version = "0.0.0"
+description = "Settled batches of filesystem changes under a set of roots, on Linux, macOS, and Windows, through the operating systems' own interfaces."
+readme = "README.md"
+license = "MIT"
+authors = [
+    { name = "Josh Karpel", email = "josh.karpel@gmail.com" },
+]
+requires-python = ">=3.15"
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: System :: Filesystems",
+    "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
+]
+dependencies = [
+    "pathspec>=1.1",
+    "without-async",
+    "without-streams",
+]
+
+[project.optional-dependencies]
+# The `without-watch` command, whose parser and process supervision a library user does not need.
+cli = [
+    "without-cli",
+    "without-subprocess",
+]
+
+[project.scripts]
+without-watch = "without_watch.cli:main"
+
+[tool.uv.sources]
+without-async = { workspace = true }
+without-streams = { workspace = true }
+without-cli = { workspace = true }
+without-subprocess = { workspace = true }

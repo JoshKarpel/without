@@ -38,7 +38,8 @@ the comparison against argparse, click, and typer in
 HTML as values (`without-html/index.md`), markdown into those trees
 (`without-markdown/index.md`), a static site as a mapping of paths to bytes
 (`without-site/index.md`), the
-config sources (`without-env/index.md`, `without-configmap/index.md`), the DAG
+file watcher and its command (`without-watch/index.md`), stopping and restarting
+a command's whole process tree (`without-subprocess/index.md`), the DAG
 executor (`without-dag/index.md`), and durable workflows
 (`without-durability/index.md`, with the store interface in
 `without-durability/guarantees.md` and the comparison to Temporal and DBOS in

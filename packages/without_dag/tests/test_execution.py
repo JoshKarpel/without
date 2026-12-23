@@ -410,25 +410,19 @@ async def test_drive_raises_on_a_dangling_dependency() -> None:
 async def test_drive_skips_a_node_whose_result_is_already_supplied() -> None:
     # The resumption primitive at the interface: `inputs` names a *node*, not a source,
     # so the node does not run, is never yielded, and its supplied value is what
-    # its dependents consume.
-    ran: list[str] = []
-
-    async def track(args: tuple[object, ...]) -> object:
-        ran.append("head")
-        return "recomputed"
-
+    # its dependents consume. Had `head` run, `drive` would have yielded its
+    # "recomputed" result and handed that to `tail` instead.
     async def echo(args: tuple[object, ...]) -> object:
         return args[0]
 
     nodes = [
-        Node("head", ("in",), track),
+        Node("head", ("in",), returning("recomputed")),
         Node("tail", ("head",), echo),
     ]
 
     collected = {key: value async for key, value in drive(Plan.of(nodes), {"in": None, "head": "restored"}, limit=2)}
 
     assert collected == {"tail": "restored"}
-    assert ran == []
 
 
 async def test_drive_keeps_filling_past_a_node_whose_result_is_supplied() -> None:

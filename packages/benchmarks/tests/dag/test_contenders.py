@@ -27,6 +27,14 @@ def test_a_chain_has_one_node_per_level() -> None:
     assert levels(chain(5)) == (("n0",), ("n1",), ("n2",), ("n3",), ("n4",))
 
 
+async def test_a_sleeper_step_computes_what_a_no_op_step_computes() -> None:
+    # The sleeper only adds latency, so a scheduler's target value must not
+    # depend on which of the two steps a benchmark drove it with.
+    step, _critical = sleeper(chain(3), seed=7, low=0.0, high=0.0)
+
+    assert await step("n1", (4, 9)) == await no_op("n1", (4, 9))
+
+
 def test_the_critical_path_of_a_chain_is_the_sum_of_its_sleeps() -> None:
     shape = chain(3)
     _step, critical = sleeper(shape, seed=1, low=0.5, high=0.5)

@@ -55,7 +55,7 @@ precompressed copies follow, and it never sees markdown: a site built from markd
 converts it with [`without-markdown`](../without-markdown/index.md) in the author's own
 script, and a site built from Python alone installs no markdown parser. The development
 server is the `without-site[dev]` extra, which adds `without-http`, `without-streams`, and
-[watchfiles](https://github.com/samuelcolvin/watchfiles).
+[`without-watch`](../without-watch/index.md).
 
 A complete site in this shape, a blog with posts, paginated indexes, tag pages, an Atom
 feed, a sitemap, and its host's `_headers` and `_redirects` files, is `integration.blog`
@@ -422,11 +422,12 @@ That only works for what the build reads, so `watch` holds the content and not t
 No cache key holds a function's code, so after an edit to `site` or anything it calls, a
 rebuild in the same process would serve the old code's output; the process has to start
 again. Restarting a process when its code changes is a job of its own, so `develop`
-leaves it to whatever runs the script. The `watchfiles` command, which the `dev` extra
-installs, restarts it on a change to any `.py` file under the paths it is given:
+leaves it to whatever runs the script. The `without-watch` command, from the
+`without-watch[cli]` extra, restarts it on a change to any `.py` file under the paths it
+is given:
 
 ```console
-$ watchfiles --filter python 'python build.py' .
+$ without-watch --select '*.py' -- python build.py
 ```
 
 Keep the two sets of paths apart. `develop` rebuilds on a change to anything under

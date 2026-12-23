@@ -11,8 +11,6 @@ requires-python = ">=3.15"
 dependencies = [
     "without-async",
     "without-streams",
-    "without-env",
-    "without-configmap",
     "without-asgi",
     "without-http",
     "without-web",
@@ -26,6 +24,8 @@ dependencies = [
     "without-durability-sqlite",
     "without-logging",
     "without-cli",
+    "without-watch",
+    "without-subprocess",
 ]
 
 [tool.uv]
@@ -41,8 +41,6 @@ members = ["packages/*"]
 [tool.uv.sources]
 without-async = { workspace = true }
 without-streams = { workspace = true }
-without-env = { workspace = true }
-without-configmap = { workspace = true }
 without-asgi = { workspace = true }
 without-http = { workspace = true }
 without-web = { workspace = true }
@@ -56,6 +54,8 @@ without-durability-postgres = { workspace = true }
 without-durability-sqlite = { workspace = true }
 without-logging = { workspace = true }
 without-cli = { workspace = true }
+without-watch = { workspace = true }
+without-subprocess = { workspace = true }
 integration = { workspace = true }
 benchmarks = { workspace = true }
 
@@ -85,6 +85,7 @@ dev = [
     "ruff>=0.16.2",
     "types-pyyaml>=6.0.12.20260724",
     "uvloop>=0.22.1 ; sys_platform != 'win32'",  # uvloop has no Windows support; the suite runs asyncio-only there
+    "coverage-conditional-plugin>=0.9.0",
 ]
 docs = [
     # MkDocs 2.0 is a backward-incompatible rewrite that drops the plugin system
@@ -170,6 +171,7 @@ asyncio_mode = "auto"
 
 [tool.coverage.run]
 branch = true
+plugins = ["coverage_conditional_plugin"]
 omit = [
     # Imperative benchmark shells, exercised by actually running a benchmark rather
     # than unit-tested, per functional-core/imperative-shell: the process-launch and
@@ -217,8 +219,19 @@ exclude_also = [
     "if TYPE_CHECKING:",
     "raise NotImplementedError",
     "@(abc\\.)?abstractmethod",
-    "\\.\\.\\.",
+    "^\\s*\\.\\.\\.\\s*$",
 ]
+
+# Code that runs on one platform only, marked `# pragma: linux only` (or `darwin`, `win32`:
+# the value of `sys.platform`, or `posix` for everywhere but Windows), is measured on that
+# platform and excluded elsewhere. Each key is a line pattern and each value the condition
+# under which the plugin adds it to the exclusions, so a value names where the code does
+# *not* run.
+[tool.coverage.coverage_conditional_plugin.rules]
+"#\\s*pragma: linux only" = "sys_platform != 'linux'"
+"#\\s*pragma: darwin only" = "sys_platform != 'darwin'"
+"#\\s*pragma: win32 only" = "sys_platform != 'win32'"
+"#\\s*pragma: posix only" = "sys_platform == 'win32'"
 
 [tool.mypy]
 pretty = true
@@ -252,19 +265,19 @@ mypy_path = [
     "packages/without_asgi/src",
     "packages/without_async/src",
     "packages/without_cli/src",
-    "packages/without_configmap/src",
     "packages/without_dag/src",
     "packages/without_durability/src",
     "packages/without_durability_postgres/src",
     "packages/without_durability_redis/src",
     "packages/without_durability_sqlite/src",
-    "packages/without_env/src",
     "packages/without_html/src",
     "packages/without_http/src",
     "packages/without_logging/src",
     "packages/without_markdown/src",
     "packages/without_site/src",
     "packages/without_streams/src",
+    "packages/without_subprocess/src",
+    "packages/without_watch/src",
     "packages/without_web/src",
     # [[[end]]]
 ]
@@ -345,6 +358,10 @@ ignore = [
 
 [tool.ruff.lint.isort]
 force-single-line = true
+
+# Each a frozen dataclass, so one instance shared as a default argument is a value, not a place.
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["without_subprocess.spawning.Stop"]
 
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = [

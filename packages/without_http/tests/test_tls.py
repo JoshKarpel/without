@@ -16,6 +16,7 @@ from without_asgi import parse_tls
 from without_http import distinguished_name
 from without_http import server_ssl_context
 from without_http import serving
+from without_http.tls import _subject
 from wsproto.events import AcceptConnection
 from wsproto.events import TextMessage
 
@@ -116,6 +117,11 @@ def test_renders_a_subject_as_an_rfc4514_distinguished_name(
     subject: tuple[tuple[tuple[str, str], ...], ...], expected: str
 ) -> None:
     assert distinguished_name(subject) == expected
+
+
+def test_a_peer_certificate_subject_that_is_not_a_tuple_is_refused() -> None:
+    with pytest.raises(TypeError, match=r"^expected a tuple of relative distinguished names, got list$"):
+        _subject({"subject": [(("commonName", "a client"),)]})
 
 
 async def test_an_https_scope_carries_the_tls_extension(

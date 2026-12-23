@@ -33,11 +33,10 @@ packages). Each package is its own top-level import.
 - `packages/without_streams` — the substrate: the interfaces every plugin speaks
   (`without_streams.interfaces`) and the stream edge connectors
   (`without_streams.wiring`). Imported as `without_streams`.
-- `packages/without_env` — first plugin: a static `Context` parsed from
-  environment variables (`pydantic-settings`). Imported as `without_env`.
-- `packages/without_configmap` — config from a Kubernetes mount (`watchfiles` +
-  `pydantic`); the context-updated-by-a-stream half of the model. Imported as
-  `without_configmap`.
+- `packages/without_watch` — a file watcher: `watch(*roots)` streams settled
+  batches of changes, found by diffing snapshots of the tree and woken by inotify
+  (or polling) through `ctypes`, with no compiled extension. Imported as
+  `without_watch`.
 - `packages/without_asgi` — adapters that turn an ASGI app's `receive`/`send`
   into typed event streams and back, in *both* directions (so it serves an app
   adapter and an ASGI server equally). The boundary only, no routing or
@@ -93,12 +92,12 @@ rendered on the documentation site.
 
 Planned plugins, in the order they should be attempted:
 
-1. `without-env` — config from env vars; a static context. **(done)**
-2. `without-configmap` — config from a k8s mount (`watchfiles` + `pydantic`);
-   proves the context-updated-by-a-stream loop. **(done)**
-3. a toy line-protocol server (Redis-ish); proves long-lived processor state.
+1. config, both static and reloaded from a mount; proves the
+   context-updated-by-a-stream loop. **(done: `integration.mounted` and the two
+   `integration.transform` shells)**
+2. a toy line-protocol server (Redis-ish); proves long-lived processor state.
    **(done: `integration.kv`)**
-4. HTTP (sans-IO deps); the real test of the interface. **(done: `without-asgi`
+3. HTTP (sans-IO deps); the real test of the interface. **(done: `without-asgi`
    adapters, the `without-web` router, and `without-http` (an `h11`/`h2`/`wsproto`
    ASGI server plus client, serving HTTP/1.1, HTTP/2, and WebSockets). HTTP/3 and
    WebSockets-over-HTTP/2 are documented fast-follows.)**

@@ -7,8 +7,6 @@ from collections.abc import Callable
 
 from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
-from without_env import EnvContext
-from without_streams import Context
 from without_streams import Processor
 from without_streams import Stream
 
@@ -16,11 +14,11 @@ from integration.transform.core import TransformConfig
 from integration.transform.core import transform
 
 # A second shell over the same `transform.core`, to make the portability claim
-# concrete: the ASGI app drives the core from a `without-configmap` `Context` over
-# HTTP, and this drives the same core from a `without-env` `Context` over stdin.
-# Neither the core nor its `TransformConfig` knows which shell runs it, so the only
-# thing that changes between the two is the I/O at the edge and where config comes
-# from.
+# concrete: the ASGI app drives the core over HTTP from a `Context` that reloads a
+# mounted directory, and this drives the same core over stdin from settings parsed once
+# from the environment. Neither the core nor its `TransformConfig` knows which shell
+# runs it, so the only thing that changes between the two is the I/O at the edge and
+# where config comes from.
 
 
 class CliSettings(BaseSettings):
@@ -79,24 +77,25 @@ async def stdin_lines(prompt: str) -> AsyncIterator[str]:
         yield line.rstrip("\n")
 
 
-async def serve(config: Context[CliSettings], lines: Stream[str], emit: Callable[[str], None]) -> None:
+async def serve(settings: CliSettings, lines: Stream[str], emit: Callable[[str], None]) -> None:
     """
     Run the CLI: transform each input line and emit the result.
 
     The imperative shell, with its I/O injected so it stays testable: `main`
     passes the prompting stdin source and `print`, a test passes a fixed
-    `stream_from_iterable(...)` and a list's `append`. It snapshots the config once (the CLI's
-    whole session is one connection, like the ASGI app's per-request snapshot)
-    and runs the processor built from the domain half over the lines.
+    `stream_from_iterable(...)` and a list's `append`. It takes the settings as a
+    value rather than a `Context`: the CLI's whole session is one connection, read
+    under one config, like the ASGI app's per-request snapshot. It runs the
+    processor built from the domain half over the lines.
     """
-    process = transform_lines(config.current().transform)
+    process = transform_lines(settings.transform)
     async for output in process(lines):
         emit(output)
 
 
 def main() -> None:
-    config = EnvContext.load(CliSettings)
-    asyncio.run(serve(config, stdin_lines(config.current().prompt), print))
+    settings = CliSettings()
+    asyncio.run(serve(settings, stdin_lines(settings.prompt), print))
 
 
 if __name__ == "__main__":  # pragma: no cover - module entrypoint, exercised by running the CLI, not by tests

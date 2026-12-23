@@ -16,7 +16,7 @@ alias l := list
 
 [doc('Run a recipe whenever source files change')]
 watch *CMD:
-    uv run watchfiles --verbosity warning '{{ CMD }}' packages/
+    uv run without-watch --path packages/ -- {{ CMD }}
 
 alias w := watch
 
@@ -42,7 +42,7 @@ alias w := watch
 # runtime that can run a Linux image).
 [doc("Serve the example blog, rebuilding it as its content changes and restarting it when any package's code changes")]
 blog *args:
-    uv run watchfiles --filter python 'python -m integration.blog {{ args }}' packages/
+    uv run without-watch --path packages/ --select '*.py' -- python -m integration.blog {{ args }}
 
 [doc('Run type checking and tests')]
 test *args:
@@ -137,7 +137,7 @@ mutate pkg *args='run':
         not no_mutation
     do_not_mutate_patterns=assert_never|as unreachable
     CFG
-    # A package whose source is pure pass-through (without-env) yields no mutants, and mutmut
+    # A package whose source is pure pass-through yields no mutants, and mutmut
     # hardcodes exit(1) in that case with no config knob to allow it. Only `run` hits this, so
     # only `run` is wrapped (browse's TUI must not be piped). A zero-mutant run is success; a run
     # that DID build mutants but left them uncovered still fails (files mutated > 0).

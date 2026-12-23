@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
+from typing import assert_never
 
 from without_web.converters import STR
 from without_web.converters import Converter
@@ -55,12 +56,14 @@ class Node[L]:
     sibling to be tried before it: whichever of two the walk reached first would
     answer for both. `build` refuses the second one rather than leaving it
     silently unreachable, and the type says so, so the walk has nothing to order
-    and no sibling to fall back to.
+    and no sibling to fall back to. It holds the leaf itself rather than a child
+    node, because a catch-all is always the last segment: there is nothing below
+    it to descend into, so a catch-all without a leaf cannot be represented.
     """
 
     literals: Mapping[str, Node[L]]
     params: tuple[tuple[Converter[object], Node[L]], ...]
-    catchall: tuple[Converter[object], Node[L]] | None
+    catchall: tuple[Converter[object], _Bound[L]] | None
     leaf: _Bound[L] | None
 
 
@@ -68,7 +71,7 @@ class Node[L]:
 class _Builder[L]:
     literals: dict[str, _Builder[L]] = field(default_factory=dict)
     params: dict[Converter[object], _Builder[L]] = field(default_factory=dict)
-    catchall: tuple[Converter[object], _Builder[L]] | None = None
+    catchall: tuple[Converter[object], _Bound[L]] | None = None
     leaf: _Bound[L] | None = None
 
 
@@ -95,10 +98,13 @@ def build[L](routes: Iterable[tuple[tuple[Segment, ...], L]]) -> Node[L]:
     return _freeze(root)
 
 
+_DUPLICATE_ROUTE = "duplicate route: two endpoints resolve to the same path"
+
+
 def _insert[L](node: _Builder[L], segments: tuple[Segment, ...], leaf: L, names: tuple[str, ...]) -> None:
     if not segments:
         if node.leaf is not None:
-            raise ValueError("duplicate route: two endpoints resolve to the same path")
+            raise ValueError(_DUPLICATE_ROUTE)
         node.leaf = _Bound(names, leaf)
         return
     head, *rest = segments
@@ -112,19 +118,20 @@ def _insert[L](node: _Builder[L], segments: tuple[Segment, ...], leaf: L, names:
             if rest:
                 raise ValueError("invalid route: a catch-all must be the last segment")
             if node.catchall is None:
-                node.catchall = (converter, _Builder())
-            elif node.catchall[0] != converter:
+                node.catchall = (converter, _Bound((*names, name), leaf))
+                return
+            if node.catchall[0] != converter:
                 raise ValueError("ambiguous route: two catch-alls resolve at the same path")
-            child = node.catchall[1]
-            names = (*names, name)
+            raise ValueError(_DUPLICATE_ROUTE)
+        case _ as unreachable:
+            assert_never(unreachable)
     _insert(child, tuple(rest), leaf, names)
 
 
 def _freeze[L](builder: _Builder[L]) -> Node[L]:
     literals = {text: _freeze(child) for text, child in builder.literals.items()}
     params = tuple((converter, _freeze(child)) for converter, child in sorted(builder.params.items(), key=_precedence))
-    catchall = None if builder.catchall is None else (builder.catchall[0], _freeze(builder.catchall[1]))
-    return Node(literals=literals, params=params, catchall=catchall, leaf=builder.leaf)
+    return Node(literals=literals, params=params, catchall=builder.catchall, leaf=builder.leaf)
 
 
 def _precedence[L](item: tuple[Converter[object], _Builder[L]]) -> int:
@@ -172,14 +179,12 @@ def _walk[L](node: Node[L], segments: tuple[str, ...], values: tuple[object, ...
             return found
     if node.catchall is None:
         return None
-    converter, child = node.catchall
-    if child.leaf is None:
-        return None
+    converter, bound = node.catchall
     try:
         value = converter.parse("/".join(segments))
     except ValueError:
         return None
-    return _found(child.leaf, (*values, value))
+    return _found(bound, (*values, value))
 
 
 def _found[L](bound: _Bound[L], values: tuple[object, ...]) -> Found[L]:

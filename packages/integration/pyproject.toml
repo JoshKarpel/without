@@ -19,8 +19,6 @@ classifiers = ["Private :: Do Not Upload"]
 dependencies = [
     "without-async",
     "without-streams",
-    "without-env",
-    "without-configmap",
     "without-asgi",
     "without-http",
     "without-web",
@@ -34,6 +32,7 @@ dependencies = [
     "without-site[dev]",
     "pydantic>=2",
     "pydantic-settings>=2.7",
+    "pyyaml>=6",
     "httpx>=0.28",
     # The interop proof runs a FastAPI (Starlette) app through without-http's in-memory
     # clients, and a without app through starlette's TestClient and httpx's ASGITransport.
@@ -43,8 +42,6 @@ dependencies = [
 [tool.uv.sources]
 without-async = { workspace = true }
 without-streams = { workspace = true }
-without-env = { workspace = true }
-without-configmap = { workspace = true }
 without-asgi = { workspace = true }
 without-http = { workspace = true }
 without-web = { workspace = true }

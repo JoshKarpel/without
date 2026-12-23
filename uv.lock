@@ -19,19 +19,19 @@ members = [
     "without-asgi",
     "without-async",
     "without-cli",
-    "without-configmap",
     "without-dag",
     "without-durability",
     "without-durability-postgres",
     "without-durability-redis",
     "without-durability-sqlite",
-    "without-env",
     "without-html",
     "without-http",
     "without-logging",
     "without-markdown",
     "without-site",
     "without-streams",
+    "without-subprocess",
+    "without-watch",
     "without-web",
     "without-workspace",
 ]
@@ -264,6 +264,7 @@ dependencies = [
     { name = "without-http" },
     { name = "without-logging" },
     { name = "without-streams" },
+    { name = "without-subprocess" },
 ]
 
 [package.metadata]
@@ -292,6 +293,7 @@ requires-dist = [
     { name = "without-http", editable = "packages/without_http" },
     { name = "without-logging", editable = "packages/without_logging" },
     { name = "without-streams", editable = "packages/without_streams" },
+    { name = "without-subprocess", editable = "packages/without_subprocess" },
 ]
 
 [[package]]
@@ -523,6 +525,19 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/f7/fd/3f939c2847f4a72c20cff8b1ac33da78ea91a2d38d9b43336e60db719103/coverage-7.16.2-cp315-cp315t-win_amd64.whl", hash = "sha256:2aca0bdfa9e91621d5b09d815357bf63def4fc0e9cb66da67bf2cf93f3b1a6f5", size = 227374, upload-time = "2026-09-27T12:28:55.158Z" },
     { url = "https://files.pythonhosted.org/packages/5a/35/b98cdc354c952402132e675a87f2cc3227fb68f959c84aaa491fbe15933d/coverage-7.16.2-cp315-cp315t-win_arm64.whl", hash = "sha256:b88841e654f09732804809e435b3e005a929ffd9998b872b7b213957b8759cb8", size = 227064, upload-time = "2026-09-27T12:28:57.075Z" },
     { url = "https://files.pythonhosted.org/packages/3f/0c/7a64e1ac90541a8edf50daef0914848011fb057a5bf55284a4811e21939a/coverage-7.16.2-py3-none-any.whl", hash = "sha256:11d28e9123a9156cb405d8d27b44256c9a58fb5decc2073a8f17862057e3aa0f", size = 215754, upload-time = "2026-09-27T12:28:59.075Z" },
+]
+
+[[package]]
+name = "coverage-conditional-plugin"
+version = "0.9.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "coverage" },
+    { name = "packaging" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2e/6e/82f411d325a38cc24289060ca5f80d990ee8d026f4de9782006acf061f9b/coverage_conditional_plugin-0.9.0.tar.gz", hash = "sha256:6893dab0542695dbd5ea714281dae0dfec8d0e36480ba32d839e9fa7344f8215", size = 10579, upload-time = "2023-06-02T10:25:10.166Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/06/83/df10dd1911cb1695274da836e786ade7eaace9ed625b14056eb0bd6117d8/coverage_conditional_plugin-0.9.0-py3-none-any.whl", hash = "sha256:1b37bc469019d2ab5b01f5eee453abe1846b3431e64e209720c2a9ec4afb8130", size = 7317, upload-time = "2023-06-02T10:25:08.177Z" },
 ]
 
 [[package]]
@@ -892,15 +907,14 @@ dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
+    { name = "pyyaml" },
     { name = "without-asgi" },
     { name = "without-async" },
-    { name = "without-configmap" },
     { name = "without-dag" },
     { name = "without-durability" },
     { name = "without-durability-postgres" },
     { name = "without-durability-redis" },
     { name = "without-durability-sqlite" },
-    { name = "without-env" },
     { name = "without-html" },
     { name = "without-http" },
     { name = "without-markdown" },
@@ -915,15 +929,14 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "pydantic", specifier = ">=2" },
     { name = "pydantic-settings", specifier = ">=2.7" },
+    { name = "pyyaml", specifier = ">=6" },
     { name = "without-asgi", editable = "packages/without_asgi" },
     { name = "without-async", editable = "packages/without_async" },
-    { name = "without-configmap", editable = "packages/without_configmap" },
     { name = "without-dag", editable = "packages/without_dag" },
     { name = "without-durability", editable = "packages/without_durability" },
     { name = "without-durability-postgres", editable = "packages/without_durability_postgres" },
     { name = "without-durability-redis", editable = "packages/without_durability_redis" },
     { name = "without-durability-sqlite", editable = "packages/without_durability_sqlite" },
-    { name = "without-env", editable = "packages/without_env" },
     { name = "without-html", editable = "packages/without_html" },
     { name = "without-http", editable = "packages/without_http" },
     { name = "without-markdown", editable = "packages/without_markdown" },
@@ -2580,25 +2593,6 @@ version = "0.0.0"
 source = { editable = "packages/without_cli" }
 
 [[package]]
-name = "without-configmap"
-version = "0.0.0"
-source = { editable = "packages/without_configmap" }
-dependencies = [
-    { name = "pydantic" },
-    { name = "pyyaml" },
-    { name = "watchfiles" },
-    { name = "without-streams" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "pydantic", specifier = ">=2" },
-    { name = "pyyaml", specifier = ">=6" },
-    { name = "watchfiles", specifier = ">=0.21" },
-    { name = "without-streams", editable = "packages/without_streams" },
-]
-
-[[package]]
 name = "without-dag"
 version = "0.0.0"
 source = { editable = "packages/without_dag" }
@@ -2669,21 +2663,6 @@ dependencies = [
 requires-dist = [
     { name = "without-async", editable = "packages/without_async" },
     { name = "without-durability", editable = "packages/without_durability" },
-]
-
-[[package]]
-name = "without-env"
-version = "0.0.0"
-source = { editable = "packages/without_env" }
-dependencies = [
-    { name = "pydantic-settings" },
-    { name = "without-streams" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "pydantic-settings", specifier = ">=2.7" },
-    { name = "without-streams", editable = "packages/without_streams" },
 ]
 
 [[package]]
@@ -2764,21 +2743,21 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
-    { name = "watchfiles" },
     { name = "without-async" },
     { name = "without-http" },
     { name = "without-streams" },
+    { name = "without-watch" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "brotli", specifier = ">=1.2.1" },
-    { name = "watchfiles", marker = "extra == 'dev'", specifier = ">=0.21" },
     { name = "without-asgi", editable = "packages/without_asgi" },
     { name = "without-async", marker = "extra == 'dev'", editable = "packages/without_async" },
     { name = "without-html", editable = "packages/without_html" },
     { name = "without-http", marker = "extra == 'dev'", editable = "packages/without_http" },
     { name = "without-streams", marker = "extra == 'dev'", editable = "packages/without_streams" },
+    { name = "without-watch", marker = "extra == 'dev'", editable = "packages/without_watch" },
 ]
 provides-extras = ["dev"]
 
@@ -2792,6 +2771,43 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "without-async", editable = "packages/without_async" }]
+
+[[package]]
+name = "without-subprocess"
+version = "0.0.0"
+source = { editable = "packages/without_subprocess" }
+dependencies = [
+    { name = "without-async" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "without-async", editable = "packages/without_async" }]
+
+[[package]]
+name = "without-watch"
+version = "0.0.0"
+source = { editable = "packages/without_watch" }
+dependencies = [
+    { name = "pathspec" },
+    { name = "without-async" },
+    { name = "without-streams" },
+]
+
+[package.optional-dependencies]
+cli = [
+    { name = "without-cli" },
+    { name = "without-subprocess" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "pathspec", specifier = ">=1.1" },
+    { name = "without-async", editable = "packages/without_async" },
+    { name = "without-cli", marker = "extra == 'cli'", editable = "packages/without_cli" },
+    { name = "without-streams", editable = "packages/without_streams" },
+    { name = "without-subprocess", marker = "extra == 'cli'", editable = "packages/without_subprocess" },
+]
+provides-extras = ["cli"]
 
 [[package]]
 name = "without-web"
@@ -2816,19 +2832,19 @@ dependencies = [
     { name = "without-asgi" },
     { name = "without-async" },
     { name = "without-cli" },
-    { name = "without-configmap" },
     { name = "without-dag" },
     { name = "without-durability" },
     { name = "without-durability-postgres" },
     { name = "without-durability-redis" },
     { name = "without-durability-sqlite" },
-    { name = "without-env" },
     { name = "without-html" },
     { name = "without-http" },
     { name = "without-logging" },
     { name = "without-markdown" },
     { name = "without-site" },
     { name = "without-streams" },
+    { name = "without-subprocess" },
+    { name = "without-watch" },
     { name = "without-web" },
 ]
 
@@ -2836,6 +2852,7 @@ dependencies = [
 dev = [
     { name = "benchmarks" },
     { name = "cogapp" },
+    { name = "coverage-conditional-plugin" },
     { name = "hypothesis" },
     { name = "integration" },
     { name = "mutmut" },
@@ -2866,19 +2883,19 @@ requires-dist = [
     { name = "without-asgi", editable = "packages/without_asgi" },
     { name = "without-async", editable = "packages/without_async" },
     { name = "without-cli", editable = "packages/without_cli" },
-    { name = "without-configmap", editable = "packages/without_configmap" },
     { name = "without-dag", editable = "packages/without_dag" },
     { name = "without-durability", editable = "packages/without_durability" },
     { name = "without-durability-postgres", editable = "packages/without_durability_postgres" },
     { name = "without-durability-redis", editable = "packages/without_durability_redis" },
     { name = "without-durability-sqlite", editable = "packages/without_durability_sqlite" },
-    { name = "without-env", editable = "packages/without_env" },
     { name = "without-html", editable = "packages/without_html" },
     { name = "without-http", editable = "packages/without_http" },
     { name = "without-logging", editable = "packages/without_logging" },
     { name = "without-markdown", editable = "packages/without_markdown" },
     { name = "without-site", editable = "packages/without_site" },
     { name = "without-streams", editable = "packages/without_streams" },
+    { name = "without-subprocess", editable = "packages/without_subprocess" },
+    { name = "without-watch", editable = "packages/without_watch" },
     { name = "without-web", editable = "packages/without_web" },
 ]
 
@@ -2886,6 +2903,7 @@ requires-dist = [
 dev = [
     { name = "benchmarks", editable = "packages/benchmarks" },
     { name = "cogapp", specifier = ">=3.4" },
+    { name = "coverage-conditional-plugin", specifier = ">=0.9.0" },
     { name = "hypothesis", specifier = ">=6.165.2" },
     { name = "integration", editable = "packages/integration" },
     { name = "mutmut", specifier = ">=3.7.0" },

@@ -2,11 +2,55 @@
 
 ## Unreleased
 
+### Added
+
+- **`without-watch`**, a new package: a file watcher on the operating systems' own
+  interfaces through `ctypes` (inotify on Linux, FSEvents on macOS,
+  `ReadDirectoryChangesW` on Windows), with no compiled extension. `watch(*roots)` is an
+  async generator of `frozenset[Change]` batches: first the tree as it stands, every
+  path `ADDED`, then the net difference after each settled burst, at absolute paths
+  spelled under the roots as given. A platform's reports are only hints of where to
+  look; a snapshot of the tree, re-stated at each hinted path, decides what changed, so
+  renames, overflows, and case-insensitive spellings need no code per platform.
+  `polling(every)` is the backend for a filesystem that never notifies. By default
+  `watch` prunes `CONVENTIONAL` (version control, virtual environments, tool caches,
+  editor temporaries) and `gitignored` (every ignore file git would apply to each root,
+  matched with `pathspec`); `named`, `matching`, `any_of`, and `nothing` compose others.
+  The `cli` extra installs the `without-watch` command, which runs a command and reruns
+  it, child processes and all, on each change (`without-watch --select '*.py' -- python
+  build.py`).
+- **`without-subprocess`**, a new package: `spawned(command, stop=Stop(...))` runs a
+  command in a process group of its own (plus a kill-on-close Job Object on Windows) and,
+  on leaving the block by any path, signals the whole group, waits out the grace for its
+  first process, and kills whatever is left, so a command's children never outlive it.
+  `restarting(command, triggers)` starts the command on each trigger, stopping the run in
+  hand first, and yields an `Exited(returncode, stopped)` as each run ends;
+  `interactive=True` hands each run the terminal on POSIX. It runs on the stdlib event
+  loop only, since uvloop rejects `process_group`.
+- **`without-streams`**: `debounce(source, quiet=..., max_wait=..., max_items=...)`
+  yields each burst of items once the source has been quiet for `quiet`, `max_wait` has
+  passed since the burst began, or it holds `max_items`, collected into whatever `into`
+  makes (a `list` by default). All three bounds are required.
+
 ### Changed
 
 - **`without-markdown`** requires mdit-py-plugins 0.7 or later. Its `attrs_plugin` and
   `attrs_block_plugin`, for a parser that enables them, now drop event-handler
   attributes and URLs markdown-it refuses by default.
+- **`without-site`**: the development server watches with `without-watch` in place of
+  `watchfiles`, which the `dev` extra no longer installs, and builds on the watch's first
+  batch rather than before watching, so a file saved during the first build is rebuilt.
+
+### Removed
+
+- **`without-configmap`** and **`without-env`** are removed from the workspace and
+  receive no further releases; their published versions stay installable. Each wrapped
+  choices that belong to the caller (`watchfiles`, PyYAML, `pydantic-settings`, a file
+  layout). In place of `watch_config`, the `without-watch` guide carries the
+  mounted-config recipe: `parse(mount)` once per `watch(mount)` batch, sampled as a
+  `Context`, watching the mount directory so the kubelet's `..data` symlink swap is
+  seen. In place of `EnvContext`, pass the settings value itself (`Settings()`), or
+  write a three-line `Context` whose `current()` returns it.
 
 ### Fixed
 

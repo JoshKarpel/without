@@ -15,6 +15,8 @@ from without_streams.wiring import Sample
 from without_streams.wiring import close_stream
 from without_streams.wiring import collect
 from without_streams.wiring import compose
+from without_streams.wiring import deadline
+from without_streams.wiring import debounce
 from without_streams.wiring import offload
 from without_streams.wiring import sample
 from without_streams.wiring import spool
@@ -37,6 +39,8 @@ __all__ = [
     "close_stream",
     "collect",
     "compose",
+    "deadline",
+    "debounce",
     "from_filter",
     "from_fold",
     "from_map",

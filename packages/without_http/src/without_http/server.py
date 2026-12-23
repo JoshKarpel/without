@@ -1016,8 +1016,8 @@ async def serving(
     flight. Raise it for large responses to slow clients, lower it for a tighter
     shutdown.
 
-    Tune all of these at your composition root, e.g. from a settings value parsed by
-    `without_env.EnvContext`, rather than reaching for the environment here.
+    Tune all of these at your composition root, e.g. from a settings value parsed once
+    from the environment, rather than reaching for the environment here.
 
     Over TLS, every scope carries the
     [`tls` extension](https://asgi.readthedocs.io/en/latest/specs/tls.html) with the

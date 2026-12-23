@@ -179,6 +179,22 @@ class TestSources:
         # fails somewhere far away from the cause.
         assert capture.stdout == "from-file"
 
+    async def test_an_absent_file_source_falls_through_to_the_next_source(self) -> None:
+        mount = Path("/run/secrets/missing")
+        secret = option("--token", once(STR), sources=(FromFile(mount), FromEnv("TOKEN")))
+
+        @command("show", secret)
+        async def show(state: Streams, token: str) -> int:
+            state.stdout.write(token)
+            return 0
+
+        app = group("app", commands=(show,))
+        capture = Streams.captured()
+        outcome = parse_argv(app, argv=["show"], env={"TOKEN": "from-env"}, files={})
+        assert isinstance(outcome, Bound)
+        await outcome.action(capture.streams)
+        assert capture.stdout == "from-env"
+
     async def test_a_file_source_can_keep_its_trailing_whitespace(self) -> None:
         mount = Path("/run/secrets/blob")
         blob = option("--blob", once(STR), sources=(FromFile(mount, strip=False),))
@@ -417,6 +433,10 @@ class TestCardinalities:
         ("argv", "message"),
         [
             (["--endpoint", "a", "--endpoint", "b", "show"], "--endpoint: expected at most one value, got 2"),
+            (
+                ["db", "--dsn", "d", "migrate", "--to", "3", "--to", "4", "--to", "5"],
+                "--to: expected at most one value, got 3",
+            ),
         ],
     )
     async def test_a_repeated_singleton_is_rejected(self, argv: list[str], message: str) -> None:

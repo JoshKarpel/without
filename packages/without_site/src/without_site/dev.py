@@ -29,7 +29,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NoReturn
 
-from watchfiles import awatch
 from without_asgi import ASGIApp
 from without_asgi import Event
 from without_asgi import HttpHandler
@@ -63,6 +62,7 @@ from without_streams import Sample
 from without_streams import Stream
 from without_streams import sample
 from without_streams import stream_from_iterable
+from without_watch import watch
 
 from without_site.compress import BUILD_COMPRESSORS
 from without_site.files import diff
@@ -129,8 +129,9 @@ events.addEventListener("failed", (event) => {{
 # Every site this serves, as a function from nothing to its files.
 type Site = Callable[[], Mapping[str, bytes]]
 
-# The batches of changed paths under the watched roots, one batch per settled burst of
-# edits. Injectable, so a test can say which files changed without touching any.
+# The batches of changed paths under the watched roots: first the tree as it stands, then
+# one batch per settled burst of edits. Injectable, so a test can say which files changed
+# without touching any.
 type Changes = Callable[[Sequence[Path]], Stream[frozenset[Path]]]
 
 NO_ASSETS = Inventory(assets=frozendict({}))
@@ -238,9 +239,12 @@ def content_id(build_id: str, files: Mapping[str, bytes], previous: Build | None
 
 
 async def watched(roots: Sequence[Path]) -> AsyncIterator[frozenset[Path]]:
-    """Each settled batch of changes under `roots`, as `watchfiles` reports them."""
-    async for batch in awatch(*roots):  # pragma: no branch - with no stop event, the watch never ends
-        yield frozenset(Path(path) for _, path in batch)
+    """
+    The paths under `roots` as they stand, then those in each settled batch of changes,
+    as `without_watch.watch` reports them.
+    """
+    async for batch in watch(*roots):  # pragma: no branch - the watch never ends on its own
+        yield frozenset(change.path for change in batch)
 
 
 async def build(site: Site, directory: Path, build_id: str, layout: Layout, previous: Build | None) -> Build:
@@ -285,7 +289,12 @@ async def builds(
     changes: Changes,
 ) -> AsyncIterator[Build]:
     """
-    The first build, then a rebuild after each batch of changes under `roots`.
+    A build for each batch of changes under `roots`, the first of which is the tree as
+    it stands.
+
+    Building on the first batch rather than before watching is what makes an edit made
+    during a build land in the next batch, the first build's included, whether or not
+    the build had read that file yet.
 
     Each build is written to a directory of its own under `output`, so a request still
     reading the previous one is not cut short; once a build succeeds, only it and the
@@ -293,13 +302,9 @@ async def builds(
     """
     session = secrets.token_hex(4)
     kept: list[Path] = []
+    latest: Build | None = None
     number = 0
-    latest = await build(site, output / "0", f"{session}-0", layout, None)
-    if latest.error is None:
-        kept.append(output / "0")
-    yield latest
     async for _ in changes(roots):
-        number += 1
         directory = output / str(number)
         latest = await build(site, directory, f"{session}-{number}", layout, latest)
         if latest.error is None:
@@ -307,6 +312,7 @@ async def builds(
             while len(kept) > 2:
                 await asyncio.to_thread(shutil.rmtree, kept.pop(0))
         yield latest
+        number += 1
 
 
 async def reload_events(current: Sample[Build]) -> AsyncIterator[ServerSentEvent]:
@@ -426,7 +432,7 @@ async def develop(
     the process on a code change instead, from outside it:
 
     ```console
-    $ watchfiles --filter python 'python build.py' .
+    $ without-watch --select '*.py' -- python build.py
     ```
 
     A build is written to a temporary directory and served the way a static host

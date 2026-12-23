@@ -89,12 +89,6 @@ nav:
   - without-streams:
       - without-streams/index.md
       - Reference: without-streams/reference.md
-  - without-env:
-      - without-env/index.md
-      - Reference: without-env/reference.md
-  - without-configmap:
-      - without-configmap/index.md
-      - Reference: without-configmap/reference.md
   - without-asgi:
       - without-asgi/index.md
       - without-asgi/sse.md
@@ -122,6 +116,12 @@ nav:
   - without-site:
       - without-site/index.md
       - Reference: without-site/reference.md
+  - without-watch:
+      - without-watch/index.md
+      - Reference: without-watch/reference.md
+  - without-subprocess:
+      - without-subprocess/index.md
+      - Reference: without-subprocess/reference.md
   - without-dag:
       - without-dag/index.md
       - Reference: without-dag/reference.md

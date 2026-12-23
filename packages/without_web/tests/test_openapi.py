@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+import pytest
 from without_asgi import HttpScope
 from without_asgi import Response
 from without_web import INT
@@ -105,6 +106,13 @@ def test_openapi_resolves_a_type_through_the_injected_schema_for() -> None:
         "requestBody": {"content": {"application/json": {"schema": {"type": "object", "title": "_Payload"}}}},
         "responses": {},
     }
+
+
+def test_openapi_refuses_a_type_reference_when_no_schema_for_is_given() -> None:
+    described = describe(RouteSpec(request_body=Body("application/json", Single(_Payload))))(_fallback)
+    router: Router[object] = Router(routes=(route("/typed", post=described),), fallback=_fallback)
+    with pytest.raises(TypeError, match=r"^no schema_for provided to resolve <class '.*_Payload'>; pass schema_for="):
+        openapi(router)
 
 
 def test_openapi_renders_a_sequence_body_as_item_schema() -> None:

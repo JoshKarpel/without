@@ -39,8 +39,9 @@ machine, or pytest run directly), so `-m "not compose"` opts out up front.
 `transform` is a text-transform service built on the `without-asgi` adapters.
 `POST /transform` reads the request body, uppercases/lowercases/title-cases it
 per a `?mode=` query override, and caps the size, with the default mode and the
-limit both from a `without-configmap` `Context`. Each HTTP request and WebSocket
-connection snapshots the config the moment it arrives, so a ConfigMap reload takes
+limit both from a `Context` that `mounted.reparsed` keeps current from a mounted
+directory. Each HTTP request and WebSocket
+connection snapshots the config the moment it arrives, so a reload takes
 effect on the next one rather than changing an open connection mid-flight (`GET
 /modes` reports the current values, and a WebSocket `/stream` transforms each text
 frame with its connect-time snapshot). It shows the
@@ -65,8 +66,8 @@ is correct) when it does not.
 
 `transform.cli` is a second shell over the *same* core, to make the portability
 claim concrete. It reads lines from stdin and prints each one transformed,
-drawing its config from a `without-env` `Context` rather than a ConfigMap and its
-default mode and prompt prefix from the environment. The core and its
+taking its default mode and prompt prefix from settings parsed once from the
+environment rather than from a reloading mount. The core and its
 `TransformConfig` are unchanged between the two shells: only the I/O at the edge
 and the config source differ, which is the narrow-waist payoff the project is
 chasing.
@@ -99,7 +100,7 @@ to bytes, precompressed copies included. It is written in the three phases the
 `without-site` guide describes, each a function of its own (`parse_sources`,
 `build_site`, `encode_site`), so the site benchmark can time them apart, and
 `just blog` serves it with `without-site`'s development server, restarted by
-`watchfiles` when any package's code changes.
+the `without-watch` command when any package's code changes.
 `blog.parse` turns each markdown post into a typed `Post`: front matter is parsed by
 pydantic, and the post's own converter resolves `post:slug` links to URLs as it
 converts. `blog.build` turns posts into page trees and an Atom feed through `atom_feed`.

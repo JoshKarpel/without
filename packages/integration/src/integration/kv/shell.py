@@ -42,7 +42,6 @@ from datetime import timedelta
 from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
 from without_async import timeout
-from without_streams import Context
 from without_streams import Fold
 from without_streams import Processor
 from without_streams import Transition
@@ -67,11 +66,10 @@ class ServeConfig(BaseSettings):
     """
     How the line server binds and shuts down, parsed from the environment.
 
-    A `without` `Context` carries this into `serve`: the transport reads its
-    knobs from `config.current()` rather than taking a fistful of keyword
-    arguments, so the same server can be driven by env-backed config in
-    production (`EnvContext.load(ServeConfig)`) or a fixed value in a test
-    (`EnvContext(settings=ServeConfig(...))`) without changing its signature.
+    One value carries this into `serve`, rather than a fistful of keyword
+    arguments, so the same server runs on `ServeConfig()` read from the
+    environment in production or on a value built in a test without changing its
+    signature. It is read once, at startup: a change takes a restart.
     """
 
     model_config = SettingsConfigDict(env_prefix="KV_")
@@ -103,7 +101,7 @@ async def serve[In, Out](
     consumer: Fold[Connected[In, Out], object],
     make_session: MakeSession[In, Out],
     *,
-    config: Context[ServeConfig],
+    settings: ServeConfig,
 ) -> AsyncIterator[asyncio.Server]:
     """
     Run a TCP line server: a shared serial `consumer` plus a `make_session` per connection.
@@ -115,9 +113,9 @@ async def serve[In, Out](
     connection's `ask` (the round trip to the consumer), builds the
     `Processor[str, str]` mapping its inbound lines to outbound lines, owning the
     protocol codec plus any connection-scoped state. The transport itself touches
-    only bytes and sockets. Binding and shutdown knobs come from `config` (a
-    `Context`); `port` 0 lets the OS choose and the chosen address is on the
-    yielded server's `sockets`.
+    only bytes and sockets. Binding and shutdown knobs come from `settings`;
+    `port` 0 lets the OS choose and the chosen address is on the yielded
+    server's `sockets`.
 
     Each connection runs its session over its own line stream, so the connection
     ends naturally when the client hangs up: EOF ends the stream, the session's
@@ -144,7 +142,6 @@ async def serve[In, Out](
     step), so shutdown always terminates in roughly `drain_timeout` without
     leaking a task.
     """
-    settings = config.current()
     inbox: asyncio.Queue[Connected[In, Out]] = asyncio.Queue(maxsize=settings.max_pending)
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

@@ -15,13 +15,15 @@
 # `next` never parks the loop. `offload` is its counterpart in the other
 # direction: a blocking *consumer* on one thread, fed by an async `Sink`.
 # `stream_from_iterable` (from a fixed iterable) and `collect` (drain to a list)
-# are the in-memory source and terminal at that edge.
+# are the in-memory source and terminal at that edge. `debounce` batches a stream
+# in time, yielding each burst once the source goes quiet or the burst hits a bound.
 
 from __future__ import annotations
 
 import asyncio
 import queue
 import threading
+import time
 from collections.abc import AsyncGenerator
 from collections.abc import AsyncIterator
 from collections.abc import Awaitable
@@ -29,6 +31,7 @@ from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterable
 from collections.abc import Iterator
+from collections.abc import Sized
 from contextlib import asynccontextmanager
 from contextlib import suppress
 from dataclasses import dataclass
@@ -162,6 +165,203 @@ async def spool[T](source: Stream[T], ahead: int) -> AsyncIterator[T]:
     async with background_task(pump()):
         async for item in stream_from_queue(queue):
             yield item
+
+
+def deadline(started: float, latest: float, *, quiet: timedelta, max_wait: timedelta) -> float:
+    """
+    When a burst that began at `started` and last grew at `latest` ends, if nothing else arrives.
+
+    The pure half of `debounce`: the earlier of `quiet` after the latest arrival and
+    `max_wait` after the first, in the same units as the two instants.
+    """
+    return min(latest + quiet.total_seconds(), started + max_wait.total_seconds())
+
+
+@overload
+def debounce[T](
+    source: Stream[T],
+    *,
+    quiet: timedelta,
+    max_wait: timedelta,
+    max_items: int,
+    clock: Callable[[], float] = ...,
+) -> AsyncGenerator[list[T]]: ...
+
+
+@overload
+def debounce[T, B: Sized](
+    source: Stream[T],
+    *,
+    quiet: timedelta,
+    max_wait: timedelta,
+    max_items: int,
+    into: Callable[[], B],
+    add: Callable[[B, T], object],
+    clock: Callable[[], float] = ...,
+) -> AsyncGenerator[B]: ...
+
+
+def debounce(
+    source: Stream[object],
+    *,
+    quiet: timedelta,
+    max_wait: timedelta,
+    max_items: int,
+    into: Callable[[], Sized] = list,
+    add: Callable[..., object] = list.append,
+    clock: Callable[[], float] = time.monotonic,
+) -> AsyncGenerator[Sized]:
+    """
+    Every item of each burst from `source`, collected `into` a fresh collection, once the
+    source has been quiet for `quiet`, `max_wait` has passed since the burst began, or the
+    collection holds `max_items`, whichever comes first.
+
+    A burst of activity (a `git checkout` touching hundreds of files, an editor's
+    write-rename-chmod) usually wants handling once rather than once per item, and when a
+    burst ends is a decision about time with nothing specific to what the items are. The
+    name follows [lodash's `debounce`](https://lodash.com/docs/4.17.15#debounce), whose
+    `maxWait` it also borrows, with one difference: lodash and RxJS's `debounceTime` keep
+    only a burst's last item, and this keeps all of them, which the default `list` makes
+    `burst[-1]` away.
+
+    All three bounds are REQUIRED, with no defaults. Without `max_wait`, a trickle faster
+    than `quiet` never ends a burst; without `max_items`, a burst's memory is bounded only
+    by time. Like `spool`'s `ahead`, the bound is the caller's decision, and `max_items`
+    below 1 is a `ValueError`.
+
+    `into` makes each burst's collection and `add` puts one item in it, defaulting to a
+    `list`. A `set` (`into=set, add=set.add`) suits items that repeat and whose order
+    means nothing: `max_items` counts what the collection holds (`len`), so a set's bound
+    counts distinct items. Each collection is yielded and never touched again, so the
+    caller owns it and nothing is copied.
+
+    It pulls one item at a time and starts a pull only when it wants the item, so a full
+    burst is yielded with nothing pulled ahead and backpressure reaches the source with
+    no queue in between. A burst that ends on time keeps the one pull it started, for
+    the next burst, rather than cancelling it, since cancelling a pending `anext` closes
+    an async generator. An idle source costs nothing: no timer runs between bursts. When the source
+    ends or raises, the burst in hand is yielded first, and the end or the error follows.
+    Closing the stream cancels the pull in flight and waits for it, so the source's own
+    cleanup has run by the time this is closed.
+
+    Every pull runs in one task of its own, started on the first pull, so a source that
+    holds a task-bound scope across its yields (an `asyncio.timeout`, a `TaskGroup`) sees
+    one task throughout, as it would under a plain `async for`.
+
+    `clock` is the monotonic clock the deadlines are read from, in seconds, for a test
+    that wants to end a burst without waiting one out.
+    """
+    if max_items < 1:
+        raise ValueError(f"max_items must be at least 1, but got {max_items}")
+    return bursts(source, quiet=quiet, max_wait=max_wait, max_items=max_items, into=into, add=add, clock=clock)
+
+
+async def bursts[T, B: Sized](
+    source: Stream[T],
+    *,
+    quiet: timedelta,
+    max_wait: timedelta,
+    max_items: int,
+    into: Callable[[], B],
+    add: Callable[[B, T], object],
+    clock: Callable[[], float],
+) -> AsyncGenerator[B]:
+    """`debounce` once its arguments are checked, as a generator so they are checked at the call."""
+    puller = Puller.start(aiter(source))
+    # The pull in flight, if any. A burst that ends on time leaves its pull here for the
+    # next burst rather than cancelling it, and a source's end or error waits here to be
+    # raised once the burst in hand has been yielded.
+    pending: asyncio.Future[T] | None = None
+    try:
+        while True:
+            if pending is None:
+                pending = puller.pull()
+            try:
+                first = await pending
+            except StopAsyncIteration:
+                return
+            pending = None
+            burst = into()
+            add(burst, first)
+            started = latest = clock()
+            while len(burst) < max_items:
+                # `asyncio.wait` with no time left still returns an item that is ready, so a
+                # passed deadline is checked here rather than left to the timeout.
+                remaining = deadline(started, latest, quiet=quiet, max_wait=max_wait) - clock()
+                if remaining <= 0:
+                    break
+                pending = puller.pull()
+                done, _ = await asyncio.wait({pending}, timeout=remaining)
+                if not done or pending.exception() is not None:
+                    break
+                add(burst, pending.result())
+                latest = clock()
+                pending = None
+            yield burst
+    finally:
+        await puller.stop()
+        # An end or error the source reached that no burst raised, marked retrieved so
+        # asyncio does not report it as lost.
+        if pending is not None and pending.done() and not pending.cancelled():
+            pending.exception()
+
+
+@dataclass(frozen=True, slots=True)
+class Puller[T]:
+    """
+    The one task `debounce` runs every `anext` of its source in, one pull per request.
+
+    A pull per task would enter a source's `asyncio.timeout` or `TaskGroup` in one task
+    and run the rest of its body in others, where the timeout cancels a finished task and
+    never fires. Stopping cancels the pull in flight, which closes the source the way
+    cancelling its consumer would, and waits for its cleanup.
+    """
+
+    requests: asyncio.Queue[asyncio.Future[T]]
+    task: asyncio.Task[None]
+
+    @classmethod
+    def start(cls, iterator: AsyncIterator[T]) -> Puller[T]:
+        requests: asyncio.Queue[asyncio.Future[T]] = asyncio.Queue()
+        return cls(requests=requests, task=asyncio.create_task(drive(iterator, requests)))
+
+    def pull(self) -> asyncio.Future[T]:
+        """A future for the source's next item, or for its end or error."""
+        future: asyncio.Future[T] = asyncio.get_running_loop().create_future()
+        self.requests.put_nowait(future)
+        return future
+
+    async def stop(self) -> None:
+        self.task.cancel()
+        with suppress(asyncio.CancelledError):
+            await self.task
+
+
+async def drive[T](iterator: AsyncIterator[T], requests: asyncio.Queue[asyncio.Future[T]]) -> None:
+    """
+    Answer each request with the source's next item, until the source ends or raises,
+    which answers the request that reached it.
+
+    A request is only ever cancelled by its consumer being cancelled while awaiting it,
+    and `debounce` then stops this task in the same step, before it can resume: the
+    `Puller.stop` has to stay in the consumer's `finally`, or an answer could land on a
+    cancelled future.
+    """
+    while True:
+        future = await requests.get()
+        try:
+            item = await anext(iterator)
+        except Exception as error:  # noqa: BLE001 - handed to the consumer, who raises it; the end is an answer too
+            future.set_exception(error)
+            return
+        except BaseException as error:
+            # A source that raises `CancelledError` of its own accord ends this task too, and
+            # a request left unanswered would hold its consumer forever. A request already
+            # done is one its cancelled consumer cancelled, with nobody left to answer.
+            if not future.done():
+                future.set_exception(error)
+            raise
+        future.set_result(item)
 
 
 @dataclass(frozen=True, slots=True)
