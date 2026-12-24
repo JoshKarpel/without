@@ -13,6 +13,8 @@ import trustme
 from without_asgi import RawScope
 from without_asgi import Receive
 from without_asgi import Send
+from without_async import sleep_forever
+from without_async.testing import yield_once
 from without_http import ConnectionPool
 from without_http import add_headers
 from without_http import request
@@ -260,6 +262,44 @@ async def test_h2_abandoning_a_bidi_body_cancels_the_parked_sender() -> None:
         with pytest.raises(asyncio.CancelledError):
             await send_task
         assert conn._streams == {}  # and the stream was reset
+
+
+async def test_h2_a_cancellation_while_the_sender_is_torn_down_still_resets_the_stream() -> None:
+    async def body() -> AsyncIterator[bytes]:
+        yield b"first"
+        try:
+            await sleep_forever()
+        finally:
+            caller.cancel()  # the caller is waiting for this teardown to finish
+
+    async def exchange(pool: ConnectionPool, url: str) -> None:
+        async with request(pool, "POST", url, body=body()) as (head, received):
+            assert head.status == 200
+            assert await anext(aiter(received)) == b"FIRST"
+
+    async with serving(bidi_echo_app) as server, ConnectionPool(force_http2_cleartext=True) as pool:
+        url = f"http://{HOST}:{server.port}/bidi"
+        caller = asyncio.create_task(exchange(pool, url))
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert pool._h2[_origin(urlsplit(url))]._streams == {}
+
+
+async def test_cancelling_the_pools_close_still_closes_every_connection() -> None:
+    async with serving(tagged_echo_app) as first, serving(tagged_echo_app) as second:
+        pool = ConnectionPool(force_http2_cleartext=True)
+        for server in (first, second):
+            async with request(pool, "GET", f"http://{HOST}:{server.port}/items") as (head, _body):
+                assert head.status == 200
+        connections = list(pool._h2.values())
+
+        closing = asyncio.create_task(pool.aclose())
+        await yield_once()  # the close is waiting for one connection's read loop to end
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        assert [connection._writer.transport.is_closing() for connection in connections] == [True, True]
 
 
 async def test_h2_a_request_body_error_after_the_head_resets_the_stream() -> None:

@@ -86,7 +86,9 @@
 
 - **`without-async`**: `cancel_futures`, and leaving a `background_task` block, propagate
   a cancellation of the caller that arrives while they wait, where they swallowed it and
-  the caller carried on.
+  the caller carried on. Cleanup that follows `cancel_futures` belongs in a `finally`.
+- **`without-http`**: cancelling a `ConnectionPool` while it closes no longer leaves its
+  remaining idle connections open.
 - **`without-markdown`**: a link or image with a bare `www.` URL in its text (such as
   `see [www.example.com](https://example.com)`) no longer hangs the converter. The
   loop was in the autolink plugin

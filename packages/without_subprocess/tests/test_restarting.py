@@ -8,6 +8,7 @@ from dataclasses import field
 from datetime import timedelta
 
 import pytest
+from without_async.testing import yield_once
 from without_subprocess import Exited
 from without_subprocess import Stop
 from without_subprocess import restarting
@@ -180,6 +181,25 @@ async def test_the_terminal_is_taken_back_from_a_run_that_is_stopped() -> None:
         triggers.put_nowait(END)
         assert await first == Exited(returncode=0, stopped=True)
         assert [exited async for exited in exits] == []
+    assert [call for call, _ in terminal.calls] == ["hand", "take back"]
+
+
+async def test_the_terminal_is_taken_back_however_often_the_consumer_is_cancelled() -> None:
+    triggers: asyncio.Queue[object] = asyncio.Queue()
+    terminal = RecordingTerminal()
+    async with reporting() as reports:
+
+        async def consume() -> None:
+            async for _ in runs(reports.command("handles"), queued(triggers), Stop(), terminal):
+                pass  # pragma: no cover - the run is cancelled before it ends
+
+        triggers.put_nowait("a change")
+        consumer = asyncio.create_task(consume())
+        await reports.expect("ready")
+        while not consumer.done():
+            consumer.cancel()  # on every turn, so one lands in each wait of the teardown
+            await yield_once()
+    assert consumer.cancelled()
     assert [call for call, _ in terminal.calls] == ["hand", "take back"]
 
 

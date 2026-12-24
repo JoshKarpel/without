@@ -142,5 +142,8 @@ async def watch(
     finally:
         # A consumer that stops reading closes this generator; the backend's watches and
         # tasks go with it now rather than whenever the loop finalizes the generators.
-        await bursts.aclose()
-        await close_stream(hints)
+        # A cancellation that arrives during the first close still has to reach the second.
+        try:
+            await bursts.aclose()
+        finally:
+            await close_stream(hints)

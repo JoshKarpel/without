@@ -1,9 +1,11 @@
 import asyncio
+import gc
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import timedelta
 
 import pytest
+from without_async import sleep_forever
 from without_async.testing import yield_once
 from without_streams import collect
 from without_streams import deadline
@@ -208,6 +210,34 @@ async def test_an_error_never_raised_is_marked_retrieved_on_close() -> None:
 
     assert await anext(bursts) == [4]
     await bursts.aclose()
+
+
+async def test_an_error_is_marked_retrieved_when_the_close_is_cancelled() -> None:
+    reported: list[dict[str, object]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, context: reported.append(context))
+
+    async def close_and_cancel() -> None:
+        async def failing() -> AsyncIterator[int]:
+            yield 4
+            try:
+                await sleep_forever()
+            finally:
+                closing.cancel()  # the close is waiting for this cleanup to finish
+                raise RuntimeError("never raised")
+
+        bursts = debounce(failing(), quiet=timedelta(milliseconds=1), max_wait=LONG, max_items=10)
+        assert await anext(bursts) == [4]
+
+        closing = asyncio.ensure_future(bursts.aclose())
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+    await close_and_cancel()
+    # asyncio reports a lost error when its future is collected. The cancellation's traceback
+    # refers to that future, and is held until the turn it resumed this task in is over.
+    await yield_once()
+    gc.collect()
+    assert reported == []
 
 
 def test_max_items_below_one_is_refused_at_the_call() -> None:

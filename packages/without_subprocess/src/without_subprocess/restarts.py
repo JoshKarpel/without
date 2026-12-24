@@ -133,10 +133,13 @@ async def run(
             await until(pending, pumping, ending)
             ended = ending.done()
         finally:
-            # The terminal comes back before the stop, so a Ctrl+C during the grace reaches this process.
-            await cancel_futures([ending])
-            if terminal is not None:
-                terminal.take_back()
+            # The terminal comes back before the stop, so a Ctrl+C during the grace reaches this process,
+            # and it comes back even when another cancellation arrives during this wait.
+            try:
+                await cancel_futures([ending])
+            finally:
+                if terminal is not None:
+                    terminal.take_back()
     return Exited(returncode=await process.wait(), stopped=not ended)
 
 

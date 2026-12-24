@@ -300,11 +300,13 @@ async def bursts[T, B: Sized](
                 pending = None
             yield burst
     finally:
-        await puller.stop()
-        # An end or error the source reached that no burst raised, marked retrieved so
-        # asyncio does not report it as lost.
-        if pending is not None and pending.done() and not pending.cancelled():
-            pending.exception()
+        try:
+            await puller.stop()
+        finally:
+            # An end or error the source reached that no burst raised, marked retrieved so
+            # asyncio does not report it as lost.
+            if pending is not None and pending.done() and not pending.cancelled():
+                pending.exception()
 
 
 @dataclass(frozen=True, slots=True)

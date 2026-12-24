@@ -86,7 +86,8 @@ async def cancel_futures[T](futures: Iterable[asyncio.Future[T] | None]) -> None
     running when the set can contain both.
 
     A cancellation of the caller while it waits here cancels the future it is waiting on
-    once more, and propagates once every future has been awaited.
+    once more, and propagates once every future has been awaited. So cleanup that has to
+    follow this call belongs in a `finally` around it.
     """
     caller = asyncio.current_task()
     if caller is None:  # pragma: no cover - a coroutine that awaits a future is always in a task
