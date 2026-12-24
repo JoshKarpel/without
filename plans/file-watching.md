@@ -606,6 +606,9 @@ It holds:
   kills the group whether or not the leader has exited,
   and reaps the child, so nothing still in the group outlives the block.
   The stop is shielded, and a second cancellation (a second Ctrl+C) skips to the kill.
+  A command that can't be started raises `NotStarted`,
+  a type of its own so that a watch failing with an `OSError` inside `restarting`
+  isn't taken for it.
 - `restarting(command, triggers, stop=..., interactive=False)`, built on `spawned`,
   which starts the command on each trigger, stopping the run in hand first,
   and yields an `Exited(returncode, stopped)` each time a run ends,
@@ -934,6 +937,10 @@ class Stop:
 
     signal: int = DEFAULT_SIGNAL  # SIGINT on POSIX, CTRL_BREAK_EVENT on Windows
     grace: timedelta = timedelta(seconds=5)
+
+
+class NotStarted(OSError):
+    """A command that never ran, with the reason's `errno` and `strerror`, and the program as its `filename`."""
 
 
 @dataclass(frozen=True, slots=True)
