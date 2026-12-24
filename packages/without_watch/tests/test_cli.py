@@ -223,8 +223,11 @@ def test_a_command_that_cannot_be_executed_is_reported_and_exits_126(
 def test_a_watch_that_fails_is_not_reported_as_the_command_failing(tmp_path: Path) -> None:  # pragma: posix only
     unreadable = tmp_path / "unreadable"
     unreadable.mkdir(mode=0o000)
-    with pytest.raises(PermissionError, match="unreadable"):
-        main(["--path", str(tmp_path), "--no-gitignore", "--", "a-command-that-does-not-exist"])
+    try:
+        with pytest.raises(PermissionError, match="unreadable"):
+            main(["--path", str(tmp_path), "--no-gitignore", "--", "a-command-that-does-not-exist"])
+    finally:
+        unreadable.chmod(0o700)  # so pytest can remove it
 
 
 # Sends this process `SIGINT` from the run, the way a terminal's Ctrl+C reaches every process in its group.
