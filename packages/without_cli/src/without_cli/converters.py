@@ -88,10 +88,10 @@ def choice[E: Enum](enum: type[E]) -> Converter[E]:
     is the single place its members, their spellings, and the way `--help` and a
     rejection name them are declared.
     """
-    metavar = f"[{'|'.join(str(member.value) for member in enum)}]"
     by_value = {str(member.value): member for member in enum}
     if len(by_value) != len(tuple(enum)):
         raise ValueError(f"{enum.__name__} has two members whose values are spelled the same on a command line")
+    metavar = f"[{'|'.join(by_value)}]"
 
     def parse(raw: str) -> E:
         try:

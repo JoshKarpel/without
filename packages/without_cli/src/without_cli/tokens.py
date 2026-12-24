@@ -8,6 +8,7 @@ from typing import Generic
 from typing import TypeVar
 from typing import overload
 
+from without_cli.converters import INT
 from without_cli.converters import Converter
 from without_cli.converters import parse_boolean
 from without_cli.sources import Source
@@ -267,7 +268,7 @@ def _converting[V](converter: Converter[V]) -> Callable[[str], V]:
 
 
 def _total(values: tuple[str, ...]) -> int:
-    return sum(int(value) for value in values)
+    return sum(INT.parse(value) for value in values)
 
 
 def _parsed[X, V](parameter: str, parse: Callable[[X], V], value: X) -> V:

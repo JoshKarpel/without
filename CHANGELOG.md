@@ -46,7 +46,8 @@
 - **`without-cli`**: a `ValueError` from a converter reaches the user with its own
   message, where it was replaced with `expected METAVAR, got 'value'`. The shipped
   converters word their rejections that way themselves, except that `BOOL` now says
-  `expected a boolean`. A converter of your own over a standard library parser, such as
+  `expected a boolean`. A `count` read from a source rejects a value the way `INT` does.
+  A converter of your own over a standard library parser, such as
   `Converter("PORT", int)`, now shows that parser's message: call `INT.parse` in it, or
   raise a message of your own.
 - **`without-markdown`** requires mdit-py-plugins 0.7 or later. Its `attrs_plugin` and

@@ -202,7 +202,7 @@ def openapi[T](
         item = paths.setdefault(template, {})
         path_params = _path_parameters(segments, schema_for)  # pragma: no mutate - schema_for unused there
         for method, endpoint in leaf.methods.items():
-            spec = _description(endpoint) or RouteSpec()
+            spec = _description(endpoint)
             named = f"{method} {template}"
             _check_declared(spec.security, schemes, named)
             if spec.operation_id and (first := operations.setdefault(spec.operation_id, named)) != named:
@@ -256,18 +256,20 @@ def _path_parameters(segments: tuple[Segment, ...], schema_for: SchemaFor) -> li
     return parameters
 
 
-def _description(endpoint: object) -> RouteSpec | None:
+def _description(endpoint: object) -> RouteSpec:
     match endpoint:
         case _Behind(inner, _):
             return _description(inner)
         case Describable():
             return endpoint.describe()
         case _:
-            return None
+            return RouteSpec()
 
 
 def _operation(spec: RouteSpec, path_params: list[dict[str, object]], schema_for: SchemaFor) -> dict[str, object]:
-    operation: dict[str, object] = {"responses": {}}
+    operation: dict[str, object] = {
+        "responses": {str(status): _response(response, schema_for) for status, response in spec.responses.items()}
+    }
     parameters = list(path_params)
     if spec.summary:
         operation["summary"] = spec.summary
@@ -285,9 +287,6 @@ def _operation(spec: RouteSpec, path_params: list[dict[str, object]], schema_for
         operation["parameters"] = parameters
     if spec.request_body is not None:
         operation["requestBody"] = {"content": _content(spec.request_body, schema_for)}
-    operation["responses"] = {
-        str(status): _response(response, schema_for) for status, response in spec.responses.items()
-    }
     return operation
 
 

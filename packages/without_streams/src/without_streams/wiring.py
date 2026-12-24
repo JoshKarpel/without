@@ -300,13 +300,7 @@ async def bursts[T, B: Sized](
                 pending = None
             yield burst
     finally:
-        try:
-            await puller.stop()
-        finally:
-            # An end or error the source reached that no burst raised, marked retrieved so
-            # asyncio does not report it as lost.
-            if pending is not None and pending.done() and not pending.cancelled():
-                pending.exception()
+        await puller.stop()
 
 
 @dataclass(frozen=True, slots=True)
@@ -352,18 +346,28 @@ async def drive[T](iterator: AsyncIterator[T], requests: asyncio.Queue[asyncio.F
         try:
             item = await anext(iterator)
         except Exception as error:  # noqa: BLE001 - handed to the consumer, who raises it; the end is an answer too
-            if not future.done():
-                future.set_exception(error)
+            refuse(future, error)
             return
         except BaseException as error:
             # A source that raises `CancelledError` of its own accord ends this task too, and
-            # a request left unanswered would hold its consumer forever. A request already
-            # done is one its cancelled consumer cancelled, with nobody left to answer.
-            if not future.done():
-                future.set_exception(error)
+            # a request left unanswered would hold its consumer forever.
+            refuse(future, error)
             raise
         if not future.done():
             future.set_result(item)
+
+
+def refuse[T](request: asyncio.Future[T], error: BaseException) -> None:
+    """
+    Answer a request with the end or error its source reached, unless it was cancelled.
+
+    The error is marked retrieved at once, because a consumer that stops first never
+    raises it, and asyncio would report it as lost. One that awaits the request still does.
+    """
+    if request.done():
+        return
+    request.set_exception(error)
+    request.exception()
 
 
 @dataclass(frozen=True, slots=True)

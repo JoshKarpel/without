@@ -230,20 +230,6 @@ def test_a_watch_that_fails_is_not_reported_as_the_command_failing(tmp_path: Pat
         unreadable.chmod(0o700)  # so pytest can remove it
 
 
-# Sends this process `SIGINT` from the run, the way a terminal's Ctrl+C reaches every process in its group.
-INTERRUPTS_ITS_PARENT = """
-import os, signal, time
-os.kill(os.getppid(), signal.SIGINT)
-time.sleep(60)
-"""
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="os.kill with SIGINT terminates a process on Windows")
-def test_ctrl_c_stops_the_run_and_ends_the_command_with_130(tmp_path: Path) -> None:  # pragma: posix only
-    argv = ["--path", str(tmp_path), "--no-gitignore", "--", sys.executable, "-c", INTERRUPTS_ITS_PARENT]
-    assert main(argv) == INTERRUPTED
-
-
 # Sends this process each signal named, in order, and waits to be stopped.
 SIGNALS_ITS_PARENT = """
 import os, signal, sys, time
@@ -251,6 +237,14 @@ for name in sys.argv[1:]:
     os.kill(os.getppid(), signal.Signals[name])
 time.sleep(60)
 """
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="os.kill with SIGINT terminates a process on Windows")
+def test_ctrl_c_stops_the_run_and_ends_the_command_with_130(tmp_path: Path) -> None:  # pragma: posix only
+    # Sent by the run, the way a terminal's Ctrl+C reaches every process in its group.
+    argv = ["--path", str(tmp_path), "--no-gitignore", "--", sys.executable, "-c", SIGNALS_ITS_PARENT, "SIGINT"]
+    assert main(argv) == INTERRUPTED
+
 
 if sys.platform != "win32":  # pragma: posix only  # pragma: no branch
 

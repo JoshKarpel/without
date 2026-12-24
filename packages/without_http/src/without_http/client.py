@@ -1398,17 +1398,15 @@ class ConnectionPool:
         return lock
 
     async def aclose(self) -> None:
-        multiplexed = list(self._h2.values())
-        host_pools = list(self._h11.values())
-        self._h2.clear()
-        self._h11.clear()
         # Nothing else holds these once the tables are cleared, so a close that raises (a
         # cancellation arriving during it) must not skip the ones after it.
         async with AsyncExitStack() as closing:
-            for host_pool in host_pools:
+            for host_pool in self._h11.values():
                 closing.push_async_callback(host_pool.aclose)
-            for multiplexed_connection in multiplexed:
+            for multiplexed_connection in self._h2.values():
                 closing.push_async_callback(multiplexed_connection.aclose)
+            self._h11.clear()
+            self._h2.clear()
 
 
 @asynccontextmanager
