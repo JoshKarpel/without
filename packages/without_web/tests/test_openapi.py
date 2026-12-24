@@ -4,20 +4,28 @@ from collections.abc import Mapping
 
 import pytest
 from without_asgi import HttpScope
+from without_asgi import Inbound
 from without_asgi import Response
 from without_asgi.routing import stack
+from without_streams import Stream
 from without_web import INT
 from without_web import Body
 from without_web import HeaderParam
+from without_web import HttpEndpoint
 from without_web import Match
 from without_web import QueryParam
 from without_web import ResponseSpec
+from without_web import Route
 from without_web import Router
 from without_web import RouteSpec
+from without_web import SecurityRequirement
 from without_web import Sequence
 from without_web import Single
 from without_web import buffered
 from without_web import describe
+from without_web import get
+from without_web import handle
+from without_web import handle_stream
 from without_web import mount
 from without_web import openapi
 from without_web import path_param
@@ -199,6 +207,128 @@ def test_openapi_threads_schema_for_through_query_header_and_response() -> None:
             "200": {"description": "stream", "content": {"application/x-ndjson": {"itemSchema": {"kind": "_ItemType"}}}}
         },
     }
+
+
+BEARER = {"type": "http", "scheme": "bearer"}
+OAUTH = {"type": "oauth2", "flows": {}}
+
+
+async def _reply(state: object) -> Response:
+    return json_response(200, {})  # pragma: no cover - openapi reads describe(), never dispatches the handler
+
+
+async def _reply_live(state: object, inputs: Stream[Inbound]) -> Response:
+    return json_response(200, {})  # pragma: no cover - openapi reads describe(), never dispatches the handler
+
+
+def _described(
+    *, operation_id: str = "", security: tuple[SecurityRequirement, ...] | None = None
+) -> HttpEndpoint[object]:
+    return describe(RouteSpec(operation_id=operation_id, security=security))(_fallback)
+
+
+@pytest.mark.parametrize(
+    "described",
+    [
+        pytest.param(
+            route(
+                "/me",
+                get=handle(
+                    fn=_reply,
+                    description="Longer.",
+                    operation_id="getMe",
+                    tags=("users", "self"),
+                    security=({"oauth": ("read",), "bearer": ()}, {}),
+                ),
+            ),
+            id="handle",
+        ),
+        pytest.param(
+            route(
+                "/me",
+                get=handle_stream(
+                    fn=_reply_live,
+                    description="Longer.",
+                    operation_id="getMe",
+                    tags=("users", "self"),
+                    security=({"oauth": ("read",), "bearer": ()}, {}),
+                ),
+            ),
+            id="handle_stream",
+        ),
+        pytest.param(
+            get(
+                "/me",
+                description="Longer.",
+                operation_id="getMe",
+                tags=("users", "self"),
+                security=({"oauth": ("read",), "bearer": ()}, {}),
+            )(_reply),
+            id="get",
+        ),
+        pytest.param(
+            get.stream(
+                "/me",
+                description="Longer.",
+                operation_id="getMe",
+                tags=("users", "self"),
+                security=({"oauth": ("read",), "bearer": ()}, {}),
+            )(_reply_live),
+            id="get.stream",
+        ),
+    ],
+)
+def test_every_way_to_declare_a_route_describes_the_whole_operation(described: Route[object]) -> None:
+    router: Router[object] = Router(routes=(described,), fallback=_fallback)
+    spec = openapi(router, security_schemes={"oauth": OAUTH, "bearer": BEARER})
+    assert _operation(spec, "/me", "get") == {
+        "description": "Longer.",
+        "operationId": "getMe",
+        "tags": ["users", "self"],
+        "security": [{"oauth": ["read"], "bearer": []}, {}],
+        "responses": {},
+    }
+
+
+def test_an_operation_that_needs_no_authorization_differs_from_one_that_inherits_it() -> None:
+    router: Router[object] = Router(
+        routes=(route("/login", post=_described(security=())), route("/me", get=_described())), fallback=_fallback
+    )
+    spec = openapi(router, security_schemes={"bearer": BEARER}, security=({"bearer": ()},))
+    assert spec["components"] == {"securitySchemes": {"bearer": BEARER}}
+    assert spec["security"] == [{"bearer": []}]
+    assert _operation(spec, "/login", "post") == {"security": [], "responses": {}}
+    assert _operation(spec, "/me", "get") == {"responses": {}}
+
+
+def test_a_document_without_security_mentions_none() -> None:
+    assert _spec().keys() == {"openapi", "info", "paths"}
+
+
+def test_an_operation_id_on_two_operations_is_refused() -> None:
+    router: Router[object] = Router(
+        routes=(
+            route("/a", get=_described(operation_id="show")),
+            route(t"/b/{path_param('id', INT)}", put=_described(operation_id="show")),
+        ),
+        fallback=_fallback,
+    )
+    with pytest.raises(ValueError, match=r"^operation_id 'show' is on both GET /a and PUT /b/\{id\}$"):
+        openapi(router)
+
+
+def test_an_operation_requiring_an_undeclared_scheme_is_refused() -> None:
+    router: Router[object] = Router(
+        routes=(route("/me", get=_described(security=({"bearer": ()}, {"oauth": (), "key": ()}))),), fallback=_fallback
+    )
+    with pytest.raises(ValueError, match=r"^GET /me requires security schemes missing from .*: key, oauth$"):
+        openapi(router, security_schemes={"bearer": BEARER})
+
+
+def test_a_document_requiring_an_undeclared_scheme_is_refused() -> None:
+    router: Router[object] = Router(routes=(), fallback=_fallback)
+    with pytest.raises(ValueError, match=r"^the document requires security schemes missing from .*: bearer$"):
+        openapi(router, security=({"bearer": ()},))
 
 
 class _Payload:

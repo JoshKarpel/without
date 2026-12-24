@@ -132,6 +132,30 @@ async def test_cancel_futures_propagates_a_non_cancellation_teardown_error() -> 
         await cancel_futures([task])
 
 
+async def test_cancel_futures_propagates_its_callers_cancellation_once_every_future_is_torn_down() -> None:
+    torn_down: list[str] = []
+    parked = asyncio.Semaphore(0)
+
+    async def worker(name: str) -> None:
+        try:
+            parked.release()
+            await sleep_forever()
+        finally:
+            torn_down.append(name)
+
+    tasks = [asyncio.create_task(worker(name)) for name in ("first", "second")]
+    for _ in tasks:
+        await parked.acquire()  # every worker is inside its try, parked on sleep_forever
+
+    caller = asyncio.create_task(cancel_futures(tasks))
+    await yield_once()  # the caller has cancelled both workers, and is waiting on the first
+    caller.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert sorted(torn_down) == ["first", "second"]
+
+
 async def test_as_async_iterator_wraps_a_sync_iterable() -> None:
     collected = [value async for value in as_async_iterator([3, 1, 4, 1, 5])]
 

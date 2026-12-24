@@ -312,7 +312,15 @@ def listed_spellings(
     def misspelled(path: Path) -> bool:
         return (siblings := spelled.get(path.parent)) is not None and path not in siblings
 
-    return {path: entry for path, entry in entries.items() if not any(map(misspelled, below_root(path, roots)))}
+    def stale(path: Path) -> bool:
+        return any(misspelled(step) for step in below_root(path, roots))
+
+    # A listed child is spelled as its listing gives it, so only its directory is in question,
+    # which is checked once: building the ancestors of every child costs more than listing them.
+    children = {child for listing in spelled.values() for child in listing}
+    dropped = {path for path in entries.keys() - children if stale(path)}
+    dropped.update(child for parent in listed if stale(parent) for child in spelled[parent] if child not in roots)
+    return {path: entry for path, entry in entries.items() if path not in dropped} if dropped else entries
 
 
 def below_root(path: Path, roots: tuple[Path, ...]) -> Iterator[Path]:

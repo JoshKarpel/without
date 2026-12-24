@@ -178,7 +178,12 @@ async def spawned(command: Sequence[str], *, stop: Stop = Stop()) -> AsyncIterat
     On exit, by any path, cancellation included, every process in the group is sent `stop.signal`,
     the command's first process gets `stop.grace` to exit,
     and then whatever is left of the group is killed and the first process is reaped,
-    so no exit path leaves a process behind.
+    so nothing still in the group outlives the block.
+
+    On POSIX, a signal that ends this process without unwinding the block skips all of that
+    and leaves the command running: `SIGKILL`, and `SIGTERM` and `SIGHUP` by default.
+    A caller that can receive those two cancels its task on them,
+    with `loop.add_signal_handler(signal.SIGTERM, task.cancel)`.
 
     ```python
     async with spawned(["uv", "run", "python", "-m", "server"]) as server:

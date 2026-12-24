@@ -44,6 +44,7 @@ from typing import cast
 from typing import overload
 
 from without_async import background_task
+from without_async import cancel_futures
 
 from without_streams.interfaces import Processor
 from without_streams.interfaces import Sink
@@ -332,9 +333,7 @@ class Puller[T]:
         return future
 
     async def stop(self) -> None:
-        self.task.cancel()
-        with suppress(asyncio.CancelledError):
-            await self.task
+        await cancel_futures([self.task])
 
 
 async def drive[T](iterator: AsyncIterator[T], requests: asyncio.Queue[asyncio.Future[T]]) -> None:
@@ -342,17 +341,17 @@ async def drive[T](iterator: AsyncIterator[T], requests: asyncio.Queue[asyncio.F
     Answer each request with the source's next item, until the source ends or raises,
     which answers the request that reached it.
 
-    A request is only ever cancelled by its consumer being cancelled while awaiting it,
-    and `debounce` then stops this task in the same step, before it can resume: the
-    `Puller.stop` has to stay in the consumer's `finally`, or an answer could land on a
-    cancelled future.
+    A request is only ever cancelled by its consumer being cancelled while awaiting it.
+    This task may already be due to resume with an answer by then, and runs before the
+    consumer's `finally` stops it, so an answer to a cancelled request is dropped.
     """
     while True:
         future = await requests.get()
         try:
             item = await anext(iterator)
         except Exception as error:  # noqa: BLE001 - handed to the consumer, who raises it; the end is an answer too
-            future.set_exception(error)
+            if not future.done():
+                future.set_exception(error)
             return
         except BaseException as error:
             # A source that raises `CancelledError` of its own accord ends this task too, and
@@ -361,7 +360,8 @@ async def drive[T](iterator: AsyncIterator[T], requests: asyncio.Queue[asyncio.F
             if not future.done():
                 future.set_exception(error)
             raise
-        future.set_result(item)
+        if not future.done():
+            future.set_result(item)
 
 
 @dataclass(frozen=True, slots=True)

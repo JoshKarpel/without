@@ -235,3 +235,29 @@ async def test_a_timeout_the_source_holds_across_its_yields_still_fires() -> Non
     with pytest.raises(RuntimeError, match="the source's own timeout fired"):
         await second
     assert done == {second}
+
+
+@pytest.mark.parametrize("error", [None, ValueError("lost")])
+async def test_cancelling_the_consumer_as_the_source_answers_raises_only_the_cancellation(
+    error: ValueError | None,
+) -> None:
+    ready = asyncio.Event()
+
+    async def source() -> AsyncIterator[int]:
+        await ready.wait()
+        if error is not None:
+            raise error
+        yield 1
+
+    bursts = debounce(source(), quiet=timedelta(seconds=1), max_wait=timedelta(seconds=2), max_items=10)
+    consumer = asyncio.ensure_future(anext(bursts))
+    # Two turns: one for the consumer to make its request, one for the source to wait on `ready`.
+    await yield_once()
+    await yield_once()
+
+    # The source is due to resume before the cancelled consumer is.
+    ready.set()
+    consumer.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await consumer

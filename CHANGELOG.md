@@ -15,14 +15,18 @@
   `polling(every)` is the backend for a filesystem that never notifies. By default
   `watch` prunes `CONVENTIONAL` (version control, virtual environments, tool caches,
   editor temporaries) and `gitignored` (every ignore file git would apply to each root,
-  matched with `pathspec`); `named`, `matching`, `any_of`, and `nothing` compose others.
+  matched with `pathspec`); `named`, `matching`, `any_of`, and `nothing` compose others,
+  and `subdirectories` watches a directory without what is under it, to follow one file.
   The `cli` extra installs the `without-watch` command, which runs a command and reruns
   it, child processes and all, on each change (`without-watch --select '*.py' -- python
-  build.py`).
+  build.py`). It stops the run before it exits on Ctrl+C, `SIGTERM`, or `SIGHUP`, and
+  exits with 127 for a command that does not exist.
 - **`without-subprocess`**, a new package: `spawned(command, stop=Stop(...))` runs a
   command in a process group of its own (plus a kill-on-close Job Object on Windows) and,
   on leaving the block by any path, signals the whole group, waits out the grace for its
-  first process, and kills whatever is left, so a command's children never outlive it.
+  first process, and kills whatever is left, so a command's children don't outlive the
+  block. The guide shows how to stop on `SIGTERM`, which by default ends the calling
+  process before it can stop anything.
   `restarting(command, triggers)` starts the command on each trigger, stopping the run in
   hand first, and yields an `Exited(returncode, stopped)` as each run ends;
   `interactive=True` hands each run the terminal on POSIX. It runs on the stdlib event
@@ -31,9 +35,20 @@
   yields each burst of items once the source has been quiet for `quiet`, `max_wait` has
   passed since the burst began, or it holds `max_items`, collected into whatever `into`
   makes (a `list` by default). All three bounds are required.
+- **`without-web`**: `RouteSpec`, `handle`, `handle_stream`, and the method decorators
+  take `description`, `operation_id`, `tags`, and `security`, and `openapi` takes
+  `security_schemes` and a default `security`. An operation's `security=()` says it needs
+  no authorization, where leaving it out inherits the document's. `openapi` raises for an
+  `operation_id` on two operations and for a scheme missing from `security_schemes`.
 
 ### Changed
 
+- **`without-cli`**: a `ValueError` from a converter reaches the user with its own
+  message, where it was replaced with `expected METAVAR, got 'value'`. The shipped
+  converters word their rejections that way themselves, except that `BOOL` now says
+  `expected a boolean`. A converter of your own over a standard library parser, such as
+  `Converter("PORT", int)`, now shows that parser's message: call `INT.parse` in it, or
+  raise a message of your own.
 - **`without-markdown`** requires mdit-py-plugins 0.7 or later. Its `attrs_plugin` and
   `attrs_block_plugin`, for a parser that enables them, now drop event-handler
   attributes and URLs markdown-it refuses by default.
@@ -69,6 +84,9 @@
 
 ### Fixed
 
+- **`without-async`**: `cancel_futures`, and leaving a `background_task` block, propagate
+  a cancellation of the caller that arrives while they wait, where they swallowed it and
+  the caller carried on.
 - **`without-markdown`**: a link or image with a bare `www.` URL in its text (such as
   `see [www.example.com](https://example.com)`) no longer hangs the converter. The
   loop was in the autolink plugin

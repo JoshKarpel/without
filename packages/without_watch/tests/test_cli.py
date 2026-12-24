@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import signal
 import sys
 from collections.abc import AsyncIterator
 from collections.abc import Callable
@@ -14,6 +15,8 @@ from without_watch import Change
 from without_watch import Kind
 from without_watch import polling
 from without_watch.cli import INTERRUPTED
+from without_watch.cli import NOT_EXECUTABLE
+from without_watch.cli import NOT_FOUND
 from without_watch.cli import Settings
 from without_watch.cli import app
 from without_watch.cli import main
@@ -179,10 +182,10 @@ def test_help_lists_the_flags() -> None:
 @pytest.mark.parametrize(
     ("argv", "complaint"),
     [
-        (["--grace", "5", "--", "just", "test"], "--grace: expected DURATION"),
+        (["--grace", "5", "--", "just", "test"], "--grace: expected a duration such as 300ms, 5s, or 2m, got '5'"),
         (["--path", "."], "expected a command to run"),
-        (["--poll", "100ms", "--", "just", "test"], "expected an interval above 100ms"),
-        (["--poll", "5", "--", "just", "test"], "--poll: expected DURATION"),
+        (["--poll", "100ms", "--", "just", "test"], "--poll: expected an interval above 100ms"),
+        (["--poll", "5", "--", "just", "test"], "--poll: expected a duration such as 300ms, 5s, or 2m, got '5'"),
     ],
 )
 def test_a_bad_command_line_is_refused_with_a_usage_error(argv: list[str], complaint: str) -> None:
@@ -198,6 +201,32 @@ def test_a_path_that_does_not_exist_fails_before_anything_runs(tmp_path: Path, b
         run(app, argv=argv, env={}, streams=Streams.captured().streams)
 
 
+def test_a_command_that_does_not_exist_is_reported_and_exits_127(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--path", str(tmp_path), "--no-gitignore", "--", "a-command-that-does-not-exist"]) == NOT_FOUND
+    [line] = capsys.readouterr().err.splitlines()
+    assert line.startswith("without-watch: cannot run a-command-that-does-not-exist: ")
+
+
+def test_a_command_that_cannot_be_executed_is_reported_and_exits_126(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    program = tmp_path / "notes.txt"
+    program.write_text("not a program")
+    assert main(["--path", str(tmp_path), "--no-gitignore", "--", str(program)]) == NOT_EXECUTABLE
+    [line] = capsys.readouterr().err.splitlines()
+    assert line.startswith(f"without-watch: cannot run {program}: ")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no directory permissions to take away with chmod")
+def test_a_watch_that_fails_is_not_reported_as_the_command_failing(tmp_path: Path) -> None:  # pragma: posix only
+    unreadable = tmp_path / "unreadable"
+    unreadable.mkdir(mode=0o000)
+    with pytest.raises(PermissionError, match="unreadable"):
+        main(["--path", str(tmp_path), "--no-gitignore", "--", "a-command-that-does-not-exist"])
+
+
 # Sends this process `SIGINT` from the run, the way a terminal's Ctrl+C reaches every process in its group.
 INTERRUPTS_ITS_PARENT = """
 import os, signal, time
@@ -210,6 +239,51 @@ time.sleep(60)
 def test_ctrl_c_stops_the_run_and_ends_the_command_with_130(tmp_path: Path) -> None:  # pragma: posix only
     argv = ["--path", str(tmp_path), "--no-gitignore", "--", sys.executable, "-c", INTERRUPTS_ITS_PARENT]
     assert main(argv) == INTERRUPTED
+
+
+# Sends this process each signal named, in order, and waits to be stopped.
+SIGNALS_ITS_PARENT = """
+import os, signal, sys, time
+for name in sys.argv[1:]:
+    os.kill(os.getppid(), signal.Signals[name])
+time.sleep(60)
+"""
+
+if sys.platform != "win32":  # pragma: posix only  # pragma: no branch
+
+    @STDLIB_LOOP
+    @pytest.mark.parametrize(("number", "returncode"), [(signal.SIGTERM, 143), (signal.SIGHUP, 129)])
+    async def test_a_signal_to_end_stops_the_run_before_the_command_exits(
+        tmp_path: Path, number: signal.Signals, returncode: int
+    ) -> None:
+        script = "import sys; from without_watch.cli import main; sys.exit(main())"
+        async with reporting() as reports:
+            command = await asyncio.create_subprocess_exec(
+                sys.executable, "-c", script, "--path", str(tmp_path), "--", *reports.command("handles")
+            )
+            pid = await reports.expect("ready")
+            command.send_signal(number)
+            assert await reports.expect("handled") == pid
+            assert await command.wait() == returncode
+            await reports.gone(pid)
+
+    @pytest.mark.parametrize(
+        ("hangup", "sent", "returncode"),
+        [
+            pytest.param(signal.SIG_DFL, ["SIGHUP"], 129, id="handled"),
+            pytest.param(signal.SIG_IGN, ["SIGHUP", "SIGTERM"], 143, id="ignored, as under nohup"),
+        ],
+    )
+    def test_a_hangup_ends_the_command_unless_it_was_ignored_at_the_start(
+        tmp_path: Path, hangup: signal.Handlers, sent: list[str], returncode: int
+    ) -> None:
+        argv = ["--path", str(tmp_path), "--", sys.executable, "-c", SIGNALS_ITS_PARENT, *sent]
+        before = signal.signal(signal.SIGHUP, hangup)
+        try:
+            assert main(argv) == returncode
+            assert signal.getsignal(signal.SIGHUP) == hangup
+        finally:
+            signal.signal(signal.SIGHUP, before)
 
 
 def test_the_console_script_answers_help_with_0(capsys: pytest.CaptureFixture[str]) -> None:

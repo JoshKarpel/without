@@ -40,7 +40,7 @@ TEST_PYPI_UPLOAD = "https://test.pypi.org/legacy/"
 def placeholder_pyproject(name: str) -> str:
     return (
         "[build-system]\n"
-        'requires = ["uv_build>=0.11,<0.12"]\n'
+        'requires = ["uv_build>=0.12.3,<0.15"]\n'
         'build-backend = "uv_build"\n'
         "\n"
         "[project]\n"

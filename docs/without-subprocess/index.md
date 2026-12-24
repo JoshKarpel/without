@@ -87,6 +87,13 @@ Closing it is how the kill works on Windows.
 
 ### What the stop can miss
 
+- **On POSIX, a signal that ends this process outright skips the stop.**
+  The block's exit never runs, and the command is in a group of its own,
+  so it doesn't get the signal either and keeps running.
+  Python handles only `SIGINT` by default.
+  To cover `SIGTERM` and `SIGHUP`, [cancel your task on them](#stopping-on-sigterm).
+  Nothing can handle `SIGKILL`.
+  On Windows, the kernel closes the job when this process ends, which kills the command.
 - **On POSIX, a process that leaves the group escapes.**
   A server that daemonizes does this, as does anything that calls `setsid`.
 - **On POSIX, a reused pid can name the wrong group.**
@@ -101,6 +108,39 @@ Closing it is how the kill works on Windows.
   That covers anything the child starts before it is assigned to the job.
   Closing the gap means creating the child suspended,
   which `asyncio.create_subprocess_exec` doesn't support.
+
+### Stopping on `SIGTERM`
+
+A service manager or a container runtime stops a process with `SIGTERM`.
+On POSIX, cancel the task that holds the block when it arrives:
+
+```python
+import asyncio
+import signal
+import sys
+
+from without_subprocess import spawned
+
+
+async def main() -> None:
+    task = asyncio.current_task()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+    async with spawned(["uv", "run", "python", "-m", "server"]) as server:
+        await server.wait()
+
+
+try:
+    asyncio.run(main())
+except asyncio.CancelledError:
+    sys.exit(128 + signal.SIGTERM)
+```
+
+The cancellation stops the group before `asyncio.run` returns.
+A closing terminal sends `SIGHUP`, which you can handle the same way.
+The package installs no handler itself,
+because a process has one handler per signal and the choice belongs to the application.
+The service manager has a time limit of its own before it sends `SIGKILL`,
+so keep `stop.grace` below it.
 
 ## Restarting on a trigger
 

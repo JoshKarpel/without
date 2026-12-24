@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from enum import IntEnum
@@ -13,6 +15,7 @@ from without_cli import PATH
 from without_cli import STR
 from without_cli import UUID
 from without_cli import Bound
+from without_cli import Cardinality
 from without_cli import Converter
 from without_cli import ExtractionError
 from without_cli import FromEnv
@@ -25,8 +28,10 @@ from without_cli import command
 from without_cli import flag
 from without_cli import group
 from without_cli import into
+from without_cli import many
 from without_cli import once
 from without_cli import option
+from without_cli import optional
 from without_cli import parse_argv
 
 from .helpers import unreached
@@ -90,7 +95,7 @@ class TestConverters:
         assert choice(Level).metavar == "[1|9]"
 
     def test_choice_refuses_a_value_outside_the_enum(self) -> None:
-        with pytest.raises(ValueError, match="'staging' is not one of dev, prod"):
+        with pytest.raises(ValueError, match=r"^expected \[dev\|prod\], got 'staging'$"):
             choice(Profile).parse("staging")
 
     def test_choice_refuses_an_enum_whose_members_share_a_spelling(self) -> None:
@@ -119,6 +124,41 @@ class TestRejectionAttribution:
         outcome = parse_argv(app, argv=["show"], env={"LOUD": "perhaps"})
         assert isinstance(outcome, Rejected)
         assert outcome.message == "--loud: expected a boolean, got 'perhaps'"
+
+    @pytest.mark.parametrize("cardinality", [once, optional, many])
+    def test_a_converters_own_message_reaches_the_user(
+        self, cardinality: Callable[[Converter[str]], Cardinality[object]]
+    ) -> None:
+        def parse(raw: str) -> str:
+            raise ValueError(f"a username has no spaces, got {raw!r}")
+
+        login = option("--login", cardinality(Converter(metavar="LOGIN", parse=parse)))
+        app = group("app", commands=(command("invite", login)(unreached),))
+        outcome = parse_argv(app, argv=["invite", "--login", "a b"])
+        assert isinstance(outcome, Rejected)
+        assert outcome.message == "--login: a username has no spaces, got 'a b'"
+
+    def test_a_converter_that_gives_no_message_is_described_by_its_placeholder(self) -> None:
+        def parse(raw: str) -> str:
+            raise ValueError
+
+        login = option("--login", once(Converter(metavar="USER", parse=parse)))
+        app = group("app", commands=(command("invite", login)(unreached),))
+        outcome = parse_argv(app, argv=["invite", "--login", "a b"])
+        assert isinstance(outcome, Rejected)
+        assert outcome.message == "--login: expected USER, got 'a b'"
+
+    @pytest.mark.parametrize(
+        ("converter", "message"),
+        [
+            (INT, "expected INT, got 'nope'"),
+            (FLOAT, "expected FLOAT, got 'nope'"),
+            (UUID, "expected UUID, got 'nope'"),
+        ],
+    )
+    def test_a_shipped_converter_says_what_it_wanted(self, converter: Converter[object], message: str) -> None:
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            converter.parse("nope")
 
     def test_a_rich_rejection_from_a_converter_passes_through_untouched(self) -> None:
         # A converter that already knows which parameter it belongs to (a shared

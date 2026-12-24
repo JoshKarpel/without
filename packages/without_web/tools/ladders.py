@@ -29,7 +29,14 @@ def _keywords(stream: bool) -> list[str]:
     has no `body` extractor (that would buffer the input it streams), so the
     description is passed here rather than recovered from one.
     """
-    keywords = ["summary: str = ...,", "responses: Mapping[int, ResponseSpec] | None = ...,"]
+    keywords = [
+        "summary: str = ...,",
+        "description: str = ...,",
+        "operation_id: str = ...,",
+        "tags: tuple[str, ...] = ...,",
+        "security: tuple[SecurityRequirement, ...] | None = ...,",
+        "responses: Mapping[int, ResponseSpec] | None = ...,",
+    ]
     if stream:
         keywords.append("request_body: Body | None = ...,")
     return keywords

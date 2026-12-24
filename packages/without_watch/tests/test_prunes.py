@@ -6,6 +6,7 @@ from without_watch import any_of
 from without_watch import matching
 from without_watch import named
 from without_watch import nothing
+from without_watch import subdirectories
 
 ROOT = Path("/project")
 
@@ -78,3 +79,8 @@ def test_conventional_prunes_version_control_environments_caches_and_editor_file
 @pytest.mark.parametrize("name", ["src", "module.py", "README.md", "gitignore"])
 def test_conventional_keeps_ordinary_sources(name: str) -> None:
     assert CONVENTIONAL(ROOT / name, False) is False
+
+
+def test_subdirectories_prunes_directories_and_keeps_files() -> None:
+    assert subdirectories(ROOT / "src", True)
+    assert not subdirectories(ROOT / "src", False)

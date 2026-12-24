@@ -604,7 +604,7 @@ It holds:
   (and on POSIX continues it with `SIGCONT`, since a stopped process holds a signal pending),
   waits for the leader's exit for at most the grace,
   kills the group whether or not the leader has exited,
-  and reaps the child, so no exit path leaves a process behind.
+  and reaps the child, so nothing still in the group outlives the block.
   The stop is shielded, and a second cancellation (a second Ctrl+C) skips to the kill.
 - `restarting(command, triggers, stop=..., interactive=False)`, built on `spawned`,
   which starts the command on each trigger, stopping the run in hand first,

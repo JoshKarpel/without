@@ -132,7 +132,25 @@ To add your own, construct a `Converter`.
 There is no registry to add it to.
 
 A converter raises `ValueError` to reject a string.
-The user then sees a message that names the parameter, and not a traceback.
+The user then sees the parameter's name and the error's message, and not a traceback,
+so write the message for them.
+A standard library parser's own message describes Python
+(`int("http")` says `invalid literal for int() with base 10: 'http'`).
+To build on one, call the shipped converter's `parse`, which says what it wanted:
+
+```python
+def parse_port(text: str) -> int:
+    port = INT.parse(text)  # "expected INT, got 'http'"
+    if not 0 < port < 65536:
+        raise ValueError(f"expected a port from 1 to 65535, got {port}")
+    return port
+
+
+PORT = Converter("PORT", parse_port)
+```
+
+A `ValueError` with no message reads as `expected PORT, got 'http'`,
+from the converter's placeholder.
 
 ### Cardinalities say how many values
 
@@ -508,7 +526,7 @@ and `todos db --version` reports that of the package that shipped the `db` arm.
   `--profile` shows as `--profile PROFILE`,
   even though `choice(Profile)` names itself `[dev|prod]`,
   because usage derives the placeholder from the option's name.
-  A rejection message uses the converter's.
+  A rejection from a shipped converter uses the converter's.
   Pass `metavar=` to override the usage line.
 - **The right level's usage when a value is rejected.**
   If an ancestor's option has a bad value,

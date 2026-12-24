@@ -249,22 +249,18 @@ def _metavar_of(name: str) -> str:
 
 def _converting[V](converter: Converter[V]) -> Callable[[str], V]:
     """
-    A converter's `parse`, restating a rejection in terms of what was wanted.
+    A converter's `parse`, with a rejection that has no message saying what was wanted.
 
-    `int("abc")` says "invalid literal for int() with base 10", which describes
-    CPython rather than the command line. The converter knows the shape it parses
-    into, so the message says that instead, and `_parsed` adds the parameter it
-    came from.
+    A message of the converter's own passes through, because only the converter knows
+    why it refused. `_parsed` adds the parameter it came from.
     """
 
     def convert(raw: str) -> V:
         try:
             return converter.parse(raw)
-        except ExtractionError:
-            # Already attributed and worded by the converter itself, which knows
-            # more about why it refused than "expected PROFILE" does.
-            raise
         except ValueError as exc:
+            if str(exc):
+                raise
             raise ValueError(f"expected {converter.metavar}, got {raw!r}") from exc
 
     return convert

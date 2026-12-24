@@ -51,6 +51,8 @@ An exact fit would have cost a third package of about ninety lines.
   before the cancellation propagates.
 - **`cancel_futures`** cancels a set of futures and then awaits them all,
   so they tear down concurrently.
+  If the caller is cancelled meanwhile, the cancellation propagates
+  once every future has been awaited.
 - **`as_async_iterator`** turns a sync or async iterable into one async iterator.
 - **`sleep_forever`** suspends the current task until something cancels it.
 
