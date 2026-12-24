@@ -66,6 +66,29 @@ skips the rest of the grace and kills the group.
 The child inherits this process's standard streams,
 working directory, and environment.
 
+### A command that can't start
+
+If the command can't be started, `spawned` raises `NotStarted`,
+and the block doesn't run.
+It is an `OSError` whose `filename` is the program
+and whose `errno` and `strerror` give the reason.
+An `errno` of `ENOENT` means that there is no such program:
+
+```python
+import errno
+
+from without_subprocess import NotStarted, spawned
+
+try:
+    async with spawned(["serve", "--port", "8000"]) as server:
+        await server.wait()
+except NotStarted as error:
+    if error.errno == errno.ENOENT:
+        print(f"{error.filename} is not installed")
+    else:
+        raise
+```
+
 ### Per platform
 
 On POSIX the group is a process group (`process_group=0`),
@@ -172,6 +195,10 @@ a watch, a config change, a deploy signal, or a timer.
 - After a run ends on its own, the command waits for the next trigger.
 - When the triggers end, the current run is stopped and the stream ends.
   If the triggers fail, the run is stopped and the failure propagates.
+- If the command [can't be started](#a-command-that-cant-start),
+  the stream ends with `NotStarted`.
+  Triggers that fail with an `OSError` of their own, as a watch can,
+  raise a different type, so you can tell the two apart.
 - The next run starts when you ask for the next `Exited`,
   so whatever you do with one finishes before the next run begins.
 

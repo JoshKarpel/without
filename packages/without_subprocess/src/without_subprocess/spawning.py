@@ -53,6 +53,16 @@ class Stop:
     grace: timedelta = timedelta(seconds=5)
 
 
+class NotStarted(OSError):
+    """
+    A command that never ran, with the `errno` and `strerror` of the reason and the program as its `filename`.
+
+    An `errno` of `ENOENT` means there is no such program.
+    The type is what tells a command failing to start from any other `OSError`
+    raised in the same block, such as one from the triggers of `restarting`.
+    """
+
+
 if sys.platform != "win32":  # pragma: posix only  # pragma: no branch
 
     @dataclass(frozen=True, slots=True)
@@ -199,8 +209,13 @@ async def spawned(command: Sequence[str], *, stop: Stop = Stop()) -> AsyncIterat
     The child inherits this process's standard streams, working directory, and environment.
     On POSIX the group is `process_group=0`, which uvloop's subprocess support rejects,
     so `spawned` runs on the stdlib event loop only.
+
+    A command that can't be started raises `NotStarted`.
     """
-    group = await Group.start(command)
+    try:
+        group = await Group.start(command)
+    except OSError as error:
+        raise NotStarted(error.errno, error.strerror, command[0]) from error
     try:
         yield group.process
     finally:

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import sys
 from datetime import timedelta
 
 import pytest
+from without_subprocess import NotStarted
 from without_subprocess import Stop
 from without_subprocess import spawned
 
@@ -87,10 +89,13 @@ async def test_a_second_cancellation_during_the_stop_skips_the_grace() -> None:
         assert process.returncode == KILLED
 
 
-async def test_a_command_that_cannot_start_raises() -> None:
-    with pytest.raises(FileNotFoundError):
-        async with spawned(["a-command-that-does-not-exist"]):
+async def test_a_command_that_cannot_start_raises_with_the_program_and_the_reason() -> None:
+    with pytest.raises(NotStarted) as raised:
+        async with spawned(["a-command-that-does-not-exist", "an-argument"]):
             pass  # pragma: no cover - never reached
+    assert raised.value.filename == "a-command-that-does-not-exist"
+    assert raised.value.errno == errno.ENOENT
+    assert isinstance(raised.value.__cause__, FileNotFoundError)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGSTOP")

@@ -225,7 +225,8 @@ def test_a_watch_that_fails_is_not_reported_as_the_command_failing(tmp_path: Pat
     unreadable.mkdir(mode=0o000)
     try:
         with pytest.raises(PermissionError, match="unreadable"):
-            main(["--path", str(tmp_path), "--no-gitignore", "--", "a-command-that-does-not-exist"])
+            # The command is the path the watch fails on, so nothing in the error's fields tells the two apart.
+            main(["--path", str(tmp_path), "--no-gitignore", "--", str(unreadable)])
     finally:
         unreadable.chmod(0o700)  # so pytest can remove it
 

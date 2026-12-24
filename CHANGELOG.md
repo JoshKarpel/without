@@ -27,6 +27,7 @@
   first process, and kills whatever is left, so a command's children don't outlive the
   block. The guide shows how to stop on `SIGTERM`, which by default ends the calling
   process before it can stop anything.
+  A command that can't be started raises `NotStarted`, an `OSError` naming the program.
   `restarting(command, triggers)` starts the command on each trigger, stopping the run in
   hand first, and yields an `Exited(returncode, stopped)` as each run ends;
   `interactive=True` hands each run the terminal on POSIX. It runs on the stdlib event

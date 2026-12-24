@@ -12,6 +12,7 @@ which the `cli` extra installs.
 from __future__ import annotations
 
 import asyncio
+import errno
 import re
 import signal
 import sys
@@ -38,6 +39,7 @@ from without_cli import many
 from without_cli import option
 from without_cli import optional
 from without_cli import run
+from without_subprocess import NotStarted
 from without_subprocess import Stop
 from without_subprocess import restarting
 
@@ -196,14 +198,6 @@ async def triggers(
 
 if sys.platform == "win32":  # pragma: win32 only
 
-    def failed_to_start(program: str, error: OSError) -> bool:
-        """
-        Whether `error` is `program` failing to start, rather than the watch failing.
-
-        `CreateProcess` failing gives a Windows error with no filename, and the watch's name a path.
-        """
-        return error.winerror is not None and error.filename is None
-
     async def until_signalled(work: Coroutine[object, object, int]) -> int:
         """
         Run `work`: nothing here needs handling on Windows.
@@ -214,10 +208,6 @@ if sys.platform == "win32":  # pragma: win32 only
         return await work
 
 else:  # pragma: posix only
-
-    def failed_to_start(program: str, error: OSError) -> bool:
-        """Whether `error` is `program` failing to start, rather than the watch failing."""
-        return error.filename == program
 
     async def until_signalled(work: Coroutine[object, object, int]) -> int:
         """
@@ -267,7 +257,6 @@ async def supervise(settings: Settings, backend: Backend | None, report: Callabl
     batches = watch(*roots, prune=prune, backend=backend)
     stop = Stop(grace=settings.grace)
     interrupted = False
-    program = settings.command[0]
     try:
         async for exited in restarting(
             settings.command, triggers(batches, settings.selects), stop=stop, interactive=settings.interactive
@@ -275,11 +264,9 @@ async def supervise(settings: Settings, backend: Backend | None, report: Callabl
             interrupted = exited.interrupted
             if not exited.stopped:
                 report(f"without-watch: exited with {exited.returncode}; waiting for a change\n")
-    except OSError as error:
-        if not failed_to_start(program, error):
-            raise
-        report(f"without-watch: cannot run {program}: {error.strerror}\n")
-        return NOT_FOUND if isinstance(error, FileNotFoundError) else NOT_EXECUTABLE
+    except NotStarted as error:
+        report(f"without-watch: cannot run {error.filename}: {error.strerror}\n")
+        return NOT_FOUND if error.errno == errno.ENOENT else NOT_EXECUTABLE
     return INTERRUPTED if interrupted else 0
 
 

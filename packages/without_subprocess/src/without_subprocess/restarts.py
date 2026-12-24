@@ -66,6 +66,7 @@ async def restarting(
     and a run that ends on its own waits for the next trigger.
     When the triggers end, the run in hand is stopped and the stream ends;
     if they fail, the run is stopped and the failure propagates.
+    A command that can't be started raises `NotStarted`, which ends the stream.
     The next run starts when the consumer asks for the next `Exited`,
     so what the consumer does with one finishes before the next run begins.
 
