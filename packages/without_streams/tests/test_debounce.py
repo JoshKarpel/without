@@ -201,42 +201,41 @@ async def test_a_burst_ended_on_time_keeps_its_pull_for_the_next() -> None:
     await bursts.aclose()
 
 
-async def test_an_error_never_raised_is_marked_retrieved_on_close() -> None:
-    async def failing() -> AsyncIterator[int]:
-        yield 4
-        raise RuntimeError("never raised")
+async def test_closing_between_pulls_closes_the_source_in_the_task_that_opened_it() -> None:
+    tasks: list[asyncio.Task[object] | None] = []
 
-    bursts = debounce(failing(), quiet=LONG, max_wait=LONG, max_items=10)
+    async def counting() -> AsyncIterator[int]:
+        tasks.append(asyncio.current_task())
+        try:
+            yield 3
+            yield 5  # pragma: no cover - never pulled
+        finally:
+            tasks.append(asyncio.current_task())
 
-    assert await anext(bursts) == [4]
+    bursts = debounce(counting(), quiet=LONG, max_wait=LONG, max_items=1)
+    assert await anext(bursts) == [3]
     await bursts.aclose()
 
+    opened, closed = tasks
+    assert opened is closed
 
-async def test_an_error_is_marked_retrieved_when_the_close_is_cancelled() -> None:
+
+async def test_an_error_never_raised_is_not_reported_as_lost() -> None:
     reported: list[dict[str, object]] = []
     asyncio.get_running_loop().set_exception_handler(lambda _loop, context: reported.append(context))
 
-    async def close_and_cancel() -> None:
-        async def failing() -> AsyncIterator[int]:
-            yield 4
-            try:
-                await sleep_forever()
-            finally:
-                closing.cancel()  # the close is waiting for this cleanup to finish
-                raise RuntimeError("never raised")
+    async def failing() -> AsyncIterator[int]:
+        yield 4
+        try:
+            await sleep_forever()
+        finally:
+            raise RuntimeError("never raised")
 
-        bursts = debounce(failing(), quiet=timedelta(milliseconds=1), max_wait=LONG, max_items=10)
-        assert await anext(bursts) == [4]
+    bursts = debounce(failing(), quiet=timedelta(milliseconds=1), max_wait=LONG, max_items=10)
+    assert await anext(bursts) == [4]
+    await bursts.aclose()
 
-        closing = asyncio.ensure_future(bursts.aclose())
-        with pytest.raises(asyncio.CancelledError):
-            await closing
-
-    await close_and_cancel()
-    # asyncio reports a lost error when its future is collected. The cancellation's traceback
-    # refers to that future, and is held until the turn it resumed this task in is over.
-    await yield_once()
-    gc.collect()
+    gc.collect()  # asyncio reports a lost error when its future is collected
     assert reported == []
 
 

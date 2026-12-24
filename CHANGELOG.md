@@ -35,7 +35,8 @@
 - **`without-streams`**: `debounce(source, quiet=..., max_wait=..., max_items=...)`
   yields each burst of items once the source has been quiet for `quiet`, `max_wait` has
   passed since the burst began, or it holds `max_items`, collected into whatever `into`
-  makes (a `list` by default). All three bounds are required.
+  makes (a `list` by default). All three bounds are required. Closing it closes the
+  source.
 - **`without-web`**: `RouteSpec`, `handle`, `handle_stream`, and the method decorators
   take `description`, `operation_id`, `tags`, and `security`, and `openapi` takes
   `security_schemes` and a default `security`. An operation's `security=()` says it needs
@@ -72,6 +73,8 @@
   `OSError` that a request's own body raises, such as that `ConnectionError` when the
   body is another response, now reaches the caller rather than leaving the request to
   wait forever.
+- **`without-http`**: closing a `ConnectionPool` closes its HTTP/2 connections at the same
+  time rather than in turn, since each one over TLS waits for its server to answer.
 
 ### Removed
 

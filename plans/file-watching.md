@@ -474,6 +474,8 @@ which keeps backpressure without buffering items.
 Every pull runs in one long-lived task, answering one request at a time,
 because a task per pull would enter a source's `asyncio.timeout` in one task
 and leave it to cancel a finished one, so it never fires.
+That task also closes the source when the bursts are closed,
+so the watcher closes one stream and the backend goes with it.
 `asyncio.wait` with no time left still returns an item that is ready,
 so a passed deadline is checked before waiting rather than left to the timeout.
 And when a burst ends is a pure function of two arrival times,

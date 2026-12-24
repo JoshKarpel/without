@@ -40,10 +40,7 @@ def test_matching_prunes_a_final_component_by_pattern_case_sensitively(path: Pat
 
 
 def test_a_prune_is_told_whether_its_path_is_a_directory() -> None:
-    def only_directories(path: Path, is_dir: bool) -> bool:
-        return is_dir
-
-    combined = any_of(named("never"), only_directories)
+    combined = any_of(named("never"), subdirectories)
 
     assert (combined(ROOT / "dist", True), combined(ROOT / "dist", False)) == (True, False)
 

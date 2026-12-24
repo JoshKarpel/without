@@ -1095,7 +1095,8 @@ class _HostPool:
     async def aclose(self) -> None:
         self.closed = True
         idle, self.idle = self.idle, []
-        # As in `ConnectionPool.aclose`: one close that raises must not skip the rest.
+        # A close that raises (a cancellation arriving during it) must not skip the ones after
+        # it. One at a time is enough, since each aborts its transport and waits for no peer.
         async with AsyncExitStack() as closing:
             for connection in idle:
                 closing.push_async_callback(connection.aclose)
@@ -1398,13 +1399,14 @@ class ConnectionPool:
         return lock
 
     async def aclose(self) -> None:
-        # Nothing else holds these once the tables are cleared, so a close that raises (a
-        # cancellation arriving during it) must not skip the ones after it.
-        async with AsyncExitStack() as closing:
+        # Together, because a close over TLS waits for its own peer to answer. Nothing else
+        # holds these once the tables are cleared, so each starts eagerly: a cancellation
+        # would end a task that had not started without running any of its close.
+        async with asyncio.TaskGroup() as closing:
             for host_pool in self._h11.values():
-                closing.push_async_callback(host_pool.aclose)
+                closing.create_task(host_pool.aclose(), eager_start=True)
             for multiplexed_connection in self._h2.values():
-                closing.push_async_callback(multiplexed_connection.aclose)
+                closing.create_task(multiplexed_connection.aclose(), eager_start=True)
             self._h11.clear()
             self._h2.clear()
 

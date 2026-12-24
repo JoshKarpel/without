@@ -176,7 +176,7 @@ For items that repeat and whose order means nothing,
 pass `into=set, add=set.add`.
 You own each collection once it is yielded.
 
-Two properties matter if you write the source:
+Three properties matter if you write the source:
 
 - `debounce` never cancels a pull because a burst timed out.
   Cancelling a pending `anext` closes an async generator,
@@ -184,6 +184,8 @@ Two properties matter if you write the source:
 - Every pull runs in one task.
   A source that holds an `asyncio.timeout` or a `TaskGroup` open
   across its yields works as it would under a plain `async for`.
+- Closing the bursts closes the source, in that same task.
+  The consumer closes the bursts and has nothing else to close.
 
 A separate pure function, `deadline`, computes when a burst ends,
 so you can test that logic without a clock.

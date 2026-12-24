@@ -8,12 +8,12 @@ import asyncio
 import sys
 from collections.abc import AsyncGenerator
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import timedelta
 from pathlib import Path
 
-from without_streams import close_stream
 from without_streams import debounce
 
 from without_watch.changes import Change
@@ -131,19 +131,14 @@ async def watch(
     yield initial.changes
     desired = Latest(directories(snapshot, absolute))
     hints = chosen(absolute, desired.stream())
-    bursts = debounce(hints, quiet=quiet, max_wait=max_wait, max_items=max_hints, into=set[Hint], add=set.add)
-    try:
+    # A consumer that stops reading closes this generator; closing the bursts closes the
+    # backend with them, now rather than whenever the loop finalizes the generators.
+    async with aclosing(
+        debounce(hints, quiet=quiet, max_wait=max_wait, max_items=max_hints, into=set[Hint], add=set.add)
+    ) as bursts:
         async for burst in bursts:
             applied = await asyncio.to_thread(converge, LOCAL, snapshot, burst, absolute, prune)
             snapshot = applied.snapshot
             desired.set(directories(snapshot, absolute))
             if applied.changes:
                 yield applied.changes
-    finally:
-        # A consumer that stops reading closes this generator; the backend's watches and
-        # tasks go with it now rather than whenever the loop finalizes the generators.
-        # A cancellation that arrives during the first close still has to reach the second.
-        try:
-            await bursts.aclose()
-        finally:
-            await close_stream(hints)

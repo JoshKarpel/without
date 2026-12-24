@@ -302,6 +302,24 @@ async def test_cancelling_the_pools_close_still_closes_every_connection() -> Non
         assert [connection._writer.transport.is_closing() for connection in connections] == [True, True]
 
 
+async def test_closing_the_pool_closes_its_connections_together() -> None:
+    async with serving(tagged_echo_app) as first, serving(tagged_echo_app) as second:
+        pool = ConnectionPool(force_http2_cleartext=True)
+        for server in (first, second):
+            async with request(pool, "GET", f"http://{HOST}:{server.port}/items") as (head, _body):
+                assert head.status == 200
+        transports = [connection._writer.transport for connection in pool._h2.values()]
+
+        closing = asyncio.create_task(pool.aclose())
+        async with asyncio.timeout(5):
+            while not any(transport.is_closing() for transport in transports):
+                await yield_once()
+
+        # The first to close still has its own end to wait for, and the second doesn't wait for it.
+        assert [transport.is_closing() for transport in transports] == [True, True]
+        await closing
+
+
 async def test_h2_a_request_body_error_after_the_head_resets_the_stream() -> None:
     release = asyncio.Event()
 

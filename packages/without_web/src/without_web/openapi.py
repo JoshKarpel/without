@@ -106,11 +106,12 @@ class RouteSpec:
     they are also parsed. `openapi` merges this with the router's
     path/method/path-param half.
 
-    A field left at its default is left out of the document. `operation_id` has to
-    be unique in the document, so an endpoint with one can serve only one method of
-    one path. `security` is a list of alternatives, any one of which authorizes a
-    request: `None` leaves the operation under the document's own `security`, and
-    `()` says it needs no authorization whatever the document says.
+    A field left at its default is left out of the document, except `responses`, which
+    is always written. `operation_id` has to be unique in the document, so an
+    endpoint with one can serve only one method of one path. `security` is a list of
+    alternatives, any one of which authorizes a request: `None` leaves the operation
+    under the document's own `security`, and `()` says it needs no authorization
+    whatever the document says.
     """
 
     summary: str = ""
@@ -270,7 +271,6 @@ def _operation(spec: RouteSpec, path_params: list[dict[str, object]], schema_for
     operation: dict[str, object] = {
         "responses": {str(status): _response(response, schema_for) for status, response in spec.responses.items()}
     }
-    parameters = list(path_params)
     if spec.summary:
         operation["summary"] = spec.summary
     if spec.description:
@@ -281,8 +281,11 @@ def _operation(spec: RouteSpec, path_params: list[dict[str, object]], schema_for
         operation["tags"] = list(spec.tags)
     if spec.security is not None:
         operation["security"] = _security(spec.security)
-    parameters.extend(_query_parameter(param, schema_for) for param in spec.query)
-    parameters.extend(_header_parameter(param, schema_for) for param in spec.headers)
+    parameters = [
+        *path_params,
+        *(_query_parameter(param, schema_for) for param in spec.query),
+        *(_header_parameter(param, schema_for) for param in spec.headers),
+    ]
     if parameters:
         operation["parameters"] = parameters
     if spec.request_body is not None:
