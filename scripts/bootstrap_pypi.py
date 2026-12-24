@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import tempfile
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -36,11 +37,15 @@ PYPI_UPLOAD = "https://upload.pypi.org/legacy/"
 TEST_PYPI_INDEX = "https://test.pypi.org"
 TEST_PYPI_UPLOAD = "https://test.pypi.org/legacy/"
 
+# Any package will do: they all build with the same backend, within the same bounds.
+BUILT_LIKE = Path(__file__).parent.parent / "packages" / "without_async" / "pyproject.toml"
+
 
 def placeholder_pyproject(name: str) -> str:
+    [backend] = tomllib.loads(BUILT_LIKE.read_text())["build-system"]["requires"]
     return (
         "[build-system]\n"
-        'requires = ["uv_build>=0.11,<0.12"]\n'
+        f'requires = ["{backend}"]\n'
         'build-backend = "uv_build"\n'
         "\n"
         "[project]\n"

@@ -53,6 +53,16 @@ class Stop:
     grace: timedelta = timedelta(seconds=5)
 
 
+class NotStarted(OSError):
+    """
+    A command that never ran, with the `errno` and `strerror` of the reason and the program as its `filename`.
+
+    An `errno` of `ENOENT` means there is no such program.
+    The type is what tells a command failing to start from any other `OSError`
+    raised in the same block, such as one from the triggers of `restarting`.
+    """
+
+
 if sys.platform != "win32":  # pragma: posix only  # pragma: no branch
 
     @dataclass(frozen=True, slots=True)
@@ -178,7 +188,12 @@ async def spawned(command: Sequence[str], *, stop: Stop = Stop()) -> AsyncIterat
     On exit, by any path, cancellation included, every process in the group is sent `stop.signal`,
     the command's first process gets `stop.grace` to exit,
     and then whatever is left of the group is killed and the first process is reaped,
-    so no exit path leaves a process behind.
+    so nothing still in the group outlives the block.
+
+    On POSIX, a signal that ends this process without unwinding the block skips all of that
+    and leaves the command running: `SIGKILL`, and `SIGTERM` and `SIGHUP` by default.
+    A caller that can receive those two cancels its task on them,
+    with `loop.add_signal_handler(signal.SIGTERM, task.cancel)`.
 
     ```python
     async with spawned(["uv", "run", "python", "-m", "server"]) as server:
@@ -194,8 +209,13 @@ async def spawned(command: Sequence[str], *, stop: Stop = Stop()) -> AsyncIterat
     The child inherits this process's standard streams, working directory, and environment.
     On POSIX the group is `process_group=0`, which uvloop's subprocess support rejects,
     so `spawned` runs on the stdlib event loop only.
+
+    A command that can't be started raises `NotStarted`.
     """
-    group = await Group.start(command)
+    try:
+        group = await Group.start(command)
+    except OSError as error:
+        raise NotStarted(error.errno, error.strerror, command[0]) from error
     try:
         yield group.process
     finally:

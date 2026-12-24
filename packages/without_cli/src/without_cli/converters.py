@@ -23,7 +23,10 @@ class Converter(Generic[_V_co]):  # noqa: UP046 - PEP 695 infers a frozen datacl
     `parse` turns one raw token into a typed value, raising `ValueError` to
     *reject* it. A rejection is an ordinary outcome: the extractor that applied
     it raises `ExtractionError`, which `parse_argv` turns into a `Rejected`
-    naming the parameter, never a traceback.
+    naming the parameter, never a traceback. The error's message is what the user
+    reads after the parameter's name, so word it for them: `int`'s own describes
+    CPython, and `INT.parse`'s says `expected INT, got 'abc'`. A `ValueError` with
+    no message reads as `expected METAVAR, got 'abc'`.
 
     `metavar` is the converter's identity and the placeholder shown in usage
     (`--port PORT` uses the option's own name, `INT` names the type), so a token
@@ -37,6 +40,23 @@ class Converter(Generic[_V_co]):  # noqa: UP046 - PEP 695 infers a frozen datacl
 
     metavar: str
     parse: Callable[[str], _V_co] = field(compare=False)
+
+
+def restated[V](metavar: str, parse: Callable[[str], V]) -> Converter[V]:
+    """
+    A converter over a standard library parser, wording its rejections for a command line.
+
+    `int("abc")` says "invalid literal for int() with base 10", which describes
+    CPython rather than what the command line wanted.
+    """
+
+    def convert(raw: str) -> V:
+        try:
+            return parse(raw)
+        except ValueError as exc:
+            raise ValueError(f"expected {metavar}, got {raw!r}") from exc
+
+    return Converter(metavar=metavar, parse=convert)
 
 
 def parse_boolean(text: str) -> bool:
@@ -71,19 +91,20 @@ def choice[E: Enum](enum: type[E]) -> Converter[E]:
     by_value = {str(member.value): member for member in enum}
     if len(by_value) != len(tuple(enum)):
         raise ValueError(f"{enum.__name__} has two members whose values are spelled the same on a command line")
+    metavar = f"[{'|'.join(by_value)}]"
 
     def parse(raw: str) -> E:
         try:
             return by_value[raw]
         except KeyError as exc:
-            raise ValueError(f"{raw!r} is not one of {', '.join(by_value)}") from exc
+            raise ValueError(f"expected {metavar}, got {raw!r}") from exc
 
-    return Converter(metavar=f"[{'|'.join(by_value)}]", parse=parse)
+    return Converter(metavar=metavar, parse=parse)
 
 
 STR: Converter[str] = Converter(metavar="STR", parse=str)
-INT: Converter[int] = Converter(metavar="INT", parse=int)
-FLOAT: Converter[float] = Converter(metavar="FLOAT", parse=float)
-UUID: Converter[uuid.UUID] = Converter(metavar="UUID", parse=uuid.UUID)
+INT: Converter[int] = restated("INT", int)
+FLOAT: Converter[float] = restated("FLOAT", float)
+UUID: Converter[uuid.UUID] = restated("UUID", uuid.UUID)
 PATH: Converter[Path] = Converter(metavar="PATH", parse=Path)
 BOOL: Converter[bool] = Converter(metavar="BOOL", parse=parse_boolean)

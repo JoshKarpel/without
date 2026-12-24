@@ -586,7 +586,8 @@ It is a pure function that merges two halves of each route:
   whose schemas come from the converters in the route's segments.
 - **The endpoint's half:** the query, headers, and body,
   which `handle` and the method decorators collect from the extractors,
-  and the `summary` and `responses` you pass them.
+  and what you pass them: `summary`, `description`, `operation_id`, `tags`,
+  `security`, and `responses`.
 
 Each schema is therefore declared only where the value is parsed.
 A `delegate` contributes nothing, because its routes are not visible.
@@ -615,6 +616,45 @@ The application names the media type and the handler emits the bytes,
 so nothing checks that the two agree.
 For Server-Sent Events, [`event_stream`](../without-asgi/sse.md)
 produces the bytes, and a handler can return it like any other `Reply`.
+
+### Declaring security
+
+Describe each scheme once, in `openapi`,
+and name the schemes an operation needs in its `security`:
+
+```python
+@post("/login", credentials, security=())
+async def login(state, given): ...
+
+
+@delete(t"/users/{uid}", uid, operation_id="deleteUser", security=({"oauth": ("admin",)},))
+async def delete_user(state, user_id): ...
+
+
+openapi(
+    router,
+    security_schemes={
+        "bearer": {"type": "http", "scheme": "bearer"},
+        "oauth": {"type": "oauth2", "flows": {...}},
+    },
+    security=({"bearer": ()},),  # every operation that declares none
+)
+```
+
+`security` is a tuple of alternatives, and a request has to satisfy one of them.
+Each alternative maps the names of the schemes it needs, all of them, to scopes.
+
+- Leave `security` out, and the operation inherits the document's.
+- `security=()` says that the operation needs no authorization.
+- An empty alternative, `{}`, makes authorization optional.
+
+Like a `Body`, this is documentation only: it checks no credentials.
+
+`openapi` raises a `ValueError` for a scheme missing from `security_schemes`,
+and for an `operation_id` on two operations, which OpenAPI requires to be unique.
+OpenAPI also lets a requirement name a scheme by URI, which `openapi` doesn't support.
+
+### Describing a streamed request
 
 A streaming-input route has no `body` extractor to take a schema from,
 so declare the body on the decorator:

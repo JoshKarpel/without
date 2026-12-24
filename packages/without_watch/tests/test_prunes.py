@@ -6,6 +6,7 @@ from without_watch import any_of
 from without_watch import matching
 from without_watch import named
 from without_watch import nothing
+from without_watch import subdirectories
 
 ROOT = Path("/project")
 
@@ -39,10 +40,7 @@ def test_matching_prunes_a_final_component_by_pattern_case_sensitively(path: Pat
 
 
 def test_a_prune_is_told_whether_its_path_is_a_directory() -> None:
-    def only_directories(path: Path, is_dir: bool) -> bool:
-        return is_dir
-
-    combined = any_of(named("never"), only_directories)
+    combined = any_of(named("never"), subdirectories)
 
     assert (combined(ROOT / "dist", True), combined(ROOT / "dist", False)) == (True, False)
 
@@ -78,3 +76,8 @@ def test_conventional_prunes_version_control_environments_caches_and_editor_file
 @pytest.mark.parametrize("name", ["src", "module.py", "README.md", "gitignore"])
 def test_conventional_keeps_ordinary_sources(name: str) -> None:
     assert CONVENTIONAL(ROOT / name, False) is False
+
+
+def test_subdirectories_prunes_directories_and_keeps_files() -> None:
+    assert subdirectories(ROOT / "src", True)
+    assert not subdirectories(ROOT / "src", False)

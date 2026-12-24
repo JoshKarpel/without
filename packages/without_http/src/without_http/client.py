@@ -13,6 +13,7 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from compression import zstd
+from contextlib import AsyncExitStack
 from contextlib import asynccontextmanager
 from contextlib import suppress
 from dataclasses import dataclass
@@ -746,8 +747,10 @@ class _Http2Connection:
             if stream.error is not None:
                 raise stream.error
         except BaseException:
-            await cancel_futures([stream.send_task])
-            await self.abort(stream_id)
+            try:
+                await cancel_futures([stream.send_task])
+            finally:
+                await self.abort(stream_id)
             raise
         return (
             stream.status,
@@ -979,16 +982,18 @@ class _Http2Connection:
 
     async def aclose(self) -> None:
         self._closed.set()
-        await cancel_futures([self._task])  # `_task` may be None before `start`; skipped
-        # The GOAWAY is best-effort: a closed transport rejects the write with `RuntimeError` under
-        # uvloop (stdlib drops it silently), so tolerate that alongside the h2/OS errors.
-        with suppress(h2.exceptions.ProtocolError, OSError, RuntimeError):
-            async with self._lock:
-                self._conn.close_connection()
-                self._writer.write(self._conn.data_to_send())
-        self._writer.close()
-        with suppress(OSError):
-            await self._writer.wait_closed()
+        try:
+            await cancel_futures([self._task])  # `_task` may be None before `start`; skipped
+        finally:
+            # The GOAWAY is best-effort: a closed transport rejects the write with `RuntimeError` under
+            # uvloop (stdlib drops it silently), so tolerate that alongside the h2/OS errors.
+            with suppress(h2.exceptions.ProtocolError, OSError, RuntimeError):
+                async with self._lock:
+                    self._conn.close_connection()
+                    self._writer.write(self._conn.data_to_send())
+            self._writer.close()
+            with suppress(OSError):
+                await self._writer.wait_closed()
 
 
 @dataclass(slots=True)
@@ -1090,8 +1095,11 @@ class _HostPool:
     async def aclose(self) -> None:
         self.closed = True
         idle, self.idle = self.idle, []
-        for connection in idle:
-            await connection.aclose()
+        # A close that raises (a cancellation arriving during it) must not skip the ones after
+        # it. One at a time is enough, since each aborts its transport and waits for no peer.
+        async with AsyncExitStack() as closing:
+            for connection in idle:
+                closing.push_async_callback(connection.aclose)
 
     def _release(self) -> None:
         if self._semaphore is not None:
@@ -1296,9 +1304,11 @@ class ConnectionPool:
         async def release(fully_read: bool) -> None:
             # Cancel the still-running body sender first: it may be parked indefinitely
             # pulling a lazy (queue-fed) body, so it will not end on its own.
-            await cancel_futures([send_task])
-            if not fully_read:
-                await connection.abort(stream_id)
+            try:
+                await cancel_futures([send_task])
+            finally:
+                if not fully_read:
+                    await connection.abort(stream_id)
 
         return ClientResponse(ResponseHead(status, headers), ResponseBody(await _releasing(body, release)))
 
@@ -1322,26 +1332,33 @@ class ConnectionPool:
             # connection back here, unreusable, so the pool closes it and frees the permit
             # exactly once. A caller-body error (recorded on the connection) is preferred
             # over the read failure it caused.
-            await cancel_futures([send_task])
-            await pool.checkin(connection, reusable=False)
+            try:
+                await cancel_futures([send_task])
+            finally:
+                await pool.checkin(connection, reusable=False)
             if connection.send_error is not None:
                 raise connection.send_error from None
             raise
 
         async def release(fully_read: bool) -> None:
-            await cancel_futures([send_task])  # cancel-and-await the writer before deciding
-            # This conjunction is the barrier against handing a desync'd connection back to the
-            # pool: a half-sent request or half-read response cannot reach h11 DONE, so
-            # `connection.finish()` fails and the connection is closed rather than reused. Do not
-            # loosen it (e.g. trusting `fully_read` alone) — that reopens request smuggling.
-            reusable = (
-                fully_read
-                and send_task is not None
-                and not send_task.cancelled()
-                and connection.finish()
-                and connection.usable
-            )
-            await pool.checkin(connection, reusable=reusable)
+            try:
+                await cancel_futures([send_task])  # cancel-and-await the writer before deciding
+            finally:
+                # Checked in even when the caller is cancelled during that wait: only this frees
+                # the permit, and the writer has ended by then either way.
+                #
+                # This conjunction is the barrier against handing a desync'd connection back to the
+                # pool: a half-sent request or half-read response cannot reach h11 DONE, so
+                # `connection.finish()` fails and the connection is closed rather than reused. Do not
+                # loosen it (e.g. trusting `fully_read` alone) — that reopens request smuggling.
+                reusable = (
+                    fully_read
+                    and send_task is not None
+                    and not send_task.cancelled()
+                    and connection.finish()
+                    and connection.usable
+                )
+                await pool.checkin(connection, reusable=reusable)
             if connection.send_error is not None:
                 raise connection.send_error
 
@@ -1382,14 +1399,16 @@ class ConnectionPool:
         return lock
 
     async def aclose(self) -> None:
-        multiplexed = list(self._h2.values())
-        host_pools = list(self._h11.values())
-        self._h2.clear()
-        self._h11.clear()
-        for multiplexed_connection in multiplexed:
-            await multiplexed_connection.aclose()
-        for host_pool in host_pools:
-            await host_pool.aclose()
+        # Together, because a close over TLS waits for its own peer to answer. Nothing else
+        # holds these once the tables are cleared, so each starts eagerly: a cancellation
+        # would end a task that had not started without running any of its close.
+        async with asyncio.TaskGroup() as closing:
+            for host_pool in self._h11.values():
+                closing.create_task(host_pool.aclose(), eager_start=True)
+            for multiplexed_connection in self._h2.values():
+                closing.create_task(multiplexed_connection.aclose(), eager_start=True)
+            self._h11.clear()
+            self._h2.clear()
 
 
 @asynccontextmanager

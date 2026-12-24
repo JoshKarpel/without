@@ -5,6 +5,7 @@ from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import replace
 from typing import overload
 
 from without_asgi import HttpHandler
@@ -29,6 +30,7 @@ from without_web.extractors import single_body
 from without_web.openapi import Body
 from without_web.openapi import ResponseSpec
 from without_web.openapi import RouteSpec
+from without_web.openapi import SecurityRequirement
 from without_web.openapi import describe
 from without_web.router import HttpEndpoint
 from without_web.router import Match
@@ -68,6 +70,10 @@ def handle[T](
     *,
     fn: Callable[[T], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
 ) -> HttpEndpoint[T]: ...
 
@@ -79,6 +85,10 @@ def handle[T, A](
     *,
     fn: Callable[[T, A], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
 ) -> HttpEndpoint[T]: ...
 
@@ -91,6 +101,10 @@ def handle[T, A, B](
     *,
     fn: Callable[[T, A, B], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
 ) -> HttpEndpoint[T]: ...
 
@@ -104,6 +118,10 @@ def handle[T, A, B, C](
     *,
     fn: Callable[[T, A, B, C], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
 ) -> HttpEndpoint[T]: ...
 
@@ -118,6 +136,10 @@ def handle[T, A, B, C, D](
     *,
     fn: Callable[[T, A, B, C, D], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
 ) -> HttpEndpoint[T]: ...
 
@@ -133,6 +155,10 @@ def handle[T, A, B, C, D, E](
     *,
     fn: Callable[[T, A, B, C, D, E], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
 ) -> HttpEndpoint[T]: ...
 
@@ -149,6 +175,10 @@ def handle[T, A, B, C, D, E, F](
     *,
     fn: Callable[[T, A, B, C, D, E, F], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
 ) -> HttpEndpoint[T]: ...
 
@@ -166,6 +196,10 @@ def handle[T, A, B, C, D, E, F, G](
     *,
     fn: Callable[[T, A, B, C, D, E, F, G], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
 ) -> HttpEndpoint[T]: ...
 
@@ -184,6 +218,10 @@ def handle[T, A, B, C, D, E, F, G, H](
     *,
     fn: Callable[[T, A, B, C, D, E, F, G, H], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
 ) -> HttpEndpoint[T]: ...
 
@@ -203,6 +241,10 @@ def handle[T, A, B, C, D, E, F, G, H, J](
     *,
     fn: Callable[[T, A, B, C, D, E, F, G, H, J], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
 ) -> HttpEndpoint[T]: ...
 
@@ -223,6 +265,10 @@ def handle[T, A, B, C, D, E, F, G, H, J, K](
     *,
     fn: Callable[[T, A, B, C, D, E, F, G, H, J, K], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
 ) -> HttpEndpoint[T]: ...
 # [[[end]]]
@@ -230,6 +276,10 @@ def handle[T](
     *extractors: Extractor[BufferedRequest, object],
     fn: Callable[..., Returned],
     summary: str = "",
+    description: str = "",
+    operation_id: str = "",
+    tags: tuple[str, ...] = (),
+    security: tuple[SecurityRequirement, ...] | None = None,
     responses: Mapping[int, ResponseSpec] | None = None,
 ) -> HttpEndpoint[T]:
     """
@@ -250,7 +300,15 @@ def handle[T](
     `handle` is the lower-level builder; reach for the `@get`/`@post`/... method
     decorators to co-locate the route with its handler.
     """
-    return _build_endpoint(extractors, fn, summary, responses)
+    declared = RouteSpec(
+        summary=summary,
+        description=description,
+        operation_id=operation_id,
+        tags=tags,
+        security=security,
+        responses=dict(responses or {}),
+    )
+    return _build_endpoint(extractors, fn, declared)
 
 
 # [[[cog import cog; from ladders import emit; cog.outl(emit("handle_stream")) ]]]
@@ -259,6 +317,10 @@ def handle_stream[T](
     *,
     fn: Callable[[T, Stream[Inbound]], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
     request_body: Body | None = ...,
 ) -> HttpEndpoint[T]: ...
@@ -271,6 +333,10 @@ def handle_stream[T, A](
     *,
     fn: Callable[[T, A, Stream[Inbound]], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
     request_body: Body | None = ...,
 ) -> HttpEndpoint[T]: ...
@@ -284,6 +350,10 @@ def handle_stream[T, A, B](
     *,
     fn: Callable[[T, A, B, Stream[Inbound]], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
     request_body: Body | None = ...,
 ) -> HttpEndpoint[T]: ...
@@ -298,6 +368,10 @@ def handle_stream[T, A, B, C](
     *,
     fn: Callable[[T, A, B, C, Stream[Inbound]], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
     request_body: Body | None = ...,
 ) -> HttpEndpoint[T]: ...
@@ -313,6 +387,10 @@ def handle_stream[T, A, B, C, D](
     *,
     fn: Callable[[T, A, B, C, D, Stream[Inbound]], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
     request_body: Body | None = ...,
 ) -> HttpEndpoint[T]: ...
@@ -329,6 +407,10 @@ def handle_stream[T, A, B, C, D, E](
     *,
     fn: Callable[[T, A, B, C, D, E, Stream[Inbound]], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
     request_body: Body | None = ...,
 ) -> HttpEndpoint[T]: ...
@@ -346,6 +428,10 @@ def handle_stream[T, A, B, C, D, E, F](
     *,
     fn: Callable[[T, A, B, C, D, E, F, Stream[Inbound]], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
     request_body: Body | None = ...,
 ) -> HttpEndpoint[T]: ...
@@ -364,6 +450,10 @@ def handle_stream[T, A, B, C, D, E, F, G](
     *,
     fn: Callable[[T, A, B, C, D, E, F, G, Stream[Inbound]], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
     request_body: Body | None = ...,
 ) -> HttpEndpoint[T]: ...
@@ -383,6 +473,10 @@ def handle_stream[T, A, B, C, D, E, F, G, H](
     *,
     fn: Callable[[T, A, B, C, D, E, F, G, H, Stream[Inbound]], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
     request_body: Body | None = ...,
 ) -> HttpEndpoint[T]: ...
@@ -403,6 +497,10 @@ def handle_stream[T, A, B, C, D, E, F, G, H, J](
     *,
     fn: Callable[[T, A, B, C, D, E, F, G, H, J, Stream[Inbound]], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
     request_body: Body | None = ...,
 ) -> HttpEndpoint[T]: ...
@@ -424,6 +522,10 @@ def handle_stream[T, A, B, C, D, E, F, G, H, J, K](
     *,
     fn: Callable[[T, A, B, C, D, E, F, G, H, J, K, Stream[Inbound]], Returned],
     summary: str = ...,
+    description: str = ...,
+    operation_id: str = ...,
+    tags: tuple[str, ...] = ...,
+    security: tuple[SecurityRequirement, ...] | None = ...,
     responses: Mapping[int, ResponseSpec] | None = ...,
     request_body: Body | None = ...,
 ) -> HttpEndpoint[T]: ...
@@ -432,6 +534,10 @@ def handle_stream[T](
     *extractors: Extractor[HttpRequestHead, object],
     fn: Callable[..., Returned],
     summary: str = "",
+    description: str = "",
+    operation_id: str = "",
+    tags: tuple[str, ...] = (),
+    security: tuple[SecurityRequirement, ...] | None = None,
     responses: Mapping[int, ResponseSpec] | None = None,
     request_body: Body | None = None,
 ) -> HttpEndpoint[T]:
@@ -454,7 +560,16 @@ def handle_stream[T](
     Reach for the `@get.stream`/`@post.stream`/... method decorators to co-locate
     the streaming route with its handler.
     """
-    return _build_stream_endpoint(extractors, fn, summary, responses, request_body)
+    declared = RouteSpec(
+        summary=summary,
+        description=description,
+        operation_id=operation_id,
+        tags=tags,
+        security=security,
+        request_body=request_body,
+        responses=dict(responses or {}),
+    )
+    return _build_stream_endpoint(extractors, fn, declared)
 
 
 @dataclass(frozen=True, slots=True)
@@ -485,6 +600,10 @@ class _Method:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
     ) -> Callable[[Callable[[T], Returned]], Route[T]]: ...
 
@@ -496,6 +615,10 @@ class _Method:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
     ) -> Callable[[Callable[[T, A], Returned]], Route[T]]: ...
 
@@ -508,6 +631,10 @@ class _Method:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
     ) -> Callable[[Callable[[T, A, B], Returned]], Route[T]]: ...
 
@@ -521,6 +648,10 @@ class _Method:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
     ) -> Callable[[Callable[[T, A, B, C], Returned]], Route[T]]: ...
 
@@ -535,6 +666,10 @@ class _Method:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D], Returned]], Route[T]]: ...
 
@@ -550,6 +685,10 @@ class _Method:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D, E], Returned]], Route[T]]: ...
 
@@ -566,6 +705,10 @@ class _Method:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D, E, F], Returned]], Route[T]]: ...
 
@@ -583,6 +726,10 @@ class _Method:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D, E, F, G], Returned]], Route[T]]: ...
 
@@ -601,6 +748,10 @@ class _Method:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D, E, F, G, H], Returned]], Route[T]]: ...
 
@@ -620,6 +771,10 @@ class _Method:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D, E, F, G, H, J], Returned]], Route[T]]: ...
 
@@ -640,6 +795,10 @@ class _Method:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D, E, F, G, H, J, K], Returned]], Route[T]]: ...
     # [[[end]]]
@@ -648,10 +807,23 @@ class _Method:
         pattern: Pattern,
         *extractors: Extractor[BufferedRequest, object],
         summary: str = "",
+        description: str = "",
+        operation_id: str = "",
+        tags: tuple[str, ...] = (),
+        security: tuple[SecurityRequirement, ...] | None = None,
         responses: Mapping[int, ResponseSpec] | None = None,
     ) -> Callable[[Callable[..., Returned]], Route[object]]:
+        declared = RouteSpec(
+            summary=summary,
+            description=description,
+            operation_id=operation_id,
+            tags=tags,
+            security=security,
+            responses=dict(responses or {}),
+        )
+
         def decorate(fn: Callable[..., Returned]) -> Route[object]:
-            endpoint = _build_endpoint(extractors, fn, summary, responses)
+            endpoint = _build_endpoint(extractors, fn, declared)
             return Route(_segments(pattern), {self.method: endpoint})
 
         return decorate
@@ -691,6 +863,10 @@ class _StreamMethod:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
         request_body: Body | None = ...,
     ) -> Callable[[Callable[[T, Stream[Inbound]], Returned]], Route[T]]: ...
@@ -703,6 +879,10 @@ class _StreamMethod:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
         request_body: Body | None = ...,
     ) -> Callable[[Callable[[T, A, Stream[Inbound]], Returned]], Route[T]]: ...
@@ -716,6 +896,10 @@ class _StreamMethod:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
         request_body: Body | None = ...,
     ) -> Callable[[Callable[[T, A, B, Stream[Inbound]], Returned]], Route[T]]: ...
@@ -730,6 +914,10 @@ class _StreamMethod:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
         request_body: Body | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, Stream[Inbound]], Returned]], Route[T]]: ...
@@ -745,6 +933,10 @@ class _StreamMethod:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
         request_body: Body | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D, Stream[Inbound]], Returned]], Route[T]]: ...
@@ -761,6 +953,10 @@ class _StreamMethod:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
         request_body: Body | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D, E, Stream[Inbound]], Returned]], Route[T]]: ...
@@ -778,6 +974,10 @@ class _StreamMethod:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
         request_body: Body | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D, E, F, Stream[Inbound]], Returned]], Route[T]]: ...
@@ -796,6 +996,10 @@ class _StreamMethod:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
         request_body: Body | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D, E, F, G, Stream[Inbound]], Returned]], Route[T]]: ...
@@ -815,6 +1019,10 @@ class _StreamMethod:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
         request_body: Body | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D, E, F, G, H, Stream[Inbound]], Returned]], Route[T]]: ...
@@ -835,6 +1043,10 @@ class _StreamMethod:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
         request_body: Body | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D, E, F, G, H, J, Stream[Inbound]], Returned]], Route[T]]: ...
@@ -856,6 +1068,10 @@ class _StreamMethod:
         /,
         *,
         summary: str = ...,
+        description: str = ...,
+        operation_id: str = ...,
+        tags: tuple[str, ...] = ...,
+        security: tuple[SecurityRequirement, ...] | None = ...,
         responses: Mapping[int, ResponseSpec] | None = ...,
         request_body: Body | None = ...,
     ) -> Callable[[Callable[[T, A, B, C, D, E, F, G, H, J, K, Stream[Inbound]], Returned]], Route[T]]: ...
@@ -865,11 +1081,25 @@ class _StreamMethod:
         pattern: Pattern,
         *extractors: Extractor[HttpRequestHead, object],
         summary: str = "",
+        description: str = "",
+        operation_id: str = "",
+        tags: tuple[str, ...] = (),
+        security: tuple[SecurityRequirement, ...] | None = None,
         responses: Mapping[int, ResponseSpec] | None = None,
         request_body: Body | None = None,
     ) -> Callable[[Callable[..., Returned]], Route[object]]:
+        declared = RouteSpec(
+            summary=summary,
+            description=description,
+            operation_id=operation_id,
+            tags=tags,
+            security=security,
+            request_body=request_body,
+            responses=dict(responses or {}),
+        )
+
         def decorate(fn: Callable[..., Returned]) -> Route[object]:
-            endpoint = _build_stream_endpoint(extractors, fn, summary, responses, request_body)
+            endpoint = _build_stream_endpoint(extractors, fn, declared)
             return Route(_segments(pattern), {self.method: endpoint})
 
         return decorate
@@ -1094,16 +1324,12 @@ async def _emit(result: Returned) -> AsyncIterator[Outbound]:
 def _build_stream_endpoint(
     extractors: tuple[Extractor[HttpRequestHead, object], ...],
     fn: Callable[..., Returned],
-    summary: str,
-    responses: Mapping[int, ResponseSpec] | None,
-    request_body: Body | None,
+    declared: RouteSpec,
 ) -> HttpEndpoint[object]:
-    spec = RouteSpec(
-        summary=summary,
+    spec = replace(
+        declared,
         query=tuple(param for extractor in extractors for param in extractor.query),
         headers=tuple(param for extractor in extractors for param in extractor.headers),
-        request_body=request_body,
-        responses=dict(responses or {}),
     )
 
     def endpoint(state: object, match: Match[HttpScope]) -> HttpHandler:
@@ -1121,15 +1347,13 @@ def _build_stream_endpoint(
 def _build_endpoint(
     extractors: tuple[Extractor[BufferedRequest, object], ...],
     fn: Callable[..., Returned],
-    summary: str,
-    responses: Mapping[int, ResponseSpec] | None,
+    declared: RouteSpec,
 ) -> HttpEndpoint[object]:
-    spec = RouteSpec(
-        summary=summary,
+    spec = replace(
+        declared,
         query=tuple(param for extractor in extractors for param in extractor.query),
         headers=tuple(param for extractor in extractors for param in extractor.headers),
         request_body=single_body(extractors),
-        responses=dict(responses or {}),
     )
 
     def endpoint(state: object, match: Match[HttpScope]) -> HttpHandler:

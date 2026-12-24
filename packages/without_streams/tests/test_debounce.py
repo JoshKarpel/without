@@ -1,9 +1,11 @@
 import asyncio
+import gc
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import timedelta
 
 import pytest
+from without_async import sleep_forever
 from without_async.testing import yield_once
 from without_streams import collect
 from without_streams import deadline
@@ -199,15 +201,42 @@ async def test_a_burst_ended_on_time_keeps_its_pull_for_the_next() -> None:
     await bursts.aclose()
 
 
-async def test_an_error_never_raised_is_marked_retrieved_on_close() -> None:
+async def test_closing_between_pulls_closes_the_source_in_the_task_that_opened_it() -> None:
+    tasks: list[asyncio.Task[object] | None] = []
+
+    async def counting() -> AsyncIterator[int]:
+        tasks.append(asyncio.current_task())
+        try:
+            yield 3
+            yield 5  # pragma: no cover - never pulled
+        finally:
+            tasks.append(asyncio.current_task())
+
+    bursts = debounce(counting(), quiet=LONG, max_wait=LONG, max_items=1)
+    assert await anext(bursts) == [3]
+    await bursts.aclose()
+
+    opened, closed = tasks
+    assert opened is closed
+
+
+async def test_an_error_never_raised_is_not_reported_as_lost() -> None:
+    reported: list[dict[str, object]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, context: reported.append(context))
+
     async def failing() -> AsyncIterator[int]:
         yield 4
-        raise RuntimeError("never raised")
+        try:
+            await sleep_forever()
+        finally:
+            raise RuntimeError("never raised")
 
-    bursts = debounce(failing(), quiet=LONG, max_wait=LONG, max_items=10)
-
+    bursts = debounce(failing(), quiet=timedelta(milliseconds=1), max_wait=LONG, max_items=10)
     assert await anext(bursts) == [4]
     await bursts.aclose()
+
+    gc.collect()  # asyncio reports a lost error when its future is collected
+    assert reported == []
 
 
 def test_max_items_below_one_is_refused_at_the_call() -> None:
@@ -235,3 +264,29 @@ async def test_a_timeout_the_source_holds_across_its_yields_still_fires() -> Non
     with pytest.raises(RuntimeError, match="the source's own timeout fired"):
         await second
     assert done == {second}
+
+
+@pytest.mark.parametrize("error", [None, ValueError("lost")])
+async def test_cancelling_the_consumer_as_the_source_answers_raises_only_the_cancellation(
+    error: ValueError | None,
+) -> None:
+    ready = asyncio.Event()
+
+    async def source() -> AsyncIterator[int]:
+        await ready.wait()
+        if error is not None:
+            raise error
+        yield 1
+
+    bursts = debounce(source(), quiet=timedelta(seconds=1), max_wait=timedelta(seconds=2), max_items=10)
+    consumer = asyncio.ensure_future(anext(bursts))
+    # Two turns: one for the consumer to make its request, one for the source to wait on `ready`.
+    await yield_once()
+    await yield_once()
+
+    # The source is due to resume before the cancelled consumer is.
+    ready.set()
+    consumer.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await consumer

@@ -272,6 +272,15 @@ class TestSources:
 
         assert from_env.stdout == from_argv.stdout == "3"
 
+    async def test_a_count_from_a_source_that_is_not_a_number_is_rejected(self) -> None:
+        @command("show", count(("-v", "--verbose"), sources=(FromEnv("VERBOSE"),)))
+        async def show(state: Streams, value: int) -> int:
+            return value  # pragma: no cover - the count is rejected before this runs
+
+        outcome = parse_argv(group("app", commands=(show,)), argv=["show"], env={"VERBOSE": "high"})
+        assert isinstance(outcome, Rejected)
+        assert outcome.message == "--verbose: expected INT, got 'high'"
+
     async def test_a_bad_source_value_is_rejected_like_a_bad_argument(self) -> None:
         port = option("--port", once(INT), sources=(FromEnv("PORT"),))
         app = group("app", commands=(command("show", port)(unreached),))

@@ -28,6 +28,11 @@ from without_web.router import _Methods
 type SchemaRef = Mapping[str, object] | type
 type SchemaFor = Callable[[type], Mapping[str, object]]
 
+# One way to authorize a request: every scheme in it has to be met, each by its name in
+# the document's `security_schemes`, with the scopes it needs (empty for a scheme that
+# has none). An empty requirement is met by a request with no credentials.
+type SecurityRequirement = Mapping[str, tuple[str, ...]]
+
 
 @dataclass(frozen=True, slots=True)
 class QueryParam:
@@ -100,6 +105,13 @@ class RouteSpec:
     source of those schemas: an endpoint declares them here, in the one place
     they are also parsed. `openapi` merges this with the router's
     path/method/path-param half.
+
+    A field left at its default is left out of the document, except `responses`, which
+    is always written. `operation_id` has to be unique in the document, so an
+    endpoint with one can serve only one method of one path. `security` is a list of
+    alternatives, any one of which authorizes a request: `None` leaves the operation
+    under the document's own `security`, and `()` says it needs no authorization
+    whatever the document says.
     """
 
     summary: str = ""
@@ -107,6 +119,10 @@ class RouteSpec:
     headers: tuple[HeaderParam, ...] = ()
     request_body: Body | None = None
     responses: Mapping[int, ResponseSpec] = field(default_factory=dict)
+    description: str = ""
+    operation_id: str = ""
+    tags: tuple[str, ...] = ()
+    security: tuple[SecurityRequirement, ...] | None = None
 
 
 @runtime_checkable
@@ -158,6 +174,8 @@ def openapi[T](
     title: str = "without-web",
     version: str = "0.0.0",
     schema_for: SchemaFor = _no_schema_for,
+    security_schemes: Mapping[str, Mapping[str, object]] | None = None,
+    security: tuple[SecurityRequirement, ...] | None = None,
 ) -> dict[str, object]:
     """
     Merge a router into an OpenAPI 3.2 document, a pure transform of the table.
@@ -166,16 +184,49 @@ def openapi[T](
     from its converters); each endpoint that answers `describe()` contributes
     the half it owns (request body, query params, responses). Opaque mounts are
     black boxes and contribute nothing. The router only ever *asks*.
+
+    `security_schemes` maps each scheme's name to its
+    [Security Scheme Object](https://spec.openapis.org/oas/v3.2.0.html#security-scheme-object),
+    and `security` applies to every operation that declares none of its own.
+
+    Raises `ValueError` for an `operation_id` two operations share, and for a
+    `security` that names a scheme missing from `security_schemes`.
     """
+    schemes = security_schemes or {}
+    _check_declared(security, schemes, "the document")
+    operations: dict[str, str] = {}
     paths: dict[str, dict[str, object]] = {}
     for segments, leaf in _flatten(router.routes):
         if not isinstance(leaf, _Methods):
             continue  # pragma: no mutate - delegates are the tail of _flatten; break skips no _Methods
-        item = paths.setdefault(_template(segments), {})
+        template = _template(segments)
+        item = paths.setdefault(template, {})
         path_params = _path_parameters(segments, schema_for)  # pragma: no mutate - schema_for unused there
         for method, endpoint in leaf.methods.items():
-            item[method.lower()] = _operation(endpoint, path_params, schema_for)
-    return {"openapi": "3.2.0", "info": {"title": title, "version": version}, "paths": paths}
+            spec = _description(endpoint)
+            named = f"{method} {template}"
+            _check_declared(spec.security, schemes, named)
+            if spec.operation_id and (first := operations.setdefault(spec.operation_id, named)) != named:
+                raise ValueError(f"operation_id {spec.operation_id!r} is on both {first} and {named}")
+            item[method.lower()] = _operation(spec, path_params, schema_for)
+    document: dict[str, object] = {"openapi": "3.2.0", "info": {"title": title, "version": version}, "paths": paths}
+    if schemes:
+        document["components"] = {"securitySchemes": {name: dict(scheme) for name, scheme in schemes.items()}}
+    if security is not None:
+        document["security"] = _security(security)
+    return document
+
+
+def _check_declared(
+    security: tuple[SecurityRequirement, ...] | None, schemes: Mapping[str, object], where: str
+) -> None:
+    undeclared = sorted({name for requirement in security or () for name in requirement if name not in schemes})
+    if undeclared:
+        raise ValueError(f"{where} requires security schemes missing from security_schemes: {', '.join(undeclared)}")
+
+
+def _security(security: tuple[SecurityRequirement, ...]) -> list[dict[str, list[str]]]:
+    return [{name: list(scopes) for name, scopes in requirement.items()} for requirement in security]
 
 
 def _template(segments: tuple[Segment, ...]) -> str:
@@ -206,35 +257,39 @@ def _path_parameters(segments: tuple[Segment, ...], schema_for: SchemaFor) -> li
     return parameters
 
 
-def _description(endpoint: object) -> RouteSpec | None:
+def _description(endpoint: object) -> RouteSpec:
     match endpoint:
         case _Behind(inner, _):
             return _description(inner)
         case Describable():
             return endpoint.describe()
         case _:
-            return None
+            return RouteSpec()
 
 
-def _operation(endpoint: object, path_params: list[dict[str, object]], schema_for: SchemaFor) -> dict[str, object]:
-    operation: dict[str, object] = {"responses": {}}
-    parameters = list(path_params)
-    spec = _description(endpoint)
-    if spec is None:
-        if parameters:
-            operation["parameters"] = parameters
-        return operation
+def _operation(spec: RouteSpec, path_params: list[dict[str, object]], schema_for: SchemaFor) -> dict[str, object]:
+    operation: dict[str, object] = {
+        "responses": {str(status): _response(response, schema_for) for status, response in spec.responses.items()}
+    }
     if spec.summary:
         operation["summary"] = spec.summary
-    parameters.extend(_query_parameter(param, schema_for) for param in spec.query)
-    parameters.extend(_header_parameter(param, schema_for) for param in spec.headers)
+    if spec.description:
+        operation["description"] = spec.description
+    if spec.operation_id:
+        operation["operationId"] = spec.operation_id
+    if spec.tags:
+        operation["tags"] = list(spec.tags)
+    if spec.security is not None:
+        operation["security"] = _security(spec.security)
+    parameters = [
+        *path_params,
+        *(_query_parameter(param, schema_for) for param in spec.query),
+        *(_header_parameter(param, schema_for) for param in spec.headers),
+    ]
     if parameters:
         operation["parameters"] = parameters
     if spec.request_body is not None:
         operation["requestBody"] = {"content": _content(spec.request_body, schema_for)}
-    operation["responses"] = {
-        str(status): _response(response, schema_for) for status, response in spec.responses.items()
-    }
     return operation
 
 

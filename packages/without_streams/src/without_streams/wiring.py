@@ -44,6 +44,7 @@ from typing import cast
 from typing import overload
 
 from without_async import background_task
+from without_async import cancel_futures
 
 from without_streams.interfaces import Processor
 from without_streams.interfaces import Sink
@@ -241,8 +242,8 @@ def debounce(
     the next burst, rather than cancelling it, since cancelling a pending `anext` closes
     an async generator. An idle source costs nothing: no timer runs between bursts. When the source
     ends or raises, the burst in hand is yielded first, and the end or the error follows.
-    Closing the stream cancels the pull in flight and waits for it, so the source's own
-    cleanup has run by the time this is closed.
+    Closing the stream cancels the pull in flight, closes the source if it is a generator,
+    and waits for both, so the source's own cleanup has run by the time this is closed.
 
     Every pull runs in one task of its own, started on the first pull, so a source that
     holds a task-bound scope across its yields (an `asyncio.timeout`, a `TaskGroup`) sees
@@ -300,10 +301,6 @@ async def bursts[T, B: Sized](
             yield burst
     finally:
         await puller.stop()
-        # An end or error the source reached that no burst raised, marked retrieved so
-        # asyncio does not report it as lost.
-        if pending is not None and pending.done() and not pending.cancelled():
-            pending.exception()
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,8 +310,8 @@ class Puller[T]:
 
     A pull per task would enter a source's `asyncio.timeout` or `TaskGroup` in one task
     and run the rest of its body in others, where the timeout cancels a finished task and
-    never fires. Stopping cancels the pull in flight, which closes the source the way
-    cancelling its consumer would, and waits for its cleanup.
+    never fires. Stopping cancels the pull in flight, if there is one, and waits for the
+    task to close the source.
     """
 
     requests: asyncio.Queue[asyncio.Future[T]]
@@ -332,36 +329,49 @@ class Puller[T]:
         return future
 
     async def stop(self) -> None:
-        self.task.cancel()
-        with suppress(asyncio.CancelledError):
-            await self.task
+        await cancel_futures([self.task])
 
 
 async def drive[T](iterator: AsyncIterator[T], requests: asyncio.Queue[asyncio.Future[T]]) -> None:
     """
     Answer each request with the source's next item, until the source ends or raises,
-    which answers the request that reached it.
+    which answers the request that reached it, or this is cancelled, which closes the source.
 
-    A request is only ever cancelled by its consumer being cancelled while awaiting it,
-    and `debounce` then stops this task in the same step, before it can resume: the
-    `Puller.stop` has to stay in the consumer's `finally`, or an answer could land on a
-    cancelled future.
+    A request is only ever cancelled by its consumer being cancelled while awaiting it.
+    This task may already be due to resume with an answer by then, and runs before the
+    consumer's `finally` stops it, so an answer to a cancelled request is dropped.
     """
-    while True:
-        future = await requests.get()
-        try:
-            item = await anext(iterator)
-        except Exception as error:  # noqa: BLE001 - handed to the consumer, who raises it; the end is an answer too
-            future.set_exception(error)
-            return
-        except BaseException as error:
-            # A source that raises `CancelledError` of its own accord ends this task too, and
-            # a request left unanswered would hold its consumer forever. A request already
-            # done is one its cancelled consumer cancelled, with nobody left to answer.
+    try:
+        while True:
+            future = await requests.get()
+            try:
+                item = await anext(iterator)
+            except Exception as error:  # noqa: BLE001 - handed to the consumer, who raises it; the end is an answer too
+                refuse(future, error)
+                return
+            except BaseException as error:
+                # A source that raises `CancelledError` of its own accord ends this task too, and
+                # a request left unanswered would hold its consumer forever.
+                refuse(future, error)
+                raise
             if not future.done():
-                future.set_exception(error)
-            raise
-        future.set_result(item)
+                future.set_result(item)
+    finally:
+        # Cancelling a pull closes the source, but between pulls there is none to cancel.
+        await close_stream(iterator)
+
+
+def refuse[T](request: asyncio.Future[T], error: BaseException) -> None:
+    """
+    Answer a request with the end or error its source reached, unless it was cancelled.
+
+    The error is marked retrieved at once, because a consumer that stops first never
+    raises it, and asyncio would report it as lost. One that awaits the request still does.
+    """
+    if request.done():
+        return
+    request.set_exception(error)
+    request.exception()
 
 
 @dataclass(frozen=True, slots=True)

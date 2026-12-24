@@ -66,6 +66,7 @@ async def restarting(
     and a run that ends on its own waits for the next trigger.
     When the triggers end, the run in hand is stopped and the stream ends;
     if they fail, the run is stopped and the failure propagates.
+    A command that can't be started raises `NotStarted`, which ends the stream.
     The next run starts when the consumer asks for the next `Exited`,
     so what the consumer does with one finishes before the next run begins.
 
@@ -133,10 +134,13 @@ async def run(
             await until(pending, pumping, ending)
             ended = ending.done()
         finally:
-            # The terminal comes back before the stop, so a Ctrl+C during the grace reaches this process.
-            await cancel_futures([ending])
-            if terminal is not None:
-                terminal.take_back()
+            # The terminal comes back before the stop, so a Ctrl+C during the grace reaches this process,
+            # and it comes back even when another cancellation arrives during this wait.
+            try:
+                await cancel_futures([ending])
+            finally:
+                if terminal is not None:
+                    terminal.take_back()
     return Exited(returncode=await process.wait(), stopped=not ended)
 
 

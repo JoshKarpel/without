@@ -1,8 +1,10 @@
+import asyncio
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
+from without_async.testing import yield_once
 from without_streams import Stream
 from without_watch import Backend
 from without_watch import Change
@@ -183,5 +185,21 @@ async def test_closing_the_watch_closes_its_backend(tmp_path: Path) -> None:
     await anext(batches)
 
     await batches.aclose()
+
+    assert closed == [True]
+
+
+async def test_a_cancellation_while_the_watch_closes_still_closes_its_backend(tmp_path: Path) -> None:
+    closed: list[bool] = []
+    batches = watch(tmp_path, max_hints=1, backend=scripted(Touched(tmp_path / "made"), desired=[], closed=closed))
+    await anext(batches)
+    (tmp_path / "made").write_text("so that the backend is running when the watch closes")
+    await anext(batches)
+
+    closing = asyncio.ensure_future(batches.aclose())
+    await yield_once()  # the close is waiting for the pull task to end
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
 
     assert closed == [True]

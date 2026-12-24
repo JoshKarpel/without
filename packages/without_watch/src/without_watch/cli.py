@@ -12,9 +12,13 @@ which the `cli` extra installs.
 from __future__ import annotations
 
 import asyncio
+import errno
 import re
+import signal
+import sys
 from collections.abc import AsyncIterator
 from collections.abc import Callable
+from collections.abc import Coroutine
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -25,7 +29,6 @@ from without_cli import PATH
 from without_cli import STR
 from without_cli import Cardinality
 from without_cli import Converter
-from without_cli import ExtractionError
 from without_cli import Streams
 from without_cli import argument
 from without_cli import command
@@ -36,6 +39,7 @@ from without_cli import many
 from without_cli import option
 from without_cli import optional
 from without_cli import run
+from without_subprocess import NotStarted
 from without_subprocess import Stop
 from without_subprocess import restarting
 
@@ -51,6 +55,10 @@ from without_watch.watcher import watch
 
 # What a shell reports for a process `SIGINT` ended, which is what this command ended by.
 INTERRUPTED = 130
+
+# What a shell reports for a command it can't find, and for one it finds and can't execute.
+NOT_FOUND = 127
+NOT_EXECUTABLE = 126
 
 UNITS = {"ms": timedelta(milliseconds=1), "s": timedelta(seconds=1), "m": timedelta(minutes=1)}
 
@@ -77,9 +85,7 @@ def parse_poll(text: str) -> timedelta:
     """
     every = parse_duration(text)
     if every <= QUIET:
-        raise ExtractionError(
-            f"expected an interval above {QUIET_TEXT}, the watch's quiet, got {text!r}", parameter="--poll"
-        )
+        raise ValueError(f"expected an interval above {QUIET_TEXT}, the watch's quiet, got {text!r}")
     return every
 
 
@@ -190,6 +196,50 @@ async def triggers(
             yield batch
 
 
+if sys.platform == "win32":  # pragma: win32 only
+
+    async def until_signalled(work: Coroutine[object, object, int]) -> int:
+        """
+        Run `work`: nothing here needs handling on Windows.
+
+        However this process ends, Windows closes its handles,
+        and closing a run's Job Object ends every process in it.
+        """
+        return await work
+
+else:  # pragma: posix only
+
+    async def until_signalled(work: Coroutine[object, object, int]) -> int:
+        """
+        Run `work`, and on `SIGTERM` or `SIGHUP` cancel it, wait for it to stop, and return 128 plus the signal.
+
+        Either signal's default action ends the process with no `finally` run, and the current run,
+        in a process group of its own, gets neither the signal nor the stop.
+        A second signal cancels again, which skips the rest of the run's grace.
+        A signal that already has another disposition keeps it: `nohup` starts a command with `SIGHUP` ignored.
+        """
+        loop = asyncio.get_running_loop()
+        working = asyncio.create_task(work)
+        received: list[int] = []
+
+        def end(number: int) -> None:
+            received.append(number)
+            working.cancel()
+
+        handled = [number for number in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(number) is signal.SIG_DFL]
+        for number in handled:
+            loop.add_signal_handler(number, end, number)
+        try:
+            return await working
+        except asyncio.CancelledError:
+            if not received:
+                raise
+            return 128 + received[0]
+        finally:
+            for number in handled:
+                loop.remove_signal_handler(number)
+
+
 async def supervise(settings: Settings, backend: Backend | None, report: Callable[[str], object]) -> int:
     """
     Run the command on the first batch, and again after each selected batch, until the watch ends.
@@ -198,6 +248,8 @@ async def supervise(settings: Settings, backend: Backend | None, report: Callabl
     Returns 130 when the last run ended from an interrupt,
     which with `interactive` is what ends `restarting` (a native watch never ends on its own),
     and 0 otherwise.
+    A command that can't be started is reported too, and returns what a shell would:
+    127 when there is no such program, and 126 when it can't be executed.
     """
     roots = tuple(root.absolute() for root in settings.roots)
     ignored = (await asyncio.to_thread(gitignored, *roots),) if settings.gitignore else ()
@@ -205,12 +257,16 @@ async def supervise(settings: Settings, backend: Backend | None, report: Callabl
     batches = watch(*roots, prune=prune, backend=backend)
     stop = Stop(grace=settings.grace)
     interrupted = False
-    async for exited in restarting(
-        settings.command, triggers(batches, settings.selects), stop=stop, interactive=settings.interactive
-    ):
-        interrupted = exited.interrupted
-        if not exited.stopped:
-            report(f"without-watch: exited with {exited.returncode}; waiting for a change\n")
+    try:
+        async for exited in restarting(
+            settings.command, triggers(batches, settings.selects), stop=stop, interactive=settings.interactive
+        ):
+            interrupted = exited.interrupted
+            if not exited.stopped:
+                report(f"without-watch: exited with {exited.returncode}; waiting for a change\n")
+    except NotStarted as error:
+        report(f"without-watch: cannot run {error.filename}: {error.strerror}\n")
+        return NOT_FOUND if error.errno == errno.ENOENT else NOT_EXECUTABLE
     return INTERRUPTED if interrupted else 0
 
 
@@ -220,9 +276,9 @@ async def supervise(settings: Settings, backend: Backend | None, report: Callabl
     summary="Run a command, and stop and rerun it, child processes and all, whenever a watched file changes.",
 )
 async def app(streams: Streams, settings: Settings) -> int:
-    """Choose the backend the flags name, and supervise."""
+    """Choose the backend the flags name, and supervise until the watch or a signal ends it."""
     backend = None if settings.poll is None else polling(settings.poll)
-    return await supervise(settings, backend, streams.stderr.write)
+    return await until_signalled(supervise(settings, backend, streams.stderr.write))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -1116,17 +1116,19 @@ async def serving(
                 # accepted connection registered its task as its transport came up, so
                 # cancelling them reaches all of them.
                 server.close()
-                await cancel_futures(connections)
-                # A transport that came up during the flush may not have reached
-                # `handle` yet (its `connection_made` is still queued), and over TLS the
-                # handshake can hold that off for seconds, so the cancellation above
-                # cannot be the whole story. Abort whatever the listener still tracks
-                # (a no-op for everything the cancellation already closed), then give
-                # the queued callbacks one tick to register their tasks and cancel
-                # those too, so nothing serves on past the shutdown.
-                abort_clients: Callable[[], None] | None = getattr(server, "abort_clients", None)
-                if abort_clients is not None:  # uvloop's Server has no abort_clients
-                    abort_clients()
-                await asyncio.sleep(0)
-                await cancel_futures(connections)
-                await server.wait_closed()
+                try:
+                    await cancel_futures(connections)
+                finally:
+                    # A transport that came up during the flush may not have reached
+                    # `handle` yet (its `connection_made` is still queued), and over TLS the
+                    # handshake can hold that off for seconds, so the cancellation above
+                    # cannot be the whole story. Abort whatever the listener still tracks
+                    # (a no-op for everything the cancellation already closed), then give
+                    # the queued callbacks one tick to register their tasks and cancel
+                    # those too, so nothing serves on past the shutdown.
+                    abort_clients: Callable[[], None] | None = getattr(server, "abort_clients", None)
+                    if abort_clients is not None:  # uvloop's Server has no abort_clients
+                        abort_clients()
+                    await asyncio.sleep(0)
+                    await cancel_futures(connections)
+                    await server.wait_closed()

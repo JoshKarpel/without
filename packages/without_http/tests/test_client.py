@@ -22,6 +22,8 @@ from without_asgi import Send
 from without_asgi import StreamingContent
 from without_asgi import json_content
 from without_asgi import parse_http_scope
+from without_async import sleep_forever
+from without_async.testing import yield_once
 from without_http import USER_AGENT
 from without_http import Client
 from without_http import ClientMiddleware
@@ -451,6 +453,48 @@ async def test_max_connections_per_host_serializes_concurrent_requests() -> None
                 await asyncio.wait_for(asyncio.shield(second), timeout=0.2)
             assert await first.read() == b"GET /items body="  # releases the permit
         assert await second == b"GET /items body="
+
+
+async def test_a_cancellation_while_the_sender_is_torn_down_still_frees_the_permit() -> None:
+    async def body() -> AsyncIterator[bytes]:
+        yield b"first"
+        try:
+            await sleep_forever()
+        finally:
+            caller.cancel()  # the caller is waiting for this teardown to finish
+
+    async def exchange(pool: ConnectionPool, url: str) -> None:
+        async with request(pool, "POST", url, body=body()) as (head, _body):
+            assert head.status == 413
+
+    async with serving(early_reject_app) as server, ConnectionPool(max_connections_per_host=1) as pool:
+        url = f"http://{server.host}:{server.port}/upload"
+        caller = asyncio.create_task(exchange(pool, url))
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        # A second request needs the permit the cancelled one held.
+        async with asyncio.timeout(10), request(pool, "GET", url) as (head, _body):
+            assert head.status == 413
+
+
+async def test_cancelling_the_pools_close_still_closes_every_idle_connection() -> None:
+    async with serving(tagged_echo_app) as server:
+        pool = ConnectionPool()
+        url = f"http://{server.host}:{server.port}/items"
+        # The second request opens a connection of its own, since the first is still checked out.
+        async with request(pool, "GET", url) as (_, first), request(pool, "GET", url) as (_, second):
+            await first.read()
+            await second.read()
+        (host_pool,) = pool._h11.values()
+        idle = list(host_pool.idle)
+
+        closing = asyncio.create_task(pool.aclose())
+        await yield_once()  # the close is waiting for one connection's transport to end
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        assert [connection._writer.transport.is_closing() for connection in idle] == [True, True]
 
 
 async def _read_one(pool: ConnectionPool, url: str) -> bytes:

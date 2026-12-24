@@ -8,7 +8,9 @@ from dataclasses import field
 from datetime import timedelta
 
 import pytest
+from without_async.testing import yield_once
 from without_subprocess import Exited
+from without_subprocess import NotStarted
 from without_subprocess import Stop
 from without_subprocess import restarting
 from without_subprocess.restarts import runs
@@ -67,6 +69,13 @@ async def test_triggers_that_end_before_any_arrives_run_nothing() -> None:
     triggers: asyncio.Queue[object] = asyncio.Queue()
     triggers.put_nowait(END)
     assert [exited async for exited in restarting(["a-command-that-does-not-exist"], queued(triggers))] == []
+
+
+async def test_a_command_that_cannot_start_ends_the_stream_with_the_failure() -> None:
+    triggers: asyncio.Queue[object] = asyncio.Queue()
+    triggers.put_nowait("a change")
+    with pytest.raises(NotStarted, match="a-command-that-does-not-exist"):
+        await anext(aiter(restarting(["a-command-that-does-not-exist"], queued(triggers))))
 
 
 async def test_each_trigger_restarts_the_run_in_hand_and_the_end_of_the_triggers_stops_it() -> None:
@@ -180,6 +189,25 @@ async def test_the_terminal_is_taken_back_from_a_run_that_is_stopped() -> None:
         triggers.put_nowait(END)
         assert await first == Exited(returncode=0, stopped=True)
         assert [exited async for exited in exits] == []
+    assert [call for call, _ in terminal.calls] == ["hand", "take back"]
+
+
+async def test_the_terminal_is_taken_back_however_often_the_consumer_is_cancelled() -> None:
+    triggers: asyncio.Queue[object] = asyncio.Queue()
+    terminal = RecordingTerminal()
+    async with reporting() as reports:
+
+        async def consume() -> None:
+            async for _ in runs(reports.command("handles"), queued(triggers), Stop(), terminal):
+                pass  # pragma: no cover - the run is cancelled before it ends
+
+        triggers.put_nowait("a change")
+        consumer = asyncio.create_task(consume())
+        await reports.expect("ready")
+        while not consumer.done():
+            consumer.cancel()  # on every turn, so one lands in each wait of the teardown
+            await yield_once()
+    assert consumer.cancelled()
     assert [call for call, _ in terminal.calls] == ["hand", "take back"]
 
 

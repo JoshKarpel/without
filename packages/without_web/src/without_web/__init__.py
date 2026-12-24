@@ -46,6 +46,7 @@ from without_web.openapi import ResponseSpec
 from without_web.openapi import RouteSpec
 from without_web.openapi import SchemaFor
 from without_web.openapi import SchemaRef
+from without_web.openapi import SecurityRequirement
 from without_web.openapi import Sequence
 from without_web.openapi import Single
 from without_web.openapi import describe
@@ -114,6 +115,7 @@ __all__ = [
     "Router",
     "SchemaFor",
     "SchemaRef",
+    "SecurityRequirement",
     "Segment",
     "Sequence",
     "Single",

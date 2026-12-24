@@ -43,6 +43,16 @@ def nothing(path: Path, is_dir: bool) -> bool:
     return False
 
 
+def subdirectories(path: Path, is_dir: bool) -> bool:
+    """
+    Prune every directory, so a watch reads only what is directly in its roots.
+
+    A root is never pruned, so `watch(root, prune=subdirectories)` watches one directory
+    without walking what is under it, which suits a file followed through its parent.
+    """
+    return is_dir
+
+
 # Version-control and virtual-environment directories, tool caches, and editor temporary
 # files, after watchfiles' `DefaultFilter` list with `.ruff_cache` added.
 CONVENTIONAL = any_of(

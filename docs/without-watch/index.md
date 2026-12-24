@@ -62,6 +62,78 @@ pass `backend=polling(every)` (see [Polling](#polling)).
 To stop the backend and release its watches,
 close the generator with `await batches.aclose()`.
 
+### Waking on a change, or after a time limit
+
+To act on each change, and at least every 30 seconds regardless,
+keep the watch in a task of its own and put the timeout around an `asyncio.Event`:
+
+```python
+import asyncio
+from contextlib import suppress
+from pathlib import Path
+
+from without_async import background_task
+from without_watch import watch
+
+
+async def set_on_change(changed: asyncio.Event, root: Path) -> None:
+    async for _ in watch(root):
+        changed.set()
+
+
+async def refresh_forever(root: Path) -> None:
+    changed = asyncio.Event()
+    async with background_task(set_on_change(changed, root)) as watching:
+        while not watching.done():
+            with suppress(TimeoutError):
+                async with asyncio.timeout(30):
+                    await changed.wait()
+            changed.clear()
+            refresh()
+```
+
+`changed` stays set until you clear it,
+so a change made while `refresh` is running wakes the next wait at once.
+If the watch fails, the loop ends within 30 seconds,
+and `background_task` raises the watch's error.
+
+A timeout around `anext(batches)` ends the watch instead.
+The timeout cancels the `anext`, and cancelling an async generator finishes it,
+so the next `anext(batches)` raises `StopAsyncIteration`
+even if something has changed.
+
+### Following one file
+
+To follow one file, watch the directory it is in:
+
+```python
+from pathlib import Path
+
+from without_watch import subdirectories, watch
+
+path = Path.home() / ".settings.toml"
+async for batch in watch(path.parent, prune=subdirectories):
+    if any(change.path == path.absolute() for change in batch):
+        reload(path)
+```
+
+Watching the directory also reports the file being created,
+where a root that doesn't exist raises.
+`subdirectories` prunes every directory below the root,
+so `watch` doesn't walk the rest of the home directory.
+It replaces the default prune, so a file that git ignores is followed too,
+as settings and secrets often are.
+
+On macOS and Windows the platform still reports changes in the pruned directories.
+A burst of those reports costs one listing of the root, and yields no batch.
+
+The example doesn't cover two cases:
+
+- The directory has to exist when the watch starts,
+  and on Linux it isn't watched again if it is removed and comes back.
+- If the file is a symlink, a write to its target isn't reported.
+  Watch the target's directory as a second root.
+
 ### Choosing `quiet` and `max_wait`
 
 One action on disk, such as an editor's save or a `git checkout`,
@@ -162,7 +234,20 @@ These flags decide how each run is handled:
 - `--interactive` hands each run
   [the terminal](../without-subprocess/index.md#handing-a-run-the-terminal).
 
-Ctrl+C stops the current run, and then the command exits with 130.
+### How the command ends
+
+Each of these stops the current run first,
+and then exits with the code a shell would report:
+
+- Ctrl+C exits with 130.
+- `SIGTERM` exits with 143.
+- `SIGHUP`, which a closing terminal sends, exits with 129.
+  Under `nohup`, the command ignores it.
+
+A second signal during the stop skips the rest of `--grace`.
+
+If the command to run doesn't exist, `without-watch` says so and exits with 127.
+If it exists and can't be executed, the exit code is 126.
 
 ### Writing your own script instead
 
@@ -171,7 +256,8 @@ from [`without-subprocess`](../without-subprocess/index.md).
 A flag is added when most projects need it.
 If you need something else, such as a condition a glob can't express,
 write a script from the same two functions.
-Without its flags, the command is this:
+Without its flags and its [signal handling](#how-the-command-ends),
+the command is this:
 
 ```python
 import asyncio
@@ -298,6 +384,8 @@ The package ships these prunes:
   case-sensitively on every platform.
 - `any_of(*prunes)` combines several.
 - `nothing` prunes nothing.
+- `subdirectories` prunes every directory,
+  so the watch covers only what is directly in each root.
 - `CONVENTIONAL` prunes version-control and virtual-environment directories,
   tool caches, and editor temporary files.
 - `gitignored(*roots)` prunes what git ignores.

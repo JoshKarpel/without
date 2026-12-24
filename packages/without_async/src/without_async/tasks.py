@@ -84,13 +84,25 @@ async def cancel_futures[T](futures: Iterable[asyncio.Future[T] | None]) -> None
     futures, where nothing has an exception to raise; pass one that may already hold a
     failure and the ones behind it lose their teardown to it. Filter to what is still
     running when the set can contain both.
+
+    A cancellation of the caller while it waits here cancels the future it is waiting on
+    once more, and propagates once every future has been awaited. So cleanup that has to
+    follow this call belongs in a `finally` around it.
     """
+    caller = asyncio.current_task()
+    if caller is None:  # pragma: no cover - a coroutine that awaits a future is always in a task
+        raise RuntimeError("cancel_futures has to be awaited from a task")
+    cancellations = caller.cancelling()
     present = [future for future in futures if future is not None]
     for future in present:
         future.cancel()
     for future in present:
         with suppress(asyncio.CancelledError):
             await future
+    # The caller's own cancellation arrives as the `CancelledError` of whichever future it
+    # was awaiting, so the count is the only thing that tells it from the future's.
+    if caller.cancelling() > cancellations:
+        raise asyncio.CancelledError
 
 
 @asynccontextmanager
