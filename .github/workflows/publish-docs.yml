@@ -39,7 +39,7 @@ jobs:
         run: just docs-build
 
       - name: Upload the site artifact
-        uses: actions/upload-pages-artifact@v5.0.0
+        uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: site
 
