@@ -388,6 +388,74 @@ HTTP/2 needs no such setting.
 The pool never opens more streams than the server allows
 through `SETTINGS_MAX_CONCURRENT_STREAMS`, and further requests wait.
 
+#### Replace connections that died in silence
+
+A server that closes a connection says so,
+and the pool checks for that before it reuses one.
+A connection can also die without a word:
+
+- A NAT or firewall drops the flow.
+- A virtual machine is suspended and later resumed
+  ([Fly.io](https://docs.fly.io/reference/suspend-resume)
+  and [AWS Lambda MicroVMs](https://docs.aws.amazon.com/lambda/latest/dg/microvms-best-practices.html)
+  both do this).
+  The server closed its end in the meantime, and the machine never heard.
+
+The socket still looks open, so a request sent on it waits for a reply that can't come.
+The pool avoids such connections in two ways, and you can tell it about them yourself.
+
+**`max_idle` limits how long a connection may be silent before the pool stops reusing it.**
+It is 15 seconds by default.
+A connection that has heard nothing from the server for longer
+gets no more requests, and the next request opens a new one.
+`None` turns the limit off.
+
+The pool measures the silence on two clocks and uses the longer result,
+because a suspend misleads each of them.
+The monotonic clock stops while the machine is suspended.
+The wall clock is wrong when the machine resumes,
+and the platform corrects it
+[some time later](https://community.fly.io/t/better-paradox-prevention-suspend-resume-clocks/25959).
+
+A short limit costs a new connection after each quiet period.
+A long one leaves a gap.
+If a connection was in use less than `max_idle` before a suspend,
+a request sent before the wall clock is corrected can still go out on it.
+To close that gap, pass a `wall_clock` that is right as soon as the machine resumes,
+such as a function that reads the host's clock:
+
+```python
+async with ConnectionPool(max_idle=timedelta(seconds=30), wall_clock=host_time) as pool:
+    ...
+```
+
+`wall_clock` returns seconds, as `time.time` does.
+
+**A silent timeout retires an HTTP/2 connection.**
+Many requests share one HTTP/2 connection,
+so a dead one would fail each of them in turn.
+When a `read` or `write` [timeout](#timeouts) expires
+and nothing at all arrived on the connection during that wait,
+later requests get a new connection.
+If anything did arrive, only that one response is slow, and the connection stays.
+
+**`retire()` replaces every connection now.**
+Call it when something tells you that the network changed,
+such as the `/resume` hook of a Lambda MicroVM:
+
+```python
+async def resumed() -> None:
+    pool.retire()
+```
+
+It closes idle connections at once and doesn't wait.
+Requests already under way keep their connections until they finish,
+and every later request opens a new one.
+
+Nothing here rescues a request that was already waiting when its connection died.
+Set a `read` timeout for that,
+because without one the request can wait for many minutes, or forever.
+
 #### Change how the pool connects
 
 `connect` is the only part of the pool that opens a network connection,
@@ -625,7 +693,7 @@ which decides whether a retry is safe:
 |---|---|---|
 | `PoolTimeout` | It was never sent. | Always. The fix is often to send less at once. |
 | `ConnectTimeout` | No connection was established. | Always, even if the request isn't idempotent. You can also try another origin. |
-| `WriteTimeout` | It was partly sent. | Only if it is idempotent. The client discards the connection (over HTTP/2, the stream). |
+| `WriteTimeout` | It was partly sent. | Only if it is idempotent. The client discards the connection. Over HTTP/2 it discards the stream, and [the connection too](#replace-connections-that-died-in-silence) if the server was silent throughout. |
 | `ReadTimeout` | The head was sent, and possibly the whole body. | Only if it is idempotent, because the server may have processed it. If the response had started, decide whether to keep the part you have. |
 
 ### TCP keepalive
@@ -644,9 +712,14 @@ There are two cases:
   until a request stalls on it.
   With no timeouts set, that request waits forever.
 
-TCP keepalive handles the second case.
-The kernel probes an idle connection
+TCP keepalive handles the second case while the connection is idle.
+The kernel probes it
 and closes it when the peer stops responding.
+Linux doesn't probe while sent data is waiting to be acknowledged,
+so keepalive can't end a request that has already stalled.
+Use a [timeout](#timeouts) for that.
+[`max_idle`](#replace-connections-that-died-in-silence) covers the time
+before the probes have run.
 The pool turns it on by default, through `socket_options`:
 
 ```python

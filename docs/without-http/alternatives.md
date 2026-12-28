@@ -58,6 +58,7 @@ Others, such as a WebSocket client and HTTP/3, are mechanisms that don't exist h
 | Pooling with keep-alive | yes, [keyed by origin](index.md#connection-pooling) | yes | yes | yes |
 | Default pool bounds | [unbounded per host](index.md#connection-pooling), [by position](#what-stays-absent) | [100 total, 20 keep-alive](https://www.python-httpx.org/advanced/resource-limits/) | [100 total, no per-host limit](https://docs.aiohttp.org/en/stable/client_reference.html#tcpconnector) | [10 hosts, 10 per host](https://niquests.readthedocs.io/en/latest/api.html) (requests defaults) |
 | TCP keepalive probing | [on by default](index.md#tcp-keepalive) | off; `socket_options` on the transport | ? | [protocol pings for h2/h3](https://niquests.readthedocs.io/en/latest/api.html) |
+| Idle connection expiry | [15 s by default](index.md#replace-connections-that-died-in-silence), by the monotonic and wall clocks, so a suspended machine's connections expire | [5 s by default](https://www.python-httpx.org/advanced/resource-limits/), [monotonic clock](https://github.com/encode/httpcore/blob/10a658221deb38a4c5b16db55ab554b0bf731707/httpcore/_async/http11.py#L274-L276) | [15 s by default](https://docs.aiohttp.org/en/stable/client_reference.html#tcpconnector), [monotonic clock](https://github.com/aio-libs/aiohttp/blob/8d67a9e4d5ab98ebb55a20f231537bf35a8fd6e4/aiohttp/connector.py#L751-L757) | ? |
 | Happy Eyeballs (dual-stack connect) | [on by default](index.md#connection-pooling) (250 ms, via aiohappyeyeballs; `tcp_connect()` tunes it) | no | [yes](https://docs.aiohttp.org/en/stable/client_reference.html#tcpconnector) | [yes](https://github.com/jawah/niquests) |
 | DNS caching or custom resolution | resolution injectable ([`tcp_connect(resolve=)`](index.md#connection-pooling)); a cache is unwritten, [a `Resolve` wrapper](#how-a-gap-closes-here), [#75](https://github.com/JoshKarpel/without/issues/75) | ? | [cache with TTL](https://docs.aiohttp.org/en/stable/client_reference.html#tcpconnector) | [DoH, DoT, DoQ, DNSSEC, custom resolvers](https://github.com/jawah/niquests) |
 | Unix domain sockets | unwritten; [a `Connect`](#how-a-gap-closes-here), [#72](https://github.com/JoshKarpel/without/issues/72) | yes ([`uds=`](https://www.python-httpx.org/advanced/transports/)) | yes ([`UnixConnector`](https://docs.aiohttp.org/en/stable/client_reference.html#unixconnector)) | ? |
@@ -183,8 +184,9 @@ What you need to write a safe loop does ship:
   You can retry a `ConnectTimeout` and not a `ReadTimeout`.
 - The `Timeout` is part of the request, so each attempt can shorten it.
 - A `Content` body is a value that you can send again.
-- The pool checks that an idle connection is still open before it reuses it.
-  That prevents the most common stale-connection failure.
+- The pool checks that an idle connection is still open before it reuses it,
+  and [stops trusting one that has been silent for too long](index.md#replace-connections-that-died-in-silence).
+  That prevents the most common stale-connection failures.
 
 The first cost is that you write the loop yourself.
 Remember to close the failed response, so that its connection is released.
