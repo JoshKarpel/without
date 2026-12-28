@@ -288,11 +288,14 @@ async def test_retire_lets_a_response_finish_and_then_closes_its_connection(
     network: _Network, clocks: _Clocks, http2: bool
 ) -> None:
     async with _pool(network, clocks, http2=http2, max_idle=None) as pool:
+        await network.get(pool)
+        pool.retire()  # so that the one below is not the first, which every later one must match
+        lent = len(network.endpoints)
         async with (
             request(pool, "GET", f"{_URL}/held") as (_, one),
             request(pool, "GET", f"{_URL}/held") as (_, other),
         ):
-            busy = [writer for _, writer in network.endpoints[::4]]
+            busy = [writer for _, writer in network.endpoints[lent::4]]
             pool.retire()
             dials = network.dials
             assert await network.get(pool) == b"last"
