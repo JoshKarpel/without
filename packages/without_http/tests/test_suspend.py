@@ -335,9 +335,9 @@ async def test_closing_the_pool_ends_a_response_on_a_retired_h2_connection(netwo
 
             await pool.aclose()
 
-            assert pool._retired_h2 == set()
             with pytest.raises(ConnectionError):
                 await anext(chunks)
+            assert pool._retired_h2 == set()
 
 
 async def test_a_request_that_fails_on_a_retired_h2_connection_closes_it(network: _Network, clocks: _Clocks) -> None:
