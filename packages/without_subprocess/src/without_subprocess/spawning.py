@@ -180,6 +180,24 @@ async def stopped(group: Group, stop: Stop) -> None:
         await group.process.wait()
 
 
+async def stopped_despite_cancellation(group: Group, stop: Stop) -> None:
+    """
+    Stop `group`, finishing before a cancellation of the caller propagates.
+
+    The cancellation still reaches the stop, where it skips the rest of the grace.
+    """
+    stopping = asyncio.ensure_future(stopped(group, stop))
+    try:
+        await asyncio.shield(stopping)
+    except asyncio.CancelledError:
+        stopping.cancel()
+        # The stop's own `CancelledError` is the cancellation being re-raised here,
+        # and it does not arrive at all when the stop finished as the cancellation came.
+        with suppress(asyncio.CancelledError):
+            await settled(stopping)
+        raise
+
+
 @asynccontextmanager
 async def spawned(command: Sequence[str], *, stop: Stop = Stop()) -> AsyncIterator[asyncio.subprocess.Process]:
     """
@@ -212,20 +230,18 @@ async def spawned(command: Sequence[str], *, stop: Stop = Stop()) -> AsyncIterat
 
     A command that can't be started raises `NotStarted`.
     """
+    # Settled, because asyncio answers a cancellation during the start by killing the child it has just started:
+    # the child gets no stop signal, and the rest of its group is left running.
+    starting = asyncio.ensure_future(Group.start(command))
     try:
-        group = await Group.start(command)
+        group = await settled(starting)
     except OSError as error:
         raise NotStarted(error.errno, error.strerror, command[0]) from error
+    except asyncio.CancelledError:
+        if starting.exception() is None:
+            await stopped_despite_cancellation(starting.result(), stop)
+        raise
     try:
         yield group.process
     finally:
-        stopping = asyncio.ensure_future(stopped(group, stop))
-        try:
-            await asyncio.shield(stopping)
-        except asyncio.CancelledError:
-            stopping.cancel()
-            # The stop's own `CancelledError` is the cancellation being re-raised here,
-            # and it does not arrive at all when the stop finished as the cancellation came.
-            with suppress(asyncio.CancelledError):
-                await settled(stopping)
-            raise
+        await stopped_despite_cancellation(group, stop)

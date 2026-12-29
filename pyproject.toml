@@ -31,9 +31,6 @@ dependencies = [
 [tool.uv]
 package = false
 exclude-newer = "7 days"
-# Security fixes taken inside the cooldown, each cut off just after its fix release so
-# nothing newer rides in. Drop each entry once the cooldown passes that date (2026-10-30).
-exclude-newer-package = { brotli = "2026-10-23T00:00:00Z", certifi = "2026-10-21T00:00:00Z", filelock = "2026-10-18T00:00:00Z", virtualenv = "2026-10-23T00:00:00Z" }
 
 [tool.uv.workspace]
 members = ["packages/*"]
@@ -86,6 +83,8 @@ dev = [
     "types-pyyaml>=6.0.12.20260724",
     "uvloop>=0.22.1 ; sys_platform != 'win32'",  # uvloop has no Windows support; the suite runs asyncio-only there
     "coverage-conditional-plugin>=0.9.0",
+    "check-jsonschema>=0.40.0",
+    "pre-commit-hooks>=6.0.0",
 ]
 docs = [
     # MkDocs 2.0 is a backward-incompatible rewrite that drops the plugin system
@@ -152,14 +151,6 @@ markers = [
 # so the `ignore` overrides the blanket `error` for the one case it matches.
 filterwarnings = [
     "error",
-    # uvloop's `run_in_executor` calls the deprecated `asyncio.iscoroutinefunction`
-    # (stdlib, slated for removal in 3.16), so any test that hits `asyncio.to_thread`
-    # under the uvloop loop would otherwise fail. This is uvloop's call to make, not ours.
-    "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning",
-    # pytest-durations still reads the pytest-10-deprecated `FixtureDef.has_location`
-    # to key its fixture measurements. Its timing report is a dev tool, not production
-    # behaviour, so ignore its deprecation rather than let it fail the suite.
-    "ignore:FixtureDef.has_location is deprecated:pytest.PytestRemovedIn10Warning",
     # starlette's TestClient now prefers `httpx2` and warns when it finds only `httpx`.
     # The interop test that drives a `without` app through TestClient is about TestClient,
     # not about which httpx major backs it, so it runs on the httpx already in the tree
@@ -168,6 +159,7 @@ filterwarnings = [
 ]
 
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.coverage.run]
 branch = true

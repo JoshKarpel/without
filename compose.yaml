@@ -25,7 +25,7 @@ services:
       retries: 30
 
   postgres:
-    image: docker.io/library/postgres:18-alpine
+    image: docker.io/library/postgres:19-alpine
     # Deliberately *not* tuned for speed. The Redis service above disables persistence
     # because a checkpoint there lives for one test, but the whole point of the Postgres
     # store is that a commit is a commit: turning off `fsync` or `synchronous_commit`

@@ -666,19 +666,19 @@ def tee[T](*sinks: Sink[T], buffer: int) -> Sink[T]:
         async def pump() -> None:
             try:
                 async for value in inputs:
-                    for queue in queues:
-                        await queue.put(value)
+                    for branch in queues:
+                        await branch.put(value)
             finally:
-                for queue in queues:
-                    queue.shutdown()
+                for branch in queues:
+                    branch.shutdown()
 
         async def drive(sink: Sink[T], queue: asyncio.Queue[T]) -> None:
             await sink(stream_from_queue(queue))
 
         async with asyncio.TaskGroup() as group:
             group.create_task(pump())
-            for sink, queue in zip(sinks, queues, strict=True):  # pragma: no mutate - lengths always equal
-                group.create_task(drive(sink, queue))
+            for sink, branch in zip(sinks, queues, strict=True):  # pragma: no mutate - lengths always equal
+                group.create_task(drive(sink, branch))
 
     return teeing
 

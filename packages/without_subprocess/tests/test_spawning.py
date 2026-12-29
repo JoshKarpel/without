@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import socket
 import sys
 from datetime import timedelta
 
@@ -10,6 +11,7 @@ from without_subprocess import NotStarted
 from without_subprocess import Stop
 from without_subprocess import spawned
 
+from packages.without_subprocess.tests.reports import CHILD
 from packages.without_subprocess.tests.reports import KILLED
 from packages.without_subprocess.tests.reports import reporting
 
@@ -66,6 +68,42 @@ async def test_a_cancelled_block_still_stops_the_group() -> None:
         with pytest.raises(asyncio.CancelledError):
             await task
         assert process.returncode == 0
+
+
+async def test_a_cancellation_during_the_start_still_stops_the_child_with_the_signal() -> None:
+    # A blocking listener rather than `reporting`: accepting on the loop's own thread holds the start
+    # where it is, unfinished, until the child is up and able to handle the signal.
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(5)
+        port = listener.getsockname()[1]
+
+        async def hold() -> None:
+            async with spawned([sys.executable, str(CHILD), str(port), "handles"]):
+                pass  # pragma: no cover - cancelled before the block
+
+        task = asyncio.create_task(hold())
+        await asyncio.sleep(0)  # `hold` runs up to the start
+        await asyncio.sleep(0)  # the start creates the process
+        connection, _ = listener.accept()
+        with connection, connection.makefile() as words:
+            assert words.readline().startswith("ready ")
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert words.readline().startswith("handled ")
+
+
+async def test_a_cancellation_as_the_start_fails_propagates() -> None:
+    async def hold() -> None:
+        async with spawned(["a-command-that-does-not-exist"]):
+            pass  # pragma: no cover - never reached
+
+    task = asyncio.create_task(hold())
+    await asyncio.sleep(0)  # `hold` runs up to the start
+    await asyncio.sleep(0)  # the start fails, and `hold` has yet to hear of it
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 
 async def test_a_second_cancellation_during_the_stop_skips_the_grace() -> None:
