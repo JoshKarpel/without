@@ -448,7 +448,7 @@ async def test_each_build_is_logged_with_its_file_count_and_a_failure_with_its_t
 
     built, failed = (record for record in caplog.records if record.name == "without_site.dev")
     assert built.getMessage().startswith("built 2 files in ")
-    assert failed.exc_info is not None
+    assert failed.exc_info
     assert repr(failed.exc_info[1]) == "RuntimeError('the post has no title')"
 
 
