@@ -905,7 +905,7 @@ class _Http2Connection:
         the read loop sets it after a `StreamEnded`/`StreamReset`/settings change frees or
         raises a slot. Because capacity is re-checked under the lock on each pass, a lost
         wakeup only costs a re-check, never a stall, the same discipline as `window`. The
-        `pool` bound (`timeout.pooling()`) covers the whole wait for a slot (a `PoolTimeout`).
+        `pool` bound (`timeout.pooling()`) covers the whole wait for a slot here (a `PoolTimeout`).
 
         A connection that stops being `usable` during the wait raises `_RetiredBeforeSending`:
         otherwise each request in the queue would be sent to a peer that is gone, and time out

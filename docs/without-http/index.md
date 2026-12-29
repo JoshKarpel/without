@@ -438,7 +438,8 @@ Many requests share one HTTP/2 connection,
 so a dead one would fail each of them in turn.
 When a `read` or `write` [timeout](#timeouts) expires
 and nothing at all arrived on the connection during that wait,
-later requests get a new connection.
+later requests get a new connection,
+as do requests still waiting for the server's HTTP/2 stream limit.
 If anything did arrive, only that one response is slow, and the connection stays.
 
 **`http2_ping` asks a silent HTTP/2 server whether it is still there.**
