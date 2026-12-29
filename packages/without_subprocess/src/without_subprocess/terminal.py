@@ -9,6 +9,7 @@ and the terminal's Ctrl+C reaches the supervisor rather than the child.
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -35,6 +36,8 @@ if sys.platform != "win32":  # pragma: no cover
     import signal
     from contextlib import suppress
     from dataclasses import dataclass
+
+    from without_subprocess.wakeups import woken_by_signals
 
     @dataclass(frozen=True, slots=True)
     class Terminal:
@@ -68,6 +71,9 @@ if sys.platform != "win32":  # pragma: no cover
         which stops it, so it is ignored for as long as the terminal can be handed around.
         A process that does not hold the terminal (started in the background, or with no terminal)
         has nothing to hand, and gets `None`.
+
+        While the terminal can be handed around, a signal always wakes the running loop,
+        so a Ctrl+C typed just as this process takes the terminal back isn't left waiting.
         """
         # Descriptor 0 rather than `sys.stdin`: the child inherits the descriptor.
         if not (interactive and os.isatty(0)):
@@ -79,7 +85,8 @@ if sys.platform != "win32":  # pragma: no cover
             return
         previous = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
         try:
-            yield Terminal(0, home)
+            with woken_by_signals(asyncio.get_running_loop()):
+                yield Terminal(0, home)
         finally:
             signal.signal(signal.SIGTTOU, previous)
 
