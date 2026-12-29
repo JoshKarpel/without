@@ -284,6 +284,6 @@ if sys.platform != "win32":  # pragma: posix only  # pragma: no branch
             signal.signal(signal.SIGHUP, before)
 
 
-def test_the_console_script_answers_help_with_0(capsys: pytest.CaptureFixture[str]) -> None:
+def test_help_exits_with_0(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["--help"]) == 0
     assert capsys.readouterr().out.startswith("usage: without-watch")

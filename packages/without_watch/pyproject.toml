@@ -33,14 +33,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The `without-watch` command, whose parser and process supervision a library user does not need.
+# What the `without-watch` command needs and a library user does not: its parser and process supervision.
 cli = [
     "without-cli",
     "without-subprocess",
 ]
 
 [project.scripts]
-without-watch = "without_watch.cli:main"
+without-watch = "without_watch.console:main"
 
 [tool.uv.sources]
 without-async = { workspace = true }

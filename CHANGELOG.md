@@ -17,7 +17,7 @@
   editor temporaries) and `gitignored` (every ignore file git would apply to each root,
   matched with `pathspec`); `named`, `matching`, `any_of`, and `nothing` compose others,
   and `subdirectories` watches a directory without what is under it, to follow one file.
-  The `cli` extra installs the `without-watch` command, which runs a command and reruns
+  The `without-watch` command, which needs the `cli` extra, runs a command and reruns
   it, child processes and all, on each change (`without-watch --select '*.py' -- python
   build.py`). It stops the run before it exits on Ctrl+C, `SIGTERM`, or `SIGHUP`, and
   exits with 127 for a command that does not exist.
