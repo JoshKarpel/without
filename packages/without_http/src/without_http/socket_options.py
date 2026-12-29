@@ -35,8 +35,8 @@ def tcp_keepalive(
     which the pool already notices before reuse (`_Http11Connection.usable`); keepalive
     covers the *silent* case, closing the socket of a peer that has gone even while no
     request needs one. It has no effect once a request has been sent and not acknowledged,
-    since Linux doesn't probe then, so a stalled request needs a `Timeout`.
-    `ConnectionPool`'s `max_idle` is what keeps a request off a connection that has been
+    since Linux doesn't probe then, so a stalled request needs a `Timeout`, or
+    `ConnectionPool`'s `http2_ping` over HTTP/2. The pool's `max_idle` is what keeps a request off a connection that has been
     silent, whether or not the probes have finished.
 
     - `idle`: how long a connection sits idle before the first probe.
