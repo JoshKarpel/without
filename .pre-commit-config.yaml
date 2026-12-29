@@ -1,5 +1,5 @@
-# Every hook runs a tool the repo already installs (the uv dev group, or `just`),
-# so a hook and everything else run the one version in the lockfile.
+# Hooks run tools the repo already installs, never a remote `repo:` with a `rev:`,
+# whose version would drift from the one in uv.lock.
 repos:
 
   - repo: local
@@ -72,7 +72,7 @@ repos:
 
   - repo: local
     hooks:
-      # First, because every `uv run --frozen` hook takes the lock as it stands.
+      # `uv run --frozen` takes the lock as it stands, so this hook is what catches a stale one.
       - id: uv-lock
         name: uv lock
         language: unsupported
