@@ -1,7 +1,8 @@
 # Benchmark tooling that isn't a Python package: the vegeta load generator,
 # installed from its GitHub releases via mise's `github` backend. (The sampling
 # profiler is Tachyon, in the Python 3.15 stdlib.) The version is pinned for
-# reproducibility (a pin bypasses the cooldown below); bump it deliberately.
+# reproducibility (a pin bypasses the cooldown below); bump it deliberately, then run
+# `mise lock` to record the new checksums in mise.lock.
 [tools]
 "github:tsenart/vegeta" = "12.13.0"
 
