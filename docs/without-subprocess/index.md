@@ -217,6 +217,10 @@ Each run gets the foreground once it starts.
 The supervisor (the process calling `restarting`) takes it back
 before each stop and as soon as a run ends,
 so a Ctrl+C between runs reaches the supervisor.
+Until it ends, `restarting` also sets the process's
+[signal wakeup descriptor](https://docs.python.org/3/library/signal.html#signal.set_wakeup_fd)
+if nothing else has,
+because without one `asyncio.run` can sleep through a Ctrl+C.
 
 While a run holds the terminal,
 Ctrl+C reaches the run rather than the supervisor.

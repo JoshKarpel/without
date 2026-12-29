@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.12
 
 ### Added
 
@@ -17,7 +17,7 @@
   editor temporaries) and `gitignored` (every ignore file git would apply to each root,
   matched with `pathspec`); `named`, `matching`, `any_of`, and `nothing` compose others,
   and `subdirectories` watches a directory without what is under it, to follow one file.
-  The `cli` extra installs the `without-watch` command, which runs a command and reruns
+  The `without-watch` command, which needs the `cli` extra, runs a command and reruns
   it, child processes and all, on each change (`without-watch --select '*.py' -- python
   build.py`). It stops the run before it exits on Ctrl+C, `SIGTERM`, or `SIGHUP`, and
   exits with 127 for a command that does not exist.
@@ -36,7 +36,8 @@
   yields each burst of items once the source has been quiet for `quiet`, `max_wait` has
   passed since the burst began, or it holds `max_items`, collected into whatever `into`
   makes (a `list` by default). All three bounds are required. Closing it closes the
-  source.
+  source. `deadline`, the pure function it uses to decide when a burst ends, is exported
+  too.
 - **`without-web`**: `RouteSpec`, `handle`, `handle_stream`, and the method decorators
   take `description`, `operation_id`, `tags`, and `security`, and `openapi` takes
   `security_schemes` and a default `security`. An operation's `security=()` says it needs

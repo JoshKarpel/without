@@ -205,10 +205,12 @@ because its inode and modification time are new.
 
 ## Rerunning a command: `without-watch`
 
-The `without-watch[cli]` extra installs the `without-watch` command.
-It runs a command once at the start.
-On each later batch it stops the command's whole process tree
-and runs the command again:
+To use the `without-watch` command, install `without-watch[cli]`.
+Without the `cli` extra, the command exits with 1 and names the extra to install.
+
+The command runs another command once at the start.
+On each later batch it stops that command's whole process tree
+and runs it again:
 
 ```console
 $ without-watch --path packages/ --select '*.py' -- python -m integration.blog

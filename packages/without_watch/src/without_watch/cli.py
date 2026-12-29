@@ -282,7 +282,7 @@ async def app(streams: Streams, settings: Settings) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """The console script: run the command line, and end on Ctrl+C with 130 rather than a traceback."""
+    """Run the command line, and end on Ctrl+C with 130 rather than a traceback."""
     try:
         return run(app, argv=argv)
     # Tested by a run that sends this process `SIGINT`, which on Windows would terminate it instead.
