@@ -402,7 +402,9 @@ A connection can also die without a word:
   The server closed its end in the meantime, and the machine never heard.
 
 The socket still looks open, so a request sent on it waits for a reply that can't come.
-The pool avoids such connections in two ways, and you can tell it about them yourself.
+The pool avoids such connections in two ways.
+You can also have it ask an HTTP/2 server whether it is still there,
+or tell it about a change yourself.
 
 **`max_idle` limits how long a connection may be silent before the pool stops reusing it.**
 It is 15 seconds by default.
@@ -439,6 +441,44 @@ and nothing at all arrived on the connection during that wait,
 later requests get a new connection.
 If anything did arrive, only that one response is slow, and the connection stays.
 
+**`http2_ping` asks a silent HTTP/2 server whether it is still there.**
+It is off by default.
+Turn it on if your servers can take a long time to send anything,
+as a language model or a long poll can:
+
+```python
+from datetime import timedelta
+
+from without_http import ConnectionPool, Http2Ping
+
+async with ConnectionPool(http2_ping=Http2Ping(interval=timedelta(seconds=10))) as pool:
+    ...
+```
+
+When nothing has arrived for `interval` on a connection with open requests,
+the pool sends a
+[`PING`](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.7) frame,
+which HTTP/2 requires the server to acknowledge.
+
+- If the server acknowledges it, the connection stays in use, however slow the responses are.
+  Without pings, a server that is silent for longer than `max_idle`
+  gets a second connection for the next request.
+- If nothing arrives within `timeout` (15 seconds by default),
+  the pool closes the connection,
+  and every request open on it raises `ConnectionError`.
+  The server might have processed those requests, so retry only the idempotent ones.
+
+`interval` must be shorter than `max_idle`,
+because a later `PING` would come after the pool had given up on the connection.
+Leave enough time between the two for the acknowledgement to arrive.
+
+Idle connections get no pings, so they still depend on `max_idle`.
+HTTP/1.1 has no equivalent, and there the setting does nothing.
+Some servers close a connection that sends pings too often.
+[gRPC servers](https://github.com/grpc/grpc/blob/c560bbe5a9dfd2fcc83d5666cebfd86b1dd9bdab/doc/keepalive.md)
+expect at least five minutes between them by default while no data is flowing,
+so for those, raise the server's limit or leave this off.
+
 **`retire()` replaces every connection now.**
 Call it when something tells you that the network changed,
 such as the `/resume` hook of a Lambda MicroVM:
@@ -452,9 +492,10 @@ It closes idle connections at once and doesn't wait.
 Requests already under way keep their connections until they finish,
 and every later request opens a new one.
 
-Nothing here rescues a request that was already waiting when its connection died.
-Set a `read` timeout for that,
-because without one the request can wait for many minutes, or forever.
+`max_idle` and `retire()` don't help a request
+that was already waiting when its connection died.
+Set a `read` timeout for that, or `http2_ping` over HTTP/2.
+Without either, the request can wait for many minutes, or forever.
 
 #### Change how the pool connects
 
@@ -717,7 +758,8 @@ The kernel probes it
 and closes it when the peer stops responding.
 Linux doesn't probe while sent data is waiting to be acknowledged,
 so keepalive can't end a request that has already stalled.
-Use a [timeout](#timeouts) for that.
+Use a [timeout](#timeouts) for that,
+or [`http2_ping`](#replace-connections-that-died-in-silence) over HTTP/2.
 [`max_idle`](#replace-connections-that-died-in-silence) covers the time
 before the probes have run.
 The pool turns it on by default, through `socket_options`:

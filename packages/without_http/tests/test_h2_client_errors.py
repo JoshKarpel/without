@@ -83,7 +83,7 @@ async def test_handle_connection_terminated_marks_the_connection_closed() -> Non
         assert connection._closed.is_set()
 
 
-async def test_fail_pending_errors_a_headless_stream_but_not_one_with_a_head() -> None:
+async def test_fail_pending_errors_every_open_stream_whether_or_not_it_has_a_head() -> None:
     async with _idle_connection() as connection:
         waiting = _stream()
         already_headed = _stream()
@@ -95,8 +95,25 @@ async def test_fail_pending_errors_a_headless_stream_but_not_one_with_a_head() -
 
         assert isinstance(waiting.error, ConnectionError)
         assert waiting.head.is_set()
-        assert already_headed.error is None
+        assert isinstance(already_headed.error, ConnectionError)
         assert connection._streams == {}
+
+
+async def test_a_ping_due_after_the_protocol_has_closed_is_dropped() -> None:
+    async with _idle_connection() as connection:
+        connection._conn.close_connection()
+
+        await connection._send_ping()
+
+        assert connection._conn.data_to_send()[3] == 0x07  # still only the `GOAWAY` waiting to go
+
+
+async def test_a_ping_due_after_the_transport_has_closed_is_dropped() -> None:
+    async with _idle_connection() as connection:
+        connection._writer.close()
+        await connection._writer.wait_closed()
+
+        await connection._send_ping()  # uvloop raises `RuntimeError` for this write
 
 
 async def test_abort_returns_early_for_an_already_finished_stream() -> None:
@@ -296,15 +313,16 @@ async def test_a_response_reset_after_its_head_raises_when_the_body_is_read() ->
                 await body.read()
 
 
-async def test_a_response_body_is_truncated_when_a_goaway_closes_the_connection() -> None:
+async def test_a_response_body_cut_short_by_a_goaway_raises_rather_than_ending() -> None:
     async with (
         _raw_h2_server(_head_then_body_then(finish="goaway")) as (host, port),
         ConnectionPool(force_http2_cleartext=True) as pool,
     ):
         async with request(pool, "GET", f"http://{host}:{port}/") as (head, body):
-            assert head.status == 200
             await asyncio.sleep(0.15)  # let the GOAWAY mark the connection closed
-            assert await body.read() == b"partial-body"
+            with pytest.raises(ConnectionError, match="closed before the response completed"):
+                await body.read()
+            assert head.status == 200
 
 
 async def test_a_connection_aborted_mid_request_raises() -> None:

@@ -49,6 +49,11 @@
   `wall_clock`, an argument that defaults to `time.time`, and the longer one counts.
 - **`without-http`**: `ConnectionPool.retire()` closes idle connections and stops reusing
   busy ones, for an application that is told its network changed.
+- **`without-http`**: `ConnectionPool(http2_ping=Http2Ping(interval=...))` sends an HTTP/2
+  `PING` when a server falls silent while requests are open. If nothing arrives within
+  the `timeout`, those requests raise `ConnectionError`; if the server answers, `max_idle`
+  doesn't replace its connection. It is off by default, and `interval` must be shorter
+  than `max_idle`.
 
 ### Changed
 
@@ -116,6 +121,9 @@
   endpoints they wrap, which lost everything but the path and its parameters.
 - **`without-http`**: `subscribe` reconnects when an HTTP/1.1 server closes partway
   through a chunked stream or before it answers a later attempt, where it raised.
+- **`without-http`**: a response body raises `ConnectionError` when its HTTP/2 connection
+  closes before the server has finished it, as over HTTP/1.1, where the part that had
+  arrived was returned as though it were complete.
 - **`without-http`**: a `read` or `write` timeout on an HTTP/2 connection that heard
   nothing at all during the wait takes the connection out of the pool, where every later
   request to that origin joined the dead connection and timed out too.
