@@ -15,8 +15,7 @@ updates:
       - /.github/actions/*
     multi-ecosystem-group: dependencies
     patterns: ["*"]
-    # github-actions doesn't support per-semver-tier cooldown windows,
-    # and neither do pre-commit or docker-compose.
+    # Neither github-actions nor docker-compose supports per-semver-tier cooldown windows.
     cooldown:
       default-days: 7
     groups:
@@ -36,13 +35,6 @@ updates:
       uv-security:
         applies-to: security-updates
         patterns: ["*"]
-
-  - package-ecosystem: pre-commit
-    directory: /
-    multi-ecosystem-group: dependencies
-    patterns: ["*"]
-    cooldown:
-      default-days: 7
 
   - package-ecosystem: docker-compose
     directory: /

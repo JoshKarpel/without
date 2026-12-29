@@ -83,6 +83,8 @@ dev = [
     "types-pyyaml>=6.0.12.20260724",
     "uvloop>=0.22.1 ; sys_platform != 'win32'",  # uvloop has no Windows support; the suite runs asyncio-only there
     "coverage-conditional-plugin>=0.9.0",
+    "check-jsonschema>=0.40.0",
+    "pre-commit-hooks>=6.0.0",
 ]
 docs = [
     # MkDocs 2.0 is a backward-incompatible rewrite that drops the plugin system
