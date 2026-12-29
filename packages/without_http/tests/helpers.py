@@ -128,6 +128,10 @@ class H2Peer:
         self.conn.update_settings({h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: 2**30})
         self.conn.increment_flow_control_window(2**30)
         self.flush()
+        await self.stalled()
+
+    async def stalled(self) -> None:
+        """Wait for the client to have nowhere left to write."""
         transport = self.client[1].transport
         assert isinstance(transport, _PipeTransport)
         while not transport._paused:

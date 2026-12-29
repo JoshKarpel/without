@@ -14,7 +14,9 @@ from dataclasses import field
 from datetime import timedelta
 
 import h2.events
+import h2.exceptions
 import pytest
+from without_async import cancel_futures
 from without_http import ClientRequest
 from without_http import ConnectionPool
 from without_http import Http2Ping
@@ -227,8 +229,62 @@ async def test_a_server_that_sends_but_has_stopped_reading_is_not_taken_for_a_de
             await asyncio.wait_for(_heard(pool, reads), timeout=5)
             clock.run(timedelta(seconds=9))
         response = await answered
-        assert await anext(aiter(response.body)) == b"more "
+        chunks = aiter(response.body)
+        for _ in range(3):
+            assert await asyncio.wait_for(anext(chunks), timeout=5) == b"more "
         await response.body.aclose()
+
+
+async def test_a_reply_that_can_not_be_sent_does_not_stop_the_client_from_hearing_the_server(
+    network: _Network, clock: _Clock
+) -> None:
+    async with _pool(network, clock) as pool:
+        answered = asyncio.create_task(pool(ClientRequest("POST", _URL, body=large_upload())))
+        peer = await _dialed(network, 1)
+        stream_id = await peer.requested()
+        await peer.filled()
+
+        (connection,) = pool._h2.values()
+        reads = connection._reads
+        peer.conn.ping(b"answerme")
+        peer.flush()
+        reads = await asyncio.wait_for(_heard(pool, reads), timeout=5)
+        peer.respond(stream_id, b"more ", end=False)
+        await asyncio.wait_for(_heard(pool, reads), timeout=5)
+        response = await answered
+        await response.body.aclose()
+
+
+async def test_a_server_that_provokes_replies_is_not_heard_again_until_it_reads_them(
+    network: _Network, clock: _Clock
+) -> None:
+    async with _pool(network, clock) as pool:
+        waiting = asyncio.create_task(pool(ClientRequest("POST", _URL, body=large_upload())))
+        peer = await _dialed(network, 1)
+        await peer.requested()
+        await peer.filled()
+
+        (connection,) = pool._h2.values()
+        reads = connection._reads
+        for _ in range(4000):  # each acknowledged in 17 bytes, so past 64 KiB in all
+            peer.conn.ping(b"answerme")
+        peer.flush()
+        reads = await asyncio.wait_for(_heard(pool, reads), timeout=5)
+        peer.conn.ping(b"answerme")
+        peer.flush()
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert connection._reads == reads
+
+        await peer.until(h2.events.PingAckReceived)
+        reads = await asyncio.wait_for(_heard(pool, reads), timeout=5)
+        await peer.stalled()
+        for _ in range(2):  # the count starts again, so a few more are no trouble
+            peer.conn.ping(b"answerme")
+            peer.flush()
+            reads = await asyncio.wait_for(_heard(pool, reads), timeout=5)
+
+        await cancel_futures([waiting])
 
 
 async def test_a_late_answer_saves_the_connection_and_the_next_ping_counts_from_it(
@@ -293,6 +349,24 @@ async def test_no_ping_is_sent_until_a_request_is_open(network: _Network, clock:
         await peer.until(h2.events.PingReceived)  # at once, since the connection has long been quiet
         peer.respond(stream_id)
         assert await opened == b"done"
+
+
+async def test_a_request_whose_headers_are_rejected_does_not_keep_pings_going(network: _Network, clock: _Clock) -> None:
+    async with _pool(network, clock) as pool:
+        answered = asyncio.create_task(_get(pool))
+        peer = await _dialed(network, 1)
+        stream_id = await peer.requested()
+        await clock.asleep()
+        with pytest.raises(h2.exceptions.ProtocolError, match="pseudo-header"):
+            async with request(pool, "GET", _URL, headers=((b":unknown", b"value"),)):
+                raise AssertionError("it was never sent")  # pragma: no cover
+        peer.respond(stream_id)
+        assert await answered == b"done"
+
+        clock.run(timedelta(seconds=10))
+        (connection,) = pool._h2.values()
+        assert connection._pinger is not None
+        await asyncio.wait_for(connection._pinger, timeout=5)
 
 
 async def test_pings_run_on_the_real_clock_by_default(network: _Network) -> None:

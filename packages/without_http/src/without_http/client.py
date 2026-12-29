@@ -81,6 +81,7 @@ _NO_TIMEOUT = Timeout()  # a shared immutable "no timeouts" value, safe as a def
 _DEFAULT_SOCKET_OPTIONS = tcp_keepalive()  # likewise: a shared immutable "keepalive on" default
 _MAX_IDLE = timedelta(seconds=15)
 _PING_DATA = bytes(8)  # a PING must carry eight bytes; anything that arrives is an answer, so they say nothing
+_MAX_UNSENT_REPLIES = 65536  # in bytes: thousands of acknowledgements, so only a server set on provoking them gets here
 _CLOSED_EARLY = "the HTTP/2 connection closed before the response completed"
 
 # Wire codecs. Request/response tokens are ASCII; Set-Cookie / Cookie header text
@@ -898,8 +899,10 @@ class _Http2Connection:
                         raise ConnectionError("the HTTP/2 connection closed before the request was sent")
                     if self._conn.open_outbound_streams < self._conn.remote_settings.max_concurrent_streams:
                         stream_id = self._conn.get_next_available_stream_id()
-                        self._streams[stream_id] = stream
                         self._conn.send_headers(stream_id, headers, end_stream=end_stream)
+                        # Registered only once h2 has accepted the headers: nothing would remove a
+                        # rejected stream, and pings go on for as long as any is registered.
+                        self._streams[stream_id] = stream
                         self._writer.write(self._conn.data_to_send())
                         if self._ping is not None and (self._pinger is None or self._pinger.done()):
                             self._pinger = asyncio.create_task(self._ping_while_quiet(self._ping))
@@ -1003,11 +1006,10 @@ class _Http2Connection:
             async with self._lock:
                 if not self._closed.is_set():
                     self._conn.acknowledge_received_data(length, stream_id)
+                    # Not drained: an upload that the server has stopped reading leaves the shared
+                    # buffer full, and no timeout covers a wait here. These stay few: a server
+                    # has to read them before flow control lets it send more.
                     self._writer.write(self._conn.data_to_send())
-            # A lost connection is `stream.error`'s to report, once the chunks run out: a response
-            # that had all arrived before the loss is still complete.
-            with suppress(OSError):
-                await self._writer.drain()
         if stream.error is not None:
             raise stream.error
         for trailer in stream.trailers:
@@ -1030,6 +1032,7 @@ class _Http2Connection:
         self._stream_gate.set()
 
     async def _run(self) -> None:
+        unsent = 0
         try:
             while not self._closed.is_set():
                 data = await self._reader.read(_BUFFER)
@@ -1044,11 +1047,13 @@ class _Http2Connection:
                         events = []
                     replies = self._conn.data_to_send()
                     self._writer.write(replies)
-                # Only for what this loop wrote, which bounds the replies that a server can
-                # provoke without reading them. Waiting on an upload's full buffer as well would
-                # stop this from hearing a server that is still sending.
-                if replies:
+                # Drained only once the replies add up, which bounds what a server can provoke
+                # without reading it. An upload may have filled the buffer already, so draining for
+                # each reply would stop this from hearing a server that is still sending.
+                unsent += len(replies)
+                if unsent > _MAX_UNSENT_REPLIES:
                     await self._writer.drain()
+                    unsent = 0
                 for event in events:
                     self._handle(event)
         except OSError:
