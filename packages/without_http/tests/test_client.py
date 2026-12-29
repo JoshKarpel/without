@@ -61,6 +61,7 @@ from without_http.client import _target
 from without_http.client import _utcnow
 from without_http.client import _with_cookie
 from without_http.client import _with_release
+from without_http.idle import IdleLimit
 
 from .helpers import chunks
 from .helpers import large_upload
@@ -377,7 +378,7 @@ async def test_send_body_stops_at_a_chunk_boundary_when_the_peer_half_closes(
     stream_pair: _StreamPairFactory,
 ) -> None:
     (client_reader, client_writer), (peer_reader, peer_writer) = await stream_pair()
-    connection = _Http11Connection.new(client_reader, client_writer)
+    connection = _Http11Connection.new(client_reader, client_writer, IdleLimit(None))
     url = "http://upstream/upload"
 
     async def body() -> AsyncIterator[bytes]:
@@ -401,7 +402,7 @@ async def test_send_body_skips_the_end_of_message_when_the_peer_half_closes(
     stream_pair: _StreamPairFactory,
 ) -> None:
     (client_reader, client_writer), (peer_reader, peer_writer) = await stream_pair()
-    connection = _Http11Connection.new(client_reader, client_writer)
+    connection = _Http11Connection.new(client_reader, client_writer, IdleLimit(None))
     url = "http://upstream/upload"
 
     async def body() -> AsyncIterator[bytes]:

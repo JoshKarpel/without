@@ -4,6 +4,7 @@ import asyncio
 import ssl
 from collections import deque
 from collections.abc import AsyncIterator
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from contextlib import suppress
 from dataclasses import dataclass
@@ -11,6 +12,8 @@ from dataclasses import field
 
 import h2.config
 import h2.connection
+import h2.events
+import h2.settings
 from without_asgi import ASGIApp
 from without_asgi import HttpScope
 from without_asgi import RawScope
@@ -20,7 +23,11 @@ from without_asgi import Send
 from without_asgi import make_asgi_app
 from without_asgi import parse_http_scope
 from without_asgi.routing import buffered
+from without_http.client import Connect
 from without_http.testing import AUTHORITY
+from without_http.testing import Endpoint
+from without_http.testing import _PipeTransport
+from without_http.testing import pipe
 from wsproto import ConnectionType
 from wsproto import WSConnection
 from wsproto.events import BytesMessage
@@ -70,6 +77,84 @@ async def large_upload() -> AsyncIterator[bytes]:
     # only ever pays for the chunks it actually wrote.
     for _ in range(512):  # pragma: no branch - the early response cancels this before the loop finishes
         yield b"x" * 100_000
+
+
+def dialing(dial: Callable[[], Endpoint]) -> Connect:
+    """A `Connect` that gets each connection from `dial`, whatever origin it is asked for."""
+
+    async def connect(
+        host: str, port: int, **_options: object
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
+        return (*dial(), "http/1.1")
+
+    return connect
+
+
+async def close_endpoints(*endpoints: Endpoint) -> None:
+    """Close each end of a `pipe`, so no writer is left dangling."""
+    for _reader, writer in endpoints:
+        writer.close()
+    for _reader, writer in endpoints:
+        await writer.wait_closed()
+
+
+@dataclass(slots=True)
+class H2Peer:
+    """The server's end of one connection, which reads and answers only when it is asked to."""
+
+    client: Endpoint
+    server: Endpoint
+    conn: h2.connection.H2Connection
+    events: list[h2.events.Event] = field(default_factory=list)
+
+    @classmethod
+    def new(cls) -> H2Peer:
+        client, server = pipe()
+        conn = h2.connection.H2Connection(config=h2.config.H2Configuration(client_side=False))
+        conn.initiate_connection()
+        peer = cls(client=client, server=server, conn=conn)
+        peer.flush()
+        return peer
+
+    def flush(self) -> None:
+        self.server[1].write(self.conn.data_to_send())
+
+    async def filled(self) -> None:
+        """
+        Let the client send until it has filled the connection, by reading none of it.
+
+        Windows this wide leave the connection's own buffer as the only thing that can fill.
+        """
+        self.conn.update_settings({h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: 2**30})
+        self.conn.increment_flow_control_window(2**30)
+        self.flush()
+        transport = self.client[1].transport
+        assert isinstance(transport, _PipeTransport)
+        while not transport._paused:
+            await asyncio.sleep(0)
+
+    async def until[E: h2.events.Event](self, kind: type[E]) -> tuple[E, list[h2.events.Event]]:
+        """The next event of this kind, and those that came before it. The replies wait for `flush`."""
+        before: list[h2.events.Event] = []
+        while True:
+            while self.events:
+                event = self.events.pop(0)
+                if isinstance(event, kind):
+                    return event, before
+                before.append(event)
+            self.events += self.conn.receive_data(await self.server[0].read(65536))
+
+    async def requested(self) -> int:
+        """The next request's stream, having had no `PING` before it."""
+        received, before = await self.until(h2.events.RequestReceived)
+        assert not [event for event in before if isinstance(event, h2.events.PingReceived)]
+        return received.stream_id
+
+    def respond(self, stream_id: int, body: bytes = b"done", *, start: bool = True, end: bool = True) -> None:
+        if start:
+            self.conn.send_headers(stream_id, [(":status", "200")])
+        self.conn.send_data(stream_id, body, end_stream=end)
+        self.flush()
 
 
 def h2_client() -> h2.connection.H2Connection:

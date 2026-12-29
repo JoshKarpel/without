@@ -33,3 +33,13 @@ def test_the_longer_of_the_two_ages_decides(monotonic_elapsed: float, wall_elaps
     wall.now += wall_elapsed
 
     assert quiet.exceeded is exceeded
+
+
+def test_the_time_elapsed_leaves_out_what_only_the_wall_clock_saw() -> None:
+    monotonic, wall = _Clock(500.0), _Clock(1_800_000_000.0)
+    quiet = IdleLimit(None, monotonic=monotonic, wall=wall).start()
+
+    monotonic.now += 3.0
+    wall.now += 600.0
+
+    assert quiet.elapsed == timedelta(seconds=3)

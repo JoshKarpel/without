@@ -89,7 +89,9 @@
   body is another response, now reaches the caller rather than leaving the request to
   wait forever.
 - **`without-http`**: closing a `ConnectionPool` closes its HTTP/2 connections at the same
-  time rather than in turn, since each one over TLS waits for its server to answer.
+  time rather than in turn, since each one over TLS waits for its server to answer. It
+  doesn't wait for a server that has been silent for longer than `max_idle` or through a
+  timeout.
 
 ### Removed
 
@@ -129,6 +131,8 @@
   request to that origin joined the dead connection and timed out too.
 - **`without-http`**: a `read` timeout reaches the caller of an HTTP/2 upload that the
   server has stopped reading, where the client waited on its full send buffer first.
+- **`without-http`**: an HTTP/2 upload that the server has stopped reading no longer keeps
+  the client from reading what the server sends, on any request sharing the connection.
 - **`without-cli`**: a `ValueError` from a factory passed to `into` rejects the command
   line, naming the combined parameters, where it escaped `parse_argv`.
 

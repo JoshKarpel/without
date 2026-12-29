@@ -8,27 +8,23 @@ are the test's own, so each `PING` is due exactly when a test says so and nothin
 from __future__ import annotations
 
 import asyncio
-import ssl
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import timedelta
 
-import h2.config
-import h2.connection
 import h2.events
-import h2.settings
 import pytest
 from without_http import ClientRequest
 from without_http import ConnectionPool
 from without_http import Http2Ping
-from without_http import Timeout
 from without_http import request
-from without_http.client import _NO_TIMEOUT
-from without_http.socket_options import SocketOptions
 from without_http.testing import Endpoint
-from without_http.testing import _PipeTransport
-from without_http.testing import pipe
+
+from .helpers import H2Peer
+from .helpers import close_endpoints
+from .helpers import dialing
+from .helpers import large_upload
 
 _URL = "http://testserver"
 _PING = Http2Ping(interval=timedelta(seconds=10), timeout=timedelta(seconds=25))
@@ -67,67 +63,14 @@ class _Clock:
 
 
 @dataclass(slots=True)
-class _Peer:
-    """The server's end of one connection, which reads and answers only when it is asked to."""
-
-    client: Endpoint
-    server: Endpoint
-    conn: h2.connection.H2Connection
-    events: list[h2.events.Event] = field(default_factory=list)
-
-    @classmethod
-    def new(cls) -> _Peer:
-        client, server = pipe()
-        conn = h2.connection.H2Connection(config=h2.config.H2Configuration(client_side=False))
-        conn.initiate_connection()
-        peer = cls(client=client, server=server, conn=conn)
-        peer.flush()
-        return peer
-
-    def flush(self) -> None:
-        self.server[1].write(self.conn.data_to_send())
-
-    async def until[E: h2.events.Event](self, kind: type[E]) -> tuple[E, list[h2.events.Event]]:
-        """The next event of this kind, and those that came before it. The replies wait for `flush`."""
-        before: list[h2.events.Event] = []
-        while True:
-            while self.events:
-                event = self.events.pop(0)
-                if isinstance(event, kind):
-                    return event, before
-                before.append(event)
-            self.events += self.conn.receive_data(await self.server[0].read(65536))
-
-    async def requested(self) -> int:
-        """The next request's stream, having had no `PING` before it."""
-        received, before = await self.until(h2.events.RequestReceived)
-        assert not [event for event in before if isinstance(event, h2.events.PingReceived)]
-        return received.stream_id
-
-    def respond(self, stream_id: int, body: bytes = b"done", *, start: bool = True, end: bool = True) -> None:
-        if start:
-            self.conn.send_headers(stream_id, [(":status", "200")])
-        self.conn.send_data(stream_id, body, end_stream=end)
-        self.flush()
-
-
-@dataclass(slots=True)
 class _Network:
-    """Dials a new `_Peer` each time, and keeps them so that none is collected and closed."""
+    """Dials a new `H2Peer` each time, and keeps them so that none is collected and closed."""
 
-    peers: list[_Peer] = field(default_factory=list)
+    peers: list[H2Peer] = field(default_factory=list)
 
-    async def connect(
-        self,
-        host: str,
-        port: int,
-        *,
-        ssl_context: ssl.SSLContext | None,
-        timeout: Timeout = _NO_TIMEOUT,  # noqa: ASYNC109 - the `Connect` signature
-        socket_options: SocketOptions = (),
-    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
-        self.peers.append(_Peer.new())
-        return (*self.peers[-1].client, "http/1.1")
+    def dial(self) -> Endpoint:
+        self.peers.append(H2Peer.new())
+        return self.peers[-1].client
 
 
 @pytest.fixture
@@ -139,17 +82,14 @@ def clock() -> _Clock:
 async def network() -> AsyncIterator[_Network]:
     network = _Network()
     yield network
-    for peer in network.peers:
-        peer.client[1].close()
-        peer.server[1].close()
-    await asyncio.sleep(0)  # each close reports `connection_lost` on the loop's next pass
+    await close_endpoints(*(end for peer in network.peers for end in (peer.client, peer.server)))
 
 
 def _pool(
     network: _Network, clock: _Clock, *, ping: Http2Ping | None = _PING, max_idle: timedelta | None = None
 ) -> ConnectionPool:
     return ConnectionPool(
-        connect=network.connect,
+        connect=dialing(network.dial),
         force_http2_cleartext=True,
         max_idle=max_idle,
         http2_ping=ping,
@@ -164,7 +104,7 @@ async def _get(pool: ConnectionPool) -> bytes:
         return await body.read()
 
 
-async def _dialed(network: _Network, count: int) -> _Peer:
+async def _dialed(network: _Network, count: int) -> H2Peer:
     while len(network.peers) < count:
         await asyncio.sleep(0)
     return network.peers[count - 1]
@@ -183,7 +123,7 @@ async def test_a_ping_keeps_a_slow_server_from_being_taken_for_a_dead_one(networ
         slow = asyncio.create_task(_get(pool))
         peer = await _dialed(network, 1)
         stream_id = await peer.requested()
-        reads = await _heard(pool, 1)
+        reads = await _heard(pool, 0)
 
         for _ in range(3):
             assert await clock.asleep() == timedelta(seconds=10)
@@ -212,7 +152,7 @@ async def test_a_ping_nothing_answers_fails_the_requests_waiting_for_a_response(
         peer = await _dialed(network, 1)
         for _ in waiting:
             await peer.requested()
-        await _heard(pool, 1)
+        await _heard(pool, 0)
 
         assert await clock.asleep() == timedelta(seconds=10)
         clock.run(timedelta(seconds=10))
@@ -238,7 +178,7 @@ async def test_a_ping_nothing_answers_fails_a_body_rather_than_ending_it(network
         reading = asyncio.create_task(_get(pool))
         peer = await _dialed(network, 1)
         stream_id = await peer.requested()
-        reads = await _heard(pool, 1)
+        reads = await _heard(pool, 0)
         peer.respond(stream_id, b"the first part of ", end=False)
         await _heard(pool, reads)
 
@@ -274,22 +214,11 @@ async def test_a_ping_nothing_answers_spares_a_response_that_had_all_arrived(net
 async def test_a_server_that_sends_but_has_stopped_reading_is_not_taken_for_a_dead_one(
     network: _Network, clock: _Clock
 ) -> None:
-    async def endless() -> AsyncIterator[bytes]:
-        while True:
-            yield b"x" * 100_000
-
     async with _pool(network, clock) as pool:
-        answered = asyncio.create_task(pool(ClientRequest("POST", _URL, body=endless())))
+        answered = asyncio.create_task(pool(ClientRequest("POST", _URL, body=large_upload())))
         peer = await _dialed(network, 1)
-        # Windows this wide leave the connection's own buffer as the only thing that can fill.
-        peer.conn.update_settings({h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: 2**30})
-        peer.conn.increment_flow_control_window(2**30)
-        peer.flush()
         stream_id = await peer.requested()
-        transport = peer.client[1].transport
-        assert isinstance(transport, _PipeTransport)
-        while not transport._paused:
-            await asyncio.sleep(0)
+        await peer.filled()
 
         (connection,) = pool._h2.values()
         for start in (True, False, False):
@@ -309,7 +238,7 @@ async def test_a_late_answer_saves_the_connection_and_the_next_ping_counts_from_
         waiting = asyncio.create_task(_get(pool))
         peer = await _dialed(network, 1)
         stream_id = await peer.requested()
-        reads = await _heard(pool, 1)
+        reads = await _heard(pool, 0)
 
         clock.run(await clock.asleep())
         await peer.until(h2.events.PingReceived)
@@ -332,7 +261,7 @@ async def test_anything_the_server_sends_puts_off_the_next_ping(network: _Networ
         waiting = asyncio.create_task(_get(pool))
         peer = await _dialed(network, 1)
         stream_id = await peer.requested()
-        reads = await _heard(pool, 1)
+        reads = await _heard(pool, 0)
 
         assert await clock.asleep() == timedelta(seconds=10)
         clock.run(timedelta(seconds=7))
@@ -368,7 +297,7 @@ async def test_no_ping_is_sent_until_a_request_is_open(network: _Network, clock:
 
 async def test_pings_run_on_the_real_clock_by_default(network: _Network) -> None:
     ping = Http2Ping(interval=timedelta(milliseconds=1), timeout=timedelta(milliseconds=1))
-    async with ConnectionPool(connect=network.connect, force_http2_cleartext=True, http2_ping=ping) as pool:
+    async with ConnectionPool(connect=dialing(network.dial), force_http2_cleartext=True, http2_ping=ping) as pool:
         with pytest.raises(ConnectionError, match="did not answer an HTTP/2 PING"):
             await _get(pool)
         assert len(network.peers) == 1

@@ -16,6 +16,7 @@ from without_http import request
 from without_http.client import _empty_body
 from without_http.client import _Http2Connection
 from without_http.client import _Stream
+from without_http.idle import IdleLimit
 
 
 @asynccontextmanager
@@ -35,7 +36,7 @@ async def _idle_connection() -> AsyncIterator[_Http2Connection]:
     host, port = server.sockets[0].getsockname()[:2]
     reader, writer = await asyncio.open_connection(host, port)
     conn = h2.connection.H2Connection(config=h2.config.H2Configuration(client_side=True, header_encoding=None))
-    connection = _Http2Connection(reader, writer, conn, asyncio.Lock(), {}, asyncio.Event())
+    connection = _Http2Connection(reader, writer, conn, asyncio.Lock(), {}, asyncio.Event(), IdleLimit(None).start())
     try:
         yield connection
     finally:
@@ -319,7 +320,8 @@ async def test_a_response_body_cut_short_by_a_goaway_raises_rather_than_ending()
         ConnectionPool(force_http2_cleartext=True) as pool,
     ):
         async with request(pool, "GET", f"http://{host}:{port}/") as (head, body):
-            await asyncio.sleep(0.15)  # let the GOAWAY mark the connection closed
+            (connection,) = pool._h2.values()
+            await connection._closed.wait()  # as the GOAWAY arrives
             with pytest.raises(ConnectionError, match="closed before the response completed"):
                 await body.read()
             assert head.status == 200

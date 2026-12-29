@@ -756,13 +756,14 @@ There are two cases:
 TCP keepalive handles the second case while the connection is idle.
 The kernel probes it
 and closes it when the peer stops responding.
+[`max_idle`](#replace-connections-that-died-in-silence) covers the time
+before the probes have run.
 Linux doesn't probe while sent data is waiting to be acknowledged,
 so keepalive can't end a request that has already stalled.
 Use a [timeout](#timeouts) for that,
 or [`http2_ping`](#replace-connections-that-died-in-silence) over HTTP/2.
-[`max_idle`](#replace-connections-that-died-in-silence) covers the time
-before the probes have run.
-The pool turns it on by default, through `socket_options`:
+
+The pool turns keepalive on by default, through `socket_options`:
 
 ```python
 from without_async import Seconds

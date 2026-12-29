@@ -9,20 +9,17 @@ open. Everything here is in memory and on clocks the test sets, so nothing sleep
 from __future__ import annotations
 
 import asyncio
-import ssl
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import timedelta
 
-import h2.config
-import h2.connection
-import h2.settings
 import pytest
 from without_asgi import RawScope
 from without_asgi import Receive
 from without_asgi import Send
+from without_async import background_task
 from without_async import cancel_futures
 from without_http import ConnectionPool
 from without_http import ReadTimeout
@@ -32,10 +29,13 @@ from without_http import request
 from without_http.client import _NO_TIMEOUT
 from without_http.server import _DEFAULT_LIMITS
 from without_http.server import _serve_connection
-from without_http.socket_options import SocketOptions
 from without_http.testing import Endpoint
-from without_http.testing import _PipeTransport
 from without_http.testing import pipe
+
+from .helpers import H2Peer
+from .helpers import close_endpoints
+from .helpers import dialing
+from .helpers import large_upload
 
 _URL = "http://testserver"
 _PROTOCOLS = pytest.mark.parametrize("http2", [pytest.param(False, id="h1"), pytest.param(True, id="h2")])
@@ -90,15 +90,7 @@ class _Network:
             await self.finish.wait()
         await body(b"last", more=False)
 
-    async def connect(
-        self,
-        host: str,
-        port: int,
-        *,
-        ssl_context: ssl.SSLContext | None,
-        timeout: Timeout = _NO_TIMEOUT,  # noqa: ASYNC109 - the `Connect` signature
-        socket_options: SocketOptions = (),
-    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
+    def dial(self) -> Endpoint:
         self.dials += 1
         client, client_side = pipe()
         server_side, server = pipe()
@@ -109,7 +101,7 @@ class _Network:
         ]
         self.flows.append((client_side[0], pumps))
         self.tasks += [*pumps, asyncio.create_task(_serve_connection(self.app, *server, _DEFAULT_LIMITS))]
-        return (*client, "http/1.1")
+        return client
 
     async def lose_flows(self) -> None:
         flows, self.flows = self.flows, []
@@ -121,21 +113,17 @@ class _Network:
         if await from_client.read(1):
             self.lost.set()
 
-    async def get(self, pool: ConnectionPool, path: str = "/") -> bytes:
+    async def get(self, pool: ConnectionPool, path: str = "/", limits: Timeout = _NO_TIMEOUT) -> bytes:
         """The response body, or a failure as soon as the request is sent to a dead peer."""
 
         async def answer() -> bytes:
-            async with request(pool, "GET", f"{_URL}{path}") as (_head, body):
+            async with request(pool, "GET", f"{_URL}{path}", timeout=limits) as (_head, body):
                 return await body.read()
 
-        answered, lost = asyncio.create_task(answer()), asyncio.create_task(self.lost.wait())
-        try:
+        async with background_task(answer()) as answered, background_task(self.lost.wait()) as lost:
             await asyncio.wait({answered, lost}, return_when=asyncio.FIRST_COMPLETED)
             assert answered.done(), "the request was sent to a peer that is gone"
             return await answered
-        finally:
-            await cancel_futures([lost])
-            await cancel_futures([answered])
 
 
 async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -173,15 +161,21 @@ async def network() -> AsyncIterator[_Network]:
     network = _Network()
     yield network
     await cancel_futures(network.tasks)
-    for _, writer in network.endpoints:
-        writer.close()
-    await asyncio.sleep(0)  # each close reports `connection_lost` on the loop's next pass
+    await close_endpoints(*network.endpoints)
 
 
-def _pool(network: _Network, clocks: _Clocks, *, http2: bool, max_idle: timedelta | None) -> ConnectionPool:
+def _pool(
+    network: _Network,
+    clocks: _Clocks,
+    *,
+    http2: bool,
+    max_idle: timedelta | None,
+    max_keepalive: int | None = None,
+) -> ConnectionPool:
     return ConnectionPool(
-        connect=network.connect,
+        connect=dialing(network.dial),
         force_http2_cleartext=http2,
+        max_keepalive_per_host=max_keepalive,
         max_idle=max_idle,
         wall_clock=lambda: clocks.wall,
         _monotonic_clock=lambda: clocks.monotonic,
@@ -293,13 +287,7 @@ async def test_reading_what_was_buffered_before_a_suspend_does_not_show_that_the
 async def test_an_expired_h11_connection_does_not_take_the_place_of_a_live_one(
     network: _Network, clocks: _Clocks
 ) -> None:
-    async with ConnectionPool(
-        connect=network.connect,
-        max_keepalive_per_host=1,
-        max_idle=timedelta(seconds=40),
-        wall_clock=lambda: clocks.wall,
-        _monotonic_clock=lambda: clocks.monotonic,
-    ) as pool:
+    async with _pool(network, clocks, http2=False, max_idle=timedelta(seconds=40), max_keepalive=1) as pool:
         waiting = asyncio.create_task(network.get(pool, "/silent"))
         await network.arrived.wait()
         await network.get(pool)
@@ -423,15 +411,23 @@ async def test_closing_the_pool_ends_a_response_on_a_retired_h2_connection(netwo
             assert pool._retired_h2 == set()
 
 
+async def test_closing_the_pool_does_not_wait_for_an_h2_server_that_has_gone_silent(
+    network: _Network, clocks: _Clocks
+) -> None:
+    async with _pool(network, clocks, http2=True, max_idle=timedelta(seconds=40)) as pool:
+        await network.get(pool)
+        await network.lose_flows()
+        clocks.run(timedelta(seconds=41))
+
+    await network.tasks[-1]  # which ends once the client closes, or sends the parting `GOAWAY`
+    assert not network.lost.is_set()
+
+
 async def test_a_request_that_fails_on_a_retired_h2_connection_closes_it(network: _Network, clocks: _Clocks) -> None:
     timeout = _OnDemand()
 
-    async def silent() -> None:
-        async with request(pool, "GET", f"{_URL}/silent", timeout=timeout):
-            raise AssertionError("the server never answers")  # pragma: no cover
-
     async with _pool(network, clocks, http2=True, max_idle=None) as pool:
-        failing = asyncio.create_task(silent())
+        failing = asyncio.create_task(network.get(pool, "/silent", timeout))
         await network.arrived.wait()
         pool.retire()
         assert len(pool._retired_h2) == 1
@@ -527,13 +523,9 @@ async def test_a_slow_response_does_not_cost_an_h2_connection_that_is_otherwise_
 ) -> None:
     timeout = _OnDemand()
 
-    async def slow() -> None:
-        async with request(pool, "GET", f"{_URL}/silent", timeout=timeout):
-            raise AssertionError("the server never answers")  # pragma: no cover
-
     async with _pool(network, clocks, http2=True, max_idle=None) as pool:
         await network.get(pool)
-        waiting = asyncio.create_task(slow())
+        waiting = asyncio.create_task(network.get(pool, "/silent", timeout))
         await network.arrived.wait()
         await network.get(pool)
         timeout.expire()
@@ -545,42 +537,19 @@ async def test_a_slow_response_does_not_cost_an_h2_connection_that_is_otherwise_
 
 
 async def test_a_read_timeout_reaches_the_caller_of_an_h2_upload_that_nothing_is_reading() -> None:
-    near, (_far_reader, far_writer) = pipe()
-    transport = near[1].transport
-    assert isinstance(transport, _PipeTransport)
+    peer = H2Peer.new()
     timeout = _OnDemand()
 
-    async def connect(
-        host: str,
-        port: int,
-        *,
-        ssl_context: ssl.SSLContext | None,
-        timeout: Timeout = _NO_TIMEOUT,  # noqa: ASYNC109 - the `Connect` signature
-        socket_options: SocketOptions = (),
-    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
-        return (*near, "http/1.1")
-
-    async def endless() -> AsyncIterator[bytes]:
-        while True:
-            yield b"x" * 100_000
-
     async def post() -> None:
-        async with request(pool, "POST", _URL, body=endless(), timeout=timeout):
+        async with request(pool, "POST", _URL, body=large_upload(), timeout=timeout):
             raise AssertionError("nothing can answer")  # pragma: no cover
 
-    # Windows this wide leave the connection's own buffer as the only thing that can fill.
-    peer = h2.connection.H2Connection(config=h2.config.H2Configuration(client_side=False))
-    peer.initiate_connection()
-    peer.update_settings({h2.settings.SettingCodes.INITIAL_WINDOW_SIZE: 2**30})
-    peer.increment_flow_control_window(2**30)
-    far_writer.write(peer.data_to_send())
-
-    async with ConnectionPool(connect=connect, force_http2_cleartext=True) as pool:
-        posting = asyncio.create_task(post())
-        while not transport._paused:
-            await asyncio.sleep(0)
-        timeout.expire()
-        with pytest.raises(ReadTimeout):
-            await posting
-    far_writer.close()
-    await asyncio.sleep(0)  # the close reports `connection_lost` on the loop's next pass
+    try:
+        async with ConnectionPool(connect=dialing(lambda: peer.client), force_http2_cleartext=True) as pool:
+            posting = asyncio.create_task(post())
+            await peer.filled()
+            timeout.expire()
+            with pytest.raises(ReadTimeout):
+                await posting
+    finally:
+        await close_endpoints(peer.client, peer.server)

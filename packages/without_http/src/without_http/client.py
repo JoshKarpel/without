@@ -81,6 +81,7 @@ _NO_TIMEOUT = Timeout()  # a shared immutable "no timeouts" value, safe as a def
 _DEFAULT_SOCKET_OPTIONS = tcp_keepalive()  # likewise: a shared immutable "keepalive on" default
 _MAX_IDLE = timedelta(seconds=15)
 _PING_DATA = bytes(8)  # a PING must carry eight bytes; anything that arrives is an answer, so they say nothing
+_CLOSED_EARLY = "the HTTP/2 connection closed before the response completed"
 
 # Wire codecs. Request/response tokens are ASCII; Set-Cookie / Cookie header text
 # is latin-1 (the byte-transparent superset h11 uses). Naming them at module level keeps
@@ -500,16 +501,15 @@ class _Http11Connection:
     _reader: asyncio.StreamReader
     _writer: asyncio.StreamWriter
     _conn: h11.Connection
+    quiet: Quiet
     send_error: BaseException | None = None
-    quiet: Quiet | None = None
     generation: int = 0
 
     @classmethod
     def new(
-        cls, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, idle_limit: IdleLimit | None = None
+        cls, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, idle_limit: IdleLimit
     ) -> _Http11Connection:
-        quiet = idle_limit.start() if idle_limit is not None else None
-        return cls(reader, writer, h11.Connection(our_role=h11.CLIENT), quiet=quiet)
+        return cls(reader, writer, h11.Connection(our_role=h11.CLIENT), idle_limit.start())
 
     @property
     def usable(self) -> bool:
@@ -521,9 +521,7 @@ class _Http11Connection:
         loop, so the transport is closing or the reader is at EOF by checkout time.
         A peer that vanished without one looks open, which is what `quiet` is for.
         """
-        if self._writer.is_closing() or self._reader.at_eof():
-            return False
-        return self.quiet is None or not self.quiet.exceeded
+        return not (self._writer.is_closing() or self._reader.at_eof() or self.quiet.exceeded)
 
     async def send_head(self, request: ClientRequest, parts: SplitResult) -> None:
         """Write the request line and headers and flush them, so the server can respond."""
@@ -604,10 +602,10 @@ class _Http11Connection:
             # Checked before the read, not after, so that waiting on a slow server is not held
             # against it. A caller that took longer than the limit to ask for more may be handed
             # what was buffered long ago, which says nothing about the server now.
-            asked_too_late = self.quiet is not None and self.quiet.exceeded
+            asked_too_late = self.quiet.exceeded
             async with timeout.reading():
                 data = await self._reader.read(_BUFFER)
-            if self.quiet is not None and not asked_too_late:
+            if not asked_too_late:
                 self.quiet = self.quiet.limit.start()
             self._conn.receive_data(data)
             if data:
@@ -694,14 +692,17 @@ class _Stream:
     error: BaseException | None = None
     send_task: asyncio.Task[None] | None = None
 
+    def fail(self, error: BaseException) -> None:
+        """
+        End the stream with an error, waking whatever waits on it.
 
-@dataclass(frozen=True, slots=True)
-class _Pinging:
-    """The pool's `Http2Ping`, with the clock and the sleep that a connection carries it out by."""
-
-    policy: Http2Ping
-    monotonic: Callable[[], float]
-    sleep: Callable[[timedelta], Awaitable[None]]
+        Needed even once the head has been delivered: a body that ended without an
+        error would look complete, when the server never finished it.
+        """
+        self.error = error
+        self.head.set()
+        self.chunks.put_nowait(None)
+        self.window.set()
 
 
 @dataclass(slots=True, eq=False)
@@ -727,31 +728,29 @@ class _Http2Connection:
     _lock: asyncio.Lock
     _streams: dict[int, _Stream]
     _closed: asyncio.Event
+    _quiet: Quiet
     _stream_gate: asyncio.Event = field(default_factory=asyncio.Event)
     _task: asyncio.Task[None] | None = None
     exchanges: int = 0
-    _idle_limit: IdleLimit | None = None
-    _quiet: Quiet | None = None
     _reads: int = 0
     _unresponsive: bool = False
-    _pinging: _Pinging | None = None
-    _heard_at: float = 0.0
+    _ping: Http2Ping | None = None
+    _sleep: Callable[[timedelta], Awaitable[None]] = _sleep_for
     _pinger: asyncio.Task[None] | None = None
-    _unanswered: ConnectionError | None = None
 
     @classmethod
     def start(
         cls,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
-        idle_limit: IdleLimit | None,
-        pinging: _Pinging | None,
+        idle_limit: IdleLimit,
+        ping: Http2Ping | None,
+        sleep: Callable[[timedelta], Awaitable[None]],
     ) -> _Http2Connection:
         conn = h2.connection.H2Connection(config=h2.config.H2Configuration(client_side=True, header_encoding=None))
         connection = cls(
-            reader, writer, conn, asyncio.Lock(), {}, asyncio.Event(), _idle_limit=idle_limit, _pinging=pinging
+            reader, writer, conn, asyncio.Lock(), {}, asyncio.Event(), idle_limit.start(), _ping=ping, _sleep=sleep
         )
-        connection._heard()
         conn.initiate_connection()
         # The preface sits in the writer's buffer; the first request's drain flushes
         # it. `start` runs synchronously to completion, so no other coroutine can write
@@ -771,30 +770,25 @@ class _Http2Connection:
         The silence counts whether or not streams are open, since a peer that vanished
         under an open stream is as gone as one that vanished between them.
         """
-        if self._closed.is_set() or self._unresponsive:
-            return False
-        return self._quiet is None or not self._quiet.exceeded
+        return not (self._closed.is_set() or self._unresponsive or self._quiet.exceeded)
 
     def _heard(self) -> None:
         """Record that the peer is alive, as of now."""
         self._reads += 1
-        if self._idle_limit is not None:
-            self._quiet = self._idle_limit.start()
-        if self._pinging is not None:
-            self._heard_at = self._pinging.monotonic()
+        self._quiet = self._quiet.limit.start()
 
-    async def _ping_while_quiet(self, pinging: _Pinging) -> None:
+    async def _ping_while_quiet(self, ping: Http2Ping) -> None:
         """
         Send a `PING` whenever the server falls silent, until no stream is open or one goes unanswered.
 
         Anything that arrives counts as an answer, since it shows as much as the
         acknowledgement would, and a busy connection may be slow to deliver that.
         """
-        interval, timeout = pinging.policy.interval, pinging.policy.timeout
+        interval, timeout = ping.interval, ping.timeout
         while self._streams:
-            quiet = timedelta(seconds=pinging.monotonic() - self._heard_at)
+            quiet = self._quiet.elapsed
             if quiet < interval:
-                await pinging.sleep(interval - quiet)
+                await self._sleep(interval - quiet)
                 continue
             reads, left = self._reads, timeout
             await self._send_ping()
@@ -802,11 +796,10 @@ class _Http2Connection:
                 # At most an interval at a time: an answer starts a new quiet period, which
                 # could otherwise be over long before this looked again.
                 step = min(left, interval)
-                await pinging.sleep(step)
+                await self._sleep(step)
                 left -= step
             if self._reads == reads:
-                self._unanswered = ConnectionError(f"the server did not answer an HTTP/2 PING within {timeout}")
-                self.close()
+                self.close(f"the server did not answer an HTTP/2 PING within {timeout}")
                 return
 
     async def _send_ping(self) -> None:
@@ -908,8 +901,8 @@ class _Http2Connection:
                         self._streams[stream_id] = stream
                         self._conn.send_headers(stream_id, headers, end_stream=end_stream)
                         self._writer.write(self._conn.data_to_send())
-                        if self._pinging is not None and (self._pinger is None or self._pinger.done()):
-                            self._pinger = asyncio.create_task(self._ping_while_quiet(self._pinging))
+                        if self._ping is not None and (self._pinger is None or self._pinger.done()):
+                            self._pinger = asyncio.create_task(self._ping_while_quiet(self._ping))
                         return stream_id
                     self._stream_gate.clear()
                 await self._stream_gate.wait()
@@ -945,11 +938,7 @@ class _Http2Connection:
         return True
 
     async def _fail_stream(self, stream_id: int, stream: _Stream, exc: BaseException) -> None:
-        stream.error = exc
-        if not stream.head.is_set():
-            stream.head.set()
-        stream.chunks.put_nowait(None)
-        stream.window.set()
+        stream.fail(exc)
         await self.abort(stream_id)
 
     async def _send_data(
@@ -1069,16 +1058,11 @@ class _Http2Connection:
                 self._pinger.cancel()
             self._fail_pending()
 
-    def _fail_pending(self) -> None:
+    def _fail_pending(self, reason: str = _CLOSED_EARLY) -> None:
         self._closed.set()
-        error = self._unanswered or ConnectionError("the HTTP/2 connection closed before the response completed")
+        error = ConnectionError(reason)
         for stream in self._streams.values():
-            # Even with the head already delivered: a body that ended without an error here
-            # would look complete, when the server never finished it.
-            stream.error = error
-            stream.head.set()
-            stream.chunks.put_nowait(None)
-            stream.window.set()
+            stream.fail(error)
         self._streams.clear()
         self._stream_gate.set()  # wake any request waiting on a stream slot so it sees the close
 
@@ -1102,10 +1086,7 @@ class _Http2Connection:
                 self._stream_gate.set()  # a slot freed; wake a request waiting to issue one
             case h2.events.StreamReset(stream_id=stream_id):
                 if (stream := self._streams.pop(stream_id, None)) is not None:
-                    stream.error = ConnectionError("the server reset the HTTP/2 stream")
-                    stream.head.set()
-                    stream.chunks.put_nowait(None)
-                    stream.window.set()
+                    stream.fail(ConnectionError("the server reset the HTTP/2 stream"))
                 self._stream_gate.set()  # a slot freed; wake a request waiting to issue one
             case h2.events.WindowUpdated(stream_id=stream_id):
                 if stream_id == 0:
@@ -1122,19 +1103,21 @@ class _Http2Connection:
             case _:
                 pass
 
-    def close(self) -> None:
+    def close(self, reason: str = _CLOSED_EARLY) -> None:
         """
-        Drop the connection now, failing whatever is still open on it.
+        Drop the connection now, failing whatever is still open on it with `reason`.
 
         Aborted rather than closed gracefully, as `_Http11Connection.close` is: the peer
         may be gone, and a graceful close over TLS waits for it to answer.
         """
-        self._closed.set()
+        self._fail_pending(reason)
         if self._task is not None:  # pragma: no branch - `start` always sets it
             self._task.cancel()
         self._writer.transport.abort()
 
     async def aclose(self) -> None:
+        if not self.usable:
+            self.close()  # first, since a peer that may be gone is not worth waiting for
         self._closed.set()
         try:
             await cancel_futures([self._task, self._pinger])  # either may be None; skipped
@@ -1258,7 +1241,8 @@ class _HostPool:
         closed. The caller reports connection health only, never pool policy.
         """
         try:
-            self._drop_expired()
+            if self.max_keepalive is not None:
+                self._drop_expired()
             under_keepalive = self.max_keepalive is None or len(self.idle) < self.max_keepalive
             current = connection.generation == self.generation
             if reusable and current and not self.closed and under_keepalive:
@@ -1363,13 +1347,11 @@ class ConnectionPool:
     old connection until they finish. It MUST be positive, or `None` to trust a
     connection for as long as it looks open.
 
-    `http2_ping` sends a `PING` when an HTTP/2 server falls silent while requests are
-    open, and closes the connection if nothing comes back (see `Http2Ping`). It ends a
-    request whose connection died under it, which `max_idle` can't. An answer counts as
-    hearing from the server, so it also keeps `max_idle` from giving up on one that is
-    only slow. That needs a `PING` sent before `max_idle` runs out, so when both are set
-    its `interval` MUST be shorter. It is off by default, sends nothing on an idle
-    connection, and does nothing over HTTP/1.1, which has no equivalent.
+    `http2_ping` ends the requests whose HTTP/2 connection died under them, which
+    `max_idle` can't (see `Http2Ping`). An answer counts as hearing from the server, so
+    it also keeps `max_idle` from giving up on one that is only slow, and when both are
+    set its `interval` MUST be the shorter. It is off by default, sends nothing on an
+    idle connection, and does nothing over HTTP/1.1, which has no equivalent.
 
     `wall_clock` returns the time in seconds since any fixed point, and defaults to
     `time.time`. Pass another when the system clock can't be trusted to be right as soon
@@ -1388,8 +1370,7 @@ class ConnectionPool:
     wall_clock: Callable[[], float] = time.time
     _monotonic_clock: Callable[[], float] = time.monotonic
     _sleep: Callable[[timedelta], Awaitable[None]] = _sleep_for
-    _idle_limit: IdleLimit | None = field(init=False, default=None)
-    _pinging: _Pinging | None = field(init=False, default=None)
+    _idle_limit: IdleLimit = field(init=False)
     _h2: dict[Origin, _Http2Connection] = field(default_factory=dict)
     _retired_h2: set[_Http2Connection] = field(default_factory=set)
     _h11: dict[Origin, _HostPool] = field(default_factory=dict)
@@ -1404,17 +1385,14 @@ class ConnectionPool:
         ):
             if value is not None and value < 1:
                 raise ValueError(f"{name} must be >= 1 when set, got {value}")
-        if self.max_idle is not None:
-            if self.max_idle <= timedelta(0):
-                raise ValueError(f"max_idle must be positive when set, got {self.max_idle}")
-            self._idle_limit = IdleLimit(self.max_idle, monotonic=self._monotonic_clock, wall=self.wall_clock)
-        if self.http2_ping is not None:
-            if self.max_idle is not None and self.http2_ping.interval >= self.max_idle:
-                raise ValueError(
-                    "the http2_ping interval must be shorter than max_idle, "
-                    f"got {self.http2_ping.interval} and {self.max_idle}"
-                )
-            self._pinging = _Pinging(self.http2_ping, monotonic=self._monotonic_clock, sleep=self._sleep)
+        if self.max_idle is not None and self.max_idle <= timedelta(0):
+            raise ValueError(f"max_idle must be positive when set, got {self.max_idle}")
+        if self.max_idle is not None and self.http2_ping is not None and self.http2_ping.interval >= self.max_idle:
+            raise ValueError(
+                "the http2_ping interval must be shorter than max_idle, "
+                f"got {self.http2_ping.interval} and {self.max_idle}"
+            )
+        self._idle_limit = IdleLimit(self.max_idle, monotonic=self._monotonic_clock, wall=self.wall_clock)
 
     async def __aenter__(self) -> Self:
         return self
@@ -1474,8 +1452,7 @@ class ConnectionPool:
                         socket_options=self.socket_options,
                     )
                     if protocol == "h2":
-                        connection = _Http2Connection.start(reader, writer, self._idle_limit, self._pinging)
-                        self._h2[origin] = connection
+                        connection = self._start_h2(origin, reader, writer)
                     else:
                         # ALPN fell back to HTTP/1.1; remember it so future requests
                         # skip the h2 handshake, and reuse this already-open connection.
@@ -1503,8 +1480,13 @@ class ConnectionPool:
                         timeout=timeout,
                         socket_options=self.socket_options,
                     )
-                    connection = _Http2Connection.start(reader, writer, self._idle_limit, self._pinging)
-                    self._h2[origin] = connection
+                    connection = self._start_h2(origin, reader, writer)
+        return connection
+
+    def _start_h2(self, origin: Origin, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> _Http2Connection:
+        """Speak HTTP/2 on a newly opened connection, and give it the origin's later requests."""
+        connection = _Http2Connection.start(reader, writer, self._idle_limit, self.http2_ping, self._sleep)
+        self._h2[origin] = connection
         return connection
 
     async def _h2_response(
@@ -1673,7 +1655,7 @@ class ConnectionPool:
             for multiplexed_connection in self._h2.values():
                 closing.create_task(multiplexed_connection.aclose(), eager_start=True)
             for retired in self._retired_h2:
-                retired.close()  # first, since a peer that may be gone is not worth waiting for
+                retired.close()  # first, as `aclose` does for the others that take no more requests
                 closing.create_task(retired.aclose(), eager_start=True)
             self._h11.clear()
             self._h2.clear()
