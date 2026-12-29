@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.12
 
 ### Added
 
@@ -36,7 +36,8 @@
   yields each burst of items once the source has been quiet for `quiet`, `max_wait` has
   passed since the burst began, or it holds `max_items`, collected into whatever `into`
   makes (a `list` by default). All three bounds are required. Closing it closes the
-  source.
+  source. `deadline`, the pure function it uses to decide when a burst ends, is exported
+  too.
 - **`without-web`**: `RouteSpec`, `handle`, `handle_stream`, and the method decorators
   take `description`, `operation_id`, `tags`, and `security`, and `openapi` takes
   `security_schemes` and a default `security`. An operation's `security=()` says it needs
