@@ -489,8 +489,9 @@ async def resumed() -> None:
 ```
 
 It closes idle connections at once and doesn't wait.
-Requests already under way keep their connections until they finish,
-and every later request opens a new one.
+Requests already under way keep their connections until they finish.
+Every later request goes to a new one,
+as does a request still waiting for the server's HTTP/2 stream limit.
 
 `max_idle` and `retire()` don't help a request
 that was already waiting when its connection died.

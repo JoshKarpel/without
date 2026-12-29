@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from dataclasses import field
 from datetime import timedelta
 
+import h2.settings
 import pytest
 from without_asgi import RawScope
 from without_asgi import Receive
@@ -498,6 +499,60 @@ async def test_an_h2_connection_that_goes_silent_during_an_upload_is_not_reused(
 
         assert await network.get(pool) == b"last"
         assert network.dials == 2
+
+
+@pytest.mark.parametrize("retired", [pytest.param(True, id="retire"), pytest.param(False, id="read-timeout")])
+async def test_requests_waiting_for_a_stream_leave_an_h2_connection_that_is_given_up_on(retired: bool) -> None:
+    peers: list[H2Peer] = []
+    timeout = _OnDemand()
+
+    def dial() -> Endpoint:
+        peer = H2Peer.new()
+        if not peers:
+            peer.conn.update_settings({h2.settings.SettingCodes.MAX_CONCURRENT_STREAMS: 1})
+            peer.flush()
+        peers.append(peer)
+        return peer.client
+
+    async def get(limits: Timeout = _NO_TIMEOUT) -> bytes:
+        async with request(pool, "GET", _URL, timeout=limits) as (_, body):
+            return await body.read()
+
+    try:
+        async with ConnectionPool(connect=dialing(dial), force_http2_cleartext=True, max_idle=None) as pool:
+            first = asyncio.create_task(get())
+            while not peers:
+                await asyncio.sleep(0)
+            peers[0].respond(await peers[0].requested())
+            assert await first == b"done"  # so the server's settings are in, and don't count as an answer below
+            (connection,) = pool._h2.values()
+            stuck = asyncio.create_task(get(timeout))
+            await peers[0].requested()
+            waiting = [asyncio.create_task(get()) for _ in range(2)]
+            while connection.exchanges != 3:
+                await asyncio.sleep(0)
+
+            if retired:
+                pool.retire()
+            else:
+                timeout.expire()
+
+            async with asyncio.timeout(5):
+                while len(peers) < 2:
+                    await asyncio.sleep(0)
+                for _ in waiting:
+                    peers[1].respond(await peers[1].requested())
+                assert await asyncio.gather(*waiting) == [b"done", b"done"]
+            assert len(peers) == 2
+
+            if retired:
+                assert not stuck.done()  # its request was already sent, so it stays
+                timeout.expire()
+            with pytest.raises(ReadTimeout):
+                await stuck
+            assert peers[0].client[1].is_closing()
+    finally:
+        await close_endpoints(*(end for peer in peers for end in (peer.client, peer.server)))
 
 
 async def test_a_timeout_raised_by_the_request_body_does_not_cost_the_h2_connection(

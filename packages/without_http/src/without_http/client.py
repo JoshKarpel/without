@@ -706,6 +706,15 @@ class _Stream:
         self.window.set()
 
 
+class _RetiredBeforeSending(Exception):
+    """
+    The connection stopped taking requests while this one waited for a stream on it.
+
+    Nothing was sent and the body is untouched, so the pool starts again on another
+    connection. It never reaches the caller.
+    """
+
+
 @dataclass(slots=True, eq=False)
 class _Http2Connection:
     """
@@ -733,6 +742,7 @@ class _Http2Connection:
     _stream_gate: asyncio.Event = field(default_factory=asyncio.Event)
     _task: asyncio.Task[None] | None = None
     exchanges: int = 0
+    _retired: bool = False
     _reads: int = 0
     _unresponsive: bool = False
     _ping: Http2Ping | None = None
@@ -771,7 +781,12 @@ class _Http2Connection:
         The silence counts whether or not streams are open, since a peer that vanished
         under an open stream is as gone as one that vanished between them.
         """
-        return not (self._closed.is_set() or self._unresponsive or self._quiet.exceeded)
+        return not (self._closed.is_set() or self._retired or self._unresponsive or self._quiet.exceeded)
+
+    def retire(self) -> None:
+        """Open no more streams here, sending the requests that wait for one back to the pool."""
+        self._retired = True
+        self._stream_gate.set()
 
     def _heard(self) -> None:
         """Record that the peer is alive, as of now."""
@@ -891,6 +906,10 @@ class _Http2Connection:
         raises a slot. Because capacity is re-checked under the lock on each pass, a lost
         wakeup only costs a re-check, never a stall, the same discipline as `window`. The
         `pool` bound (`timeout.pooling()`) covers the whole wait for a slot (a `PoolTimeout`).
+
+        A connection that stops being `usable` during the wait raises `_RetiredBeforeSending`:
+        otherwise each request in the queue would be sent to a peer that is gone, and time out
+        in its turn.
         """
         async with timeout.pooling():
             while True:
@@ -909,6 +928,8 @@ class _Http2Connection:
                         return stream_id
                     self._stream_gate.clear()
                 await self._stream_gate.wait()
+                if not (self._closed.is_set() or self.usable):
+                    raise _RetiredBeforeSending
 
     async def _send_body(
         self, stream_id: int, stream: _Stream, body: Stream[bytes], timeout: Timeout = _NO_TIMEOUT
@@ -1417,11 +1438,15 @@ class ConnectionPool:
         timeout = request.timeout
         parts = urlsplit(request.url)
         origin = _origin(parts)
-        if origin.secure and self.allow_http2:
-            return await self._request_secure(origin, request, parts, timeout)
-        if not origin.secure and self.force_http2_cleartext:
-            return await self._h2_response(await self._acquire_h2c(origin, timeout), request, parts, timeout)
-        return await self._request_h11(origin, request, parts, timeout)
+        while True:
+            try:
+                if origin.secure and self.allow_http2:
+                    return await self._request_secure(origin, request, parts, timeout)
+                if not origin.secure and self.force_http2_cleartext:
+                    return await self._h2_response(await self._acquire_h2c(origin, timeout), request, parts, timeout)
+                return await self._request_h11(origin, request, parts, timeout)
+            except _RetiredBeforeSending:
+                continue
 
     def _context_for_connection(self, *, http2: bool) -> ssl.SSLContext:
         """
@@ -1608,6 +1633,7 @@ class ConnectionPool:
     def _retire_h2(self, origin: Origin) -> None:
         """Give the origin's connection no more requests, and close it once its last one ends."""
         connection = self._h2.pop(origin)
+        connection.retire()
         if connection.exchanges:
             self._retired_h2.add(connection)
         else:
@@ -1635,7 +1661,8 @@ class ConnectionPool:
 
         Idle connections close at once. A request already under way keeps its connection,
         which closes when its response is finished with, so on a connection that is really
-        dead it is the request's own `Timeout` that ends it. A connection still being
+        dead it is the request's own `Timeout` that ends it. One still waiting for the
+        server's HTTP/2 stream limit moves to a new connection. A connection still being
         opened counts as new. The pool stays open, and this never waits.
         """
         for host_pool in self._h11.values():
@@ -1660,7 +1687,6 @@ class ConnectionPool:
             for multiplexed_connection in self._h2.values():
                 closing.create_task(multiplexed_connection.aclose(), eager_start=True)
             for retired in self._retired_h2:
-                retired.close()  # first, as `aclose` does for the others that take no more requests
                 closing.create_task(retired.aclose(), eager_start=True)
             self._h11.clear()
             self._h2.clear()
