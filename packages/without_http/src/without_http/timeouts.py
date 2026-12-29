@@ -23,7 +23,8 @@ class Timeout:
     - `write`: making progress sending the next chunk of the request body (re-armed per
       write, so a lazily-fed body that pauses between chunks does not trip it).
     - `pool`: waiting to acquire a connection slot, which only bites once a per-host
-      bound (or the h2 stream limit) is in force.
+      bound (or the h2 stream limit) is in force. It starts again if the pool gives up on
+      the HTTP/2 connection being waited on, and the request moves to another.
 
     Each axis is a `timedelta`, so the unit is explicit at the call site rather than an
     ambiguous bare number. Every field defaults to `None` (that axis disabled), so the

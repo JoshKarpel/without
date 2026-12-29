@@ -42,9 +42,24 @@
   `security_schemes` and a default `security`. An operation's `security=()` says it needs
   no authorization, where leaving it out inherits the document's. `openapi` raises for an
   `operation_id` on two operations and for a scheme missing from `security_schemes`.
+- **`without-http`**: `ConnectionPool(max_idle=...)` limits how long a connection may hear
+  nothing from its server and still take a new request, over HTTP/1.1 and HTTP/2. It
+  replaces connections that died in silence, such as those a virtual machine held when it
+  was suspended and resumed: the age is measured on the monotonic clock and on
+  `wall_clock`, an argument that defaults to `time.time`, and the longer one counts.
+- **`without-http`**: `ConnectionPool.retire()` closes idle connections and stops reusing
+  busy ones, for an application that is told its network changed.
+- **`without-http`**: `ConnectionPool(http2_ping=Http2Ping(interval=...))` sends an HTTP/2
+  `PING` when a server falls silent while requests are open. If nothing arrives within
+  the `timeout`, those requests raise `ConnectionError`; if the server answers, `max_idle`
+  doesn't replace its connection. It is off by default, and `interval` must be shorter
+  than `max_idle`.
 
 ### Changed
 
+- **`without-http`**: a `ConnectionPool` opens a new connection in place of one that has
+  heard nothing from its server for 15 seconds, where it reused any that looked open.
+  Pass `max_idle=None` to keep the old behavior.
 - **`without-cli`**: a `ValueError` from a converter reaches the user with its own
   message, where it was replaced with `expected METAVAR, got 'value'`. The shipped
   converters word their rejections that way themselves, except that `BOOL` now says
@@ -74,7 +89,9 @@
   body is another response, now reaches the caller rather than leaving the request to
   wait forever.
 - **`without-http`**: closing a `ConnectionPool` closes its HTTP/2 connections at the same
-  time rather than in turn, since each one over TLS waits for its server to answer.
+  time rather than in turn, since each one over TLS waits for its server to answer. It
+  doesn't wait for a server that has been silent for longer than `max_idle` or through a
+  timeout.
 
 ### Removed
 
@@ -106,6 +123,16 @@
   endpoints they wrap, which lost everything but the path and its parameters.
 - **`without-http`**: `subscribe` reconnects when an HTTP/1.1 server closes partway
   through a chunked stream or before it answers a later attempt, where it raised.
+- **`without-http`**: a response body raises `ConnectionError` when its HTTP/2 connection
+  closes before the server has finished it, as over HTTP/1.1, where the part that had
+  arrived was returned as though it were complete.
+- **`without-http`**: a `read` or `write` timeout on an HTTP/2 connection that heard
+  nothing at all during the wait takes the connection out of the pool, where every later
+  request to that origin joined the dead connection and timed out too.
+- **`without-http`**: a `read` timeout reaches the caller of an HTTP/2 upload that the
+  server has stopped reading, where the client waited on its full send buffer first.
+- **`without-http`**: an HTTP/2 upload that the server has stopped reading no longer keeps
+  the client from reading what the server sends, on any request sharing the connection.
 - **`without-cli`**: a `ValueError` from a factory passed to `into` rejects the command
   line, naming the combined parameters, where it escaped `parse_argv`.
 

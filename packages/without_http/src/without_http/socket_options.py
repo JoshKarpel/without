@@ -33,8 +33,10 @@ def tcp_keepalive(
     has gone away *without* a `TCP FIN`: a crashed server, a network partition, a NAT or
     firewall silently dropping the flow. A clean server-side keep-alive close sends a `FIN`,
     which the pool already notices before reuse (`_Http11Connection.usable`); keepalive
-    covers the *silent* case, which matters most when request timeouts are disabled (the
-    default), since nothing else would notice a dead idle socket until a request hung on it.
+    covers the *silent* case, closing the socket of a peer that has gone even while no
+    request needs one. It has no effect once a request has been sent and not acknowledged,
+    since Linux doesn't probe then, so a stalled request needs a `Timeout`, or
+    `ConnectionPool`'s `http2_ping` over HTTP/2.
 
     - `idle`: how long a connection sits idle before the first probe.
     - `interval`: the gap between probes once they start.

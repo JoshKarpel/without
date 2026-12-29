@@ -45,6 +45,7 @@ from without_http.h11_wire import inbound_from_event
 from without_http.h11_wire import scope_from_request
 from without_http.lifespan import LifespanError
 from without_http.lifespan import run_lifespan
+from without_http.ping import Http2Ping
 from without_http.server import Server
 from without_http.server import serving
 from without_http.socket_options import SocketOptions
@@ -90,6 +91,7 @@ __all__ = [
     "CookieJar",
     "Decompressor",
     "HTTPTimeout",
+    "Http2Ping",
     "LifespanError",
     "NotAnEventStream",
     "PoolTimeout",

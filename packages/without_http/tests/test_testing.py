@@ -31,6 +31,7 @@ from without_http.testing import respond
 from without_http.testing import scope_from_client_request
 from without_http.testing import served_pipe
 
+from .helpers import close_endpoints
 from .helpers import tagged_echo_app
 
 
@@ -529,9 +530,7 @@ async def _pipe(**kwargs: object) -> AsyncIterator[tuple[Endpoint, Endpoint]]:
     try:
         yield near, far
     finally:
-        for _reader, writer in (near, far):
-            writer.close()
-            await writer.wait_closed()
+        await close_endpoints(near, far)
 
 
 async def test_pipe_carries_bytes_and_a_half_close_in_both_directions() -> None:

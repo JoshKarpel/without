@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncGenerator
 from collections.abc import Awaitable
 from collections.abc import Callable
@@ -18,6 +17,7 @@ from without_streams import close_stream
 
 from without_http.client import ClientResponse
 from without_http.client import ResponseHead
+from without_http.client import _sleep_for
 from without_http.timeouts import HTTPTimeout
 
 # The half of Server-Sent Events that needs a transport. The format itself is two pure
@@ -62,10 +62,6 @@ class NotAnEventStream(Exception):
     """
 
 
-async def _sleep(duration: timedelta) -> None:
-    await asyncio.sleep(duration.total_seconds())
-
-
 def _is_event_stream(head: ResponseHead) -> bool:
     content_type = first(head.headers, b"content-type")
     if content_type is None:
@@ -80,7 +76,7 @@ def subscribe(
     minimum_reconnect: timedelta = MINIMUM_RECONNECT,
     maximum_reconnect: timedelta = MAXIMUM_RECONNECT,
     max_event_size: int | None = None,
-    sleep: Callable[[timedelta], Awaitable[None]] = _sleep,
+    sleep: Callable[[timedelta], Awaitable[None]] = _sleep_for,
 ) -> AsyncGenerator[ReceivedEvent]:
     """
     Consume an event stream, reconnecting and resuming when it drops.

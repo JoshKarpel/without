@@ -316,7 +316,7 @@ class TestReconnectionTiming:
         # thing it does is convert the unit. Asserting that conversion rather than
         # elapsed wall-clock keeps the test deterministic: `asyncio.sleep` may return
         # marginally before `time.monotonic` shows the full interval.
-        slept = mocker.patch("without_http.sse.asyncio.sleep")
+        slept = mocker.patch("without_http.client.asyncio.sleep")
         recorder = Recorder(stream(b"data: a\n\n"), stream(b"data: b\n\n"))
         assert len(await take(subscribe(feed(recorder), reconnect=timedelta(milliseconds=1500)), 2)) == 2
         slept.assert_awaited_once_with(1.5)
