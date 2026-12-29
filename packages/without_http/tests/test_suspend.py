@@ -246,8 +246,7 @@ async def test_every_expired_h11_connection_is_closed_not_only_the_newest(networ
         (host_pool,) = pool._h11.values()
         oldest, middle, newest = host_pool.idle
         clocks.run(timedelta(seconds=30))
-        host_pool.idle.remove(newest)
-        await host_pool.checkin(newest, reusable=True)
+        await network.get(pool)  # on `newest`, which was returned last
         clocks.run(timedelta(seconds=30))
 
         await network.get(pool)
@@ -256,6 +255,90 @@ async def test_every_expired_h11_connection_is_closed_not_only_the_newest(networ
         assert not middle.usable
         assert host_pool.idle == [newest]
         assert network.dials == 3
+
+
+async def test_an_h11_response_held_through_a_suspend_does_not_return_its_connection(
+    network: _Network, clocks: _Clocks
+) -> None:
+    async with _pool(network, clocks, http2=False, max_idle=timedelta(seconds=40)) as pool:
+        async with request(pool, "GET", _URL) as (_, body):
+            await network.lose_flows()
+            clocks.run(timedelta(seconds=25))
+            clocks.correct_wall(timedelta(seconds=526))
+            assert await body.read() == b"last"  # it had all arrived before the suspend
+
+        assert await network.get(pool) == b"last"
+        assert network.dials == 2
+
+
+async def test_reading_what_was_buffered_before_a_suspend_does_not_show_that_the_server_is_alive(
+    network: _Network, clocks: _Clocks
+) -> None:
+    async with _pool(network, clocks, http2=False, max_idle=timedelta(seconds=40)) as pool:
+        async with request(pool, "GET", f"{_URL}/held") as (_, body):
+            chunks = aiter(body)
+            assert await anext(chunks) == b"first "
+            network.finish.set()
+            unread = network.endpoints[0][0]._buffer  # type: ignore[attr-defined]
+            while not unread.endswith(b"0\r\n\r\n"):
+                await asyncio.sleep(0)
+            await network.lose_flows()
+            clocks.run(timedelta(seconds=41))
+            assert [chunk async for chunk in chunks] == [b"last"]
+
+        assert await network.get(pool) == b"last"
+        assert network.dials == 2
+
+
+async def test_an_expired_h11_connection_does_not_take_the_place_of_a_live_one(
+    network: _Network, clocks: _Clocks
+) -> None:
+    async with ConnectionPool(
+        connect=network.connect,
+        max_keepalive_per_host=1,
+        max_idle=timedelta(seconds=40),
+        wall_clock=lambda: clocks.wall,
+        _monotonic_clock=lambda: clocks.monotonic,
+    ) as pool:
+        waiting = asyncio.create_task(network.get(pool, "/silent"))
+        await network.arrived.wait()
+        await network.get(pool)
+        clocks.run(timedelta(seconds=41))
+        network.finish.set()
+        assert await waiting == b"last"
+
+        await network.get(pool)
+        assert network.dials == 2
+
+
+async def test_a_closed_h11_connection_is_passed_over_for_an_older_one_that_is_open(
+    network: _Network, clocks: _Clocks
+) -> None:
+    network.finish.set()
+    async with _pool(network, clocks, http2=False, max_idle=timedelta(seconds=40)) as pool:
+        await asyncio.gather(*(network.get(pool, "/held") for _ in range(2)))
+        (host_pool,) = pool._h11.values()
+        older, newer = host_pool.idle
+        newer.close()
+
+        await network.get(pool)
+
+        assert host_pool.idle == [older]
+        assert network.dials == 2
+
+
+async def test_an_h11_response_that_was_slow_to_arrive_returns_its_connection(
+    network: _Network, clocks: _Clocks
+) -> None:
+    async with _pool(network, clocks, http2=False, max_idle=timedelta(seconds=40)) as pool:
+        waiting = asyncio.create_task(network.get(pool, "/silent"))
+        await network.arrived.wait()
+        clocks.run(timedelta(seconds=41))
+        network.finish.set()
+        assert await waiting == b"last"
+
+        await network.get(pool)
+        assert network.dials == 1
 
 
 def test_a_pool_limits_idle_connections_by_default() -> None:
@@ -419,6 +502,24 @@ async def test_an_h2_connection_that_goes_silent_during_an_upload_is_not_reused(
 
         assert await network.get(pool) == b"last"
         assert network.dials == 2
+
+
+async def test_a_timeout_raised_by_the_request_body_does_not_cost_the_h2_connection(
+    network: _Network, clocks: _Clocks
+) -> None:
+    async def upload() -> AsyncIterator[bytes]:
+        await network.arrived.wait()
+        yield b"part"
+        raise ReadTimeout  # as when the body is another response, which stalled
+
+    async with _pool(network, clocks, http2=True, max_idle=None) as pool:
+        await network.get(pool)
+        with pytest.raises(ReadTimeout):
+            async with request(pool, "POST", f"{_URL}/silent", body=upload()):
+                raise AssertionError("the server never answers")  # pragma: no cover
+
+        await network.get(pool)
+        assert network.dials == 1
 
 
 async def test_a_slow_response_does_not_cost_an_h2_connection_that_is_otherwise_alive(

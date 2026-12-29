@@ -505,20 +505,25 @@ class _Http11Connection:
     generation: int = 0
 
     @classmethod
-    def new(cls, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> _Http11Connection:
-        return cls(reader, writer, h11.Connection(our_role=h11.CLIENT))
+    def new(
+        cls, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, idle_limit: IdleLimit | None = None
+    ) -> _Http11Connection:
+        quiet = idle_limit.start() if idle_limit is not None else None
+        return cls(reader, writer, h11.Connection(our_role=h11.CLIENT), quiet=quiet)
 
     @property
     def usable(self) -> bool:
         """
-        Whether an idle pooled connection still looks open before it is reused.
+        Whether a connection between exchanges is still good for another.
 
         Catches the common stale case where the server closed the kept-alive
         connection while it sat idle: asyncio surfaces the peer's `FIN` on the event
         loop, so the transport is closing or the reader is at EOF by checkout time.
-        A peer that vanished without one looks open here, which is what `quiet` is for.
+        A peer that vanished without one looks open, which is what `quiet` is for.
         """
-        return not self._writer.is_closing() and not self._reader.at_eof()
+        if self._writer.is_closing() or self._reader.at_eof():
+            return False
+        return self.quiet is None or not self.quiet.exceeded
 
     async def send_head(self, request: ClientRequest, parts: SplitResult) -> None:
         """Write the request line and headers and flush them, so the server can respond."""
@@ -596,8 +601,14 @@ class _Http11Connection:
         and what separates them is whether the end of the stream is what provoked it.
         """
         while (event := self._conn.next_event()) is h11.NEED_DATA:
+            # Checked before the read, not after, so that waiting on a slow server is not held
+            # against it. A caller that took longer than the limit to ask for more may be handed
+            # what was buffered long ago, which says nothing about the server now.
+            asked_too_late = self.quiet is not None and self.quiet.exceeded
             async with timeout.reading():
                 data = await self._reader.read(_BUFFER)
+            if self.quiet is not None and not asked_too_late:
+                self.quiet = self.quiet.limit.start()
             self._conn.receive_data(data)
             if data:
                 continue
@@ -844,16 +855,20 @@ class _Http2Connection:
         # stranded (the h2 mirror of h11's pre-body guard).
         reads = self._reads
         try:
-            async with timeout.writing():
-                await self._writer.drain()
-            stream.send_task = asyncio.create_task(self._send_body(stream_id, stream, body, timeout))
-            async with timeout.reading():
-                await stream.head.wait()
+            try:
+                async with timeout.writing():
+                    await self._writer.drain()
+                stream.send_task = asyncio.create_task(self._send_body(stream_id, stream, body, timeout))
+                async with timeout.reading():
+                    await stream.head.wait()
+            except HTTPTimeout:
+                self._timed_out(reads)
+                raise
+            # Outside the handler above: this may be a timeout that the caller's body raised
+            # about some other connection, which says nothing about this one.
             if stream.error is not None:
                 raise stream.error
-        except BaseException as exc:
-            if isinstance(exc, HTTPTimeout):
-                self._timed_out(reads)
+        except BaseException:
             try:
                 await cancel_futures([stream.send_task])
             finally:
@@ -1000,7 +1015,10 @@ class _Http2Connection:
                 if not self._closed.is_set():
                     self._conn.acknowledge_received_data(length, stream_id)
                     self._writer.write(self._conn.data_to_send())
-            await self._writer.drain()
+            # A lost connection is `stream.error`'s to report, once the chunks run out: a response
+            # that had all arrived before the loss is still complete.
+            with suppress(OSError):
+                await self._writer.drain()
         if stream.error is not None:
             raise stream.error
         for trailer in stream.trailers:
@@ -1033,12 +1051,15 @@ class _Http2Connection:
                     try:
                         events = self._conn.receive_data(data)
                     except h2.exceptions.ProtocolError:
-                        self._writer.write(self._conn.data_to_send())
                         self._closed.set()
                         events = []
-                    else:
-                        self._writer.write(self._conn.data_to_send())
-                await self._writer.drain()
+                    replies = self._conn.data_to_send()
+                    self._writer.write(replies)
+                # Only for what this loop wrote, which bounds the replies that a server can
+                # provoke without reading them. Waiting on an upload's full buffer as well would
+                # stop this from hearing a server that is still sending.
+                if replies:
+                    await self._writer.drain()
                 for event in events:
                     self._handle(event)
         except OSError:
@@ -1160,12 +1181,11 @@ class _HostPool:
     `pool` timeout axis stays inert until a caller opts into a bound; when `max_keepalive`
     is `None` every reusable connection is retained.
 
-    `idle` is in the order the connections were returned, so the oldest are at the front.
+    `idle` is in the order the connections were returned, so the longest unused are at the front.
     """
 
     open_connection: Callable[[Timeout], Awaitable[_Http11Connection]]
     max_keepalive: int | None = None
-    idle_limit: IdleLimit | None = None
     idle: list[_Http11Connection] = field(default_factory=list)
     generation: int = 0
     closed: bool = False
@@ -1177,12 +1197,9 @@ class _HostPool:
         open_connection: Callable[[Timeout], Awaitable[_Http11Connection]],
         max_connections: int | None,
         max_keepalive: int | None,
-        idle_limit: IdleLimit | None,
     ) -> _HostPool:
         semaphore = asyncio.Semaphore(max_connections) if max_connections is not None else None
-        return cls(
-            open_connection=open_connection, max_keepalive=max_keepalive, idle_limit=idle_limit, _semaphore=semaphore
-        )
+        return cls(open_connection=open_connection, max_keepalive=max_keepalive, _semaphore=semaphore)
 
     async def checkout(self, timeout: Timeout, *, preopened: _Http11Connection | None = None) -> _Http11Connection:
         """
@@ -1211,10 +1228,14 @@ class _HostPool:
         connection.generation = self.generation
         return connection
 
+    def _drop_expired(self) -> None:
+        """Close the longest unused connections that are no longer good, so they don't count as idle ones."""
+        while self.idle and not self.idle[0].usable:
+            self.idle.pop(0).close()
+
     def _take_idle(self) -> _Http11Connection | None:
         """The most recently used idle connection that still looks good, closing those that don't."""
-        while self.idle and (quiet := self.idle[0].quiet) is not None and quiet.exceeded:
-            self.idle.pop(0).close()
+        self._drop_expired()
         while self.idle:
             connection = self.idle.pop()
             if connection.usable:
@@ -1237,11 +1258,10 @@ class _HostPool:
         closed. The caller reports connection health only, never pool policy.
         """
         try:
+            self._drop_expired()
             under_keepalive = self.max_keepalive is None or len(self.idle) < self.max_keepalive
             current = connection.generation == self.generation
             if reusable and current and not self.closed and under_keepalive:
-                if self.idle_limit is not None:
-                    connection.quiet = self.idle_limit.start()
                 self.idle.append(connection)
             else:
                 await connection.aclose()
@@ -1460,7 +1480,7 @@ class ConnectionPool:
                         # ALPN fell back to HTTP/1.1; remember it so future requests
                         # skip the h2 handshake, and reuse this already-open connection.
                         self._h11_only.add(origin)
-                        fallback = _Http11Connection.new(reader, writer)
+                        fallback = _Http11Connection.new(reader, writer, self._idle_limit)
         if connection is not None:
             return await self._h2_response(connection, request, parts, timeout)
         if fallback is not None:
@@ -1580,7 +1600,6 @@ class ConnectionPool:
                 lambda timeout: self._open_h11(origin, timeout),
                 self.max_connections_per_host,
                 self.max_keepalive_per_host,
-                self._idle_limit,
             )
             self._h11[origin] = pool
         return pool
@@ -1590,7 +1609,7 @@ class ConnectionPool:
         reader, writer, _ = await self.connect(
             origin.host, origin.port, ssl_context=ssl_context, timeout=timeout, socket_options=self.socket_options
         )
-        return _Http11Connection.new(reader, writer)
+        return _Http11Connection.new(reader, writer, self._idle_limit)
 
     def _reusable_h2(self, origin: Origin) -> _Http2Connection | None:
         connection = self._h2.get(origin)
